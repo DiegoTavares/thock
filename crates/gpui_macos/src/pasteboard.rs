@@ -26,12 +26,21 @@ pub struct Pasteboard {
 }
 
 impl Pasteboard {
-    pub fn general() -> Self {
-        unsafe { Self::new(NSPasteboard::generalPasteboard(nil)) }
+    pub fn general() -> Option<Self> {
+        unsafe { Self::from_nullable(NSPasteboard::generalPasteboard(nil)) }
     }
 
-    pub fn find() -> Self {
-        unsafe { Self::new(NSPasteboard::pasteboardWithName(nil, NSPasteboardNameFind)) }
+    pub fn find() -> Option<Self> {
+        unsafe { Self::from_nullable(NSPasteboard::pasteboardWithName(nil, NSPasteboardNameFind)) }
+    }
+
+    /// AppKit can return nil for a pasteboard despite its nonnull annotation.
+    unsafe fn from_nullable(inner: id) -> Option<Self> {
+        if inner == nil {
+            None
+        } else {
+            Some(unsafe { Self::new(inner) })
+        }
     }
 
     #[cfg(test)]
