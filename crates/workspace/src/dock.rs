@@ -1734,6 +1734,7 @@ pub mod test {
         pub flexible: bool,
         pub min_size: Option<Pixels>,
         pub activation_priority: u32,
+        pub pane: Option<Entity<Pane>>,
     }
     actions!(test_only, [ToggleTestPanel]);
 
@@ -1751,6 +1752,7 @@ pub mod test {
                 flexible: false,
                 min_size: None,
                 activation_priority,
+                pane: None,
             }
         }
 
@@ -1876,6 +1878,10 @@ pub mod test {
 
         fn activation_priority(&self) -> u32 {
             self.activation_priority
+        }
+
+        fn pane(&self) -> Option<Entity<Pane>> {
+            self.pane.clone()
         }
     }
 
