@@ -168,6 +168,9 @@ struct HeadingEntry {
     /// rule already sets the section apart, so an H1 there takes no row of
     /// breathing room above it.
     after_rule: bool,
+    /// The list items under it when this is the agents' section heading
+    /// (V58 §4.2), which is drawn as a rule over a small label instead.
+    agent_items: Option<usize>,
     /// False once the heading is gone from the plan; the entry stays only
     /// until its blocks are removed.
     live: bool,
@@ -201,6 +204,12 @@ pub struct MarkdownConcealAddon {
     email: Option<EmailAnchors>,
     images: Vec<ImageEntry>,
     headings: Vec<HeadingEntry>,
+    /// The heading `note_today` writes under, from the Agents Routine's
+    /// `bridge.toml` (V58 §4.1).
+    agents_heading: String,
+    /// The agents' section heading's text start and its list items, when the
+    /// note has one.
+    agent_section: Option<(Anchor, usize)>,
     /// Decoded pictures, kept for the editor's lifetime so scrolling past
     /// the same image never decodes it twice.
     image_cache: Entity<RetainAllImageCache>,
@@ -467,6 +476,8 @@ fn install(editor: &mut Editor, settings: ConcealSettings, cx: &mut Context<Edit
         email: None,
         images: Vec::new(),
         headings: Vec::new(),
+        agents_heading: thock_bridge::DEFAULT_TODAY_HEADING.to_string(),
+        agent_section: None,
         image_cache: RetainAllImageCache::new(cx),
         crease_ids: Vec::new(),
         default_folds_applied: false,
@@ -482,6 +493,66 @@ fn install(editor: &mut Editor, settings: ConcealSettings, cx: &mut Context<Edit
     apply_body_font(editor, cx);
     schedule_reparse(editor, cx);
     load_reminder_headings(editor, cx);
+    load_agents_heading(editor, cx);
+}
+
+/// Follows the heading `note_today` writes under (V58 §4.1): the running
+/// Agents service's, on each of its changes, or `bridge.toml` read once when
+/// no service runs. The default stands until then, and when the file can't
+/// be read.
+fn load_agents_heading(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let Some(project) = editor.project().cloned() else {
+        return;
+    };
+    if let Some(service) = crate::bridge_service::service_for_project(&project, cx) {
+        let subscription = cx.observe(&service, |editor, service, cx| {
+            let heading = service.read(cx).today_heading().to_string();
+            set_agents_heading(editor, heading, cx);
+        });
+        let heading = service.read(cx).today_heading().to_string();
+        if let Some(addon) = editor.addon_mut::<MarkdownConcealAddon>() {
+            addon._subscriptions.push(subscription);
+        }
+        set_agents_heading(editor, heading, cx);
+        return;
+    }
+    let Some(vault_root) = editor
+        .buffer()
+        .read(cx)
+        .as_singleton()
+        .and_then(|buffer| project::File::from_dyn(buffer.read(cx).file()))
+        .map(|file| file.worktree.read(cx).abs_path())
+    else {
+        return;
+    };
+    let fs = project.read(cx).fs().clone();
+    cx.spawn(async move |editor, cx| {
+        let path = vault_root.join(crate::bridge_service::BRIDGE_CONFIG_PATH);
+        // A vault without the Agents Routine has no file; the default stands.
+        let Ok(raw) = fs.load(&path).await else {
+            return;
+        };
+        let Some(config) = thock_bridge::BridgeConfig::parse(&raw).log_err() else {
+            return;
+        };
+        editor
+            .update(cx, |editor, cx| {
+                set_agents_heading(editor, config.today_heading, cx)
+            })
+            .log_err();
+    })
+    .detach();
+}
+
+fn set_agents_heading(editor: &mut Editor, heading: String, cx: &mut Context<Editor>) {
+    let Some(addon) = editor.addon_mut::<MarkdownConcealAddon>() else {
+        return;
+    };
+    if addon.agents_heading == heading {
+        return;
+    }
+    addon.agents_heading = heading;
+    schedule_reparse(editor, cx);
 }
 
 /// Reads the vault's day-section names from `.thock/reminders.toml`, which
@@ -968,7 +1039,10 @@ fn refresh_headings(editor: &mut Editor, cx: &mut Context<Editor>) {
         .filter(|span| span.kind == SpanKind::Rule)
         .map(|span| span.range.start.to_point(&buffer_snapshot).row)
         .collect();
-    let found: Vec<(Anchor, u8, String, bool)> = addon
+    let agent_section = addon
+        .agent_section
+        .map(|(start, items)| (start.to_offset(&buffer_snapshot), items));
+    let found: Vec<(Anchor, u8, String, bool, Option<usize>)> = addon
         .spans
         .iter()
         .filter_map(|span| match span.kind {
@@ -976,7 +1050,11 @@ fn refresh_headings(editor: &mut Editor, cx: &mut Context<Editor>) {
                 let text: String = buffer_snapshot.text_for_range(span.range.clone()).collect();
                 let row = span.range.start.to_point(&buffer_snapshot).row;
                 let after_rule = follows_rule(row, &rule_rows, &buffer_snapshot);
-                Some((span.range.start, level, text, after_rule))
+                let start = span.range.start.to_offset(&buffer_snapshot);
+                let agent_items = agent_section
+                    .filter(|(heading, _)| *heading == start)
+                    .map(|(_, items)| items);
+                Some((span.range.start, level, text, after_rule, agent_items))
             }
             _ => None,
         })
@@ -986,7 +1064,7 @@ fn refresh_headings(editor: &mut Editor, cx: &mut Context<Editor>) {
     if let Some(addon) = editor.addon_mut::<MarkdownConcealAddon>() {
         previous = std::mem::take(&mut addon.headings);
     }
-    let previous_keys: Vec<(MultiBufferOffset, u8, String, bool)> = previous
+    let previous_keys: Vec<(MultiBufferOffset, u8, String, bool, Option<usize>)> = previous
         .iter()
         .map(|entry| {
             (
@@ -994,18 +1072,20 @@ fn refresh_headings(editor: &mut Editor, cx: &mut Context<Editor>) {
                 entry.level,
                 entry.text.clone(),
                 entry.after_rule,
+                entry.agent_items,
             )
         })
         .collect();
     let mut carried: Vec<Option<HeadingEntry>> = previous.into_iter().map(Some).collect();
     let headings: Vec<HeadingEntry> = found
         .into_iter()
-        .map(|(start, level, text, after_rule)| {
+        .map(|(start, level, text, after_rule, agent_items)| {
             let key = (
                 start.to_offset(&buffer_snapshot),
                 level,
                 text.clone(),
                 after_rule,
+                agent_items,
             );
             let kept = previous_keys
                 .iter()
@@ -1016,6 +1096,7 @@ fn refresh_headings(editor: &mut Editor, cx: &mut Context<Editor>) {
                 level,
                 text,
                 after_rule,
+                agent_items,
                 live: true,
                 block: None,
                 spacer: None,
@@ -1078,8 +1159,7 @@ fn apply_heading_blocks(editor: &mut Editor, cx: &mut Context<Editor>) {
             .iter()
             .any(|&(first, last)| row >= first && row <= last);
         let want_block = enabled && entry.live && !is_revealed;
-        let want_spacer =
-            enabled && entry.live && is_revealed && heading_rows(entry.level, entry.after_rule) > 1;
+        let want_spacer = enabled && entry.live && is_revealed && entry.rows() > 1;
         let mut block = still_held(entry.block);
         if entry.block.is_some() && block.is_none() {
             swept.push((index, HeadingBlock::Replace));
@@ -1168,10 +1248,14 @@ fn apply_heading_blocks(editor: &mut Editor, cx: &mut Context<Editor>) {
     cx.notify();
 }
 
-/// Rows an H1 and an H2 block take (§7.2): the H1's first row is breathing
-/// room above the text, unless a rule just above already gives it.
-fn heading_rows(level: u8, after_rule: bool) -> u32 {
-    if level == 1 && !after_rule { 2 } else { 1 }
+impl HeadingEntry {
+    /// Rows the heading's block takes (V43 §7.2): an H1's first row is
+    /// breathing room above the text, and the agents' section's holds its
+    /// rule (V58 §4.2), unless a rule just above already gives either.
+    fn rows(&self) -> u32 {
+        let tall = self.level == 1 || self.agent_items.is_some();
+        if tall && !self.after_rule { 2 } else { 1 }
+    }
 }
 
 /// Whether the line above `row`, past any blank lines, is a `___` rule.
@@ -1200,14 +1284,23 @@ fn heading_block(
 ) -> BlockProperties<Anchor> {
     let text = entry.text.clone();
     let level = entry.level;
-    BlockProperties {
-        placement: BlockPlacement::Replace(line.start..=line.end),
-        height: Some(heading_rows(level, entry.after_rule)),
-        style: BlockStyle::Flex,
-        priority: 0,
-        render: Arc::new(move |block| {
+    let render: Arc<dyn Fn(&mut BlockContext) -> AnyElement + Send + Sync> = match entry.agent_items
+    {
+        Some(items) => {
+            let label = SharedString::from(format!("{} · {items}", text.to_uppercase()));
+            let ruled = !entry.after_rule;
+            Arc::new(move |block| render_agents_heading_block(&label, ruled, block))
+        }
+        None => Arc::new(move |block| {
             render_heading_block(&text, level, project.as_ref(), workspace.as_ref(), block)
         }),
+    };
+    BlockProperties {
+        placement: BlockPlacement::Replace(line.start..=line.end),
+        height: Some(entry.rows()),
+        style: BlockStyle::Flex,
+        priority: 0,
+        render,
     }
 }
 
@@ -1271,6 +1364,47 @@ fn render_heading_block(
         .flex()
         .flex_col()
         .justify_end()
+        .child(line)
+        .into_any_element()
+}
+
+/// Draws the agents' section heading as the head of a footer (V58 §4.2): a
+/// hairline rule in its first row, unless a `___` just above already draws
+/// one, and the heading's words with the item count, small and muted.
+fn render_agents_heading_block(
+    label: &SharedString,
+    ruled: bool,
+    block: &mut BlockContext,
+) -> AnyElement {
+    let line_height = block.line_height;
+    let anchor_x = block.anchor_x;
+    let rows = block.height;
+    let rem_size = block.window.rem_size();
+    let buffer_size = block.editor_style.text.font_size.to_pixels(rem_size);
+    let colors = block.app.theme().colors();
+    let rule = ruled.then(|| {
+        div()
+            .h(line_height)
+            .flex()
+            .items_center()
+            .child(div().w_full().h(px(1.)).bg(colors.border_variant))
+    });
+    let line = div()
+        .h(line_height)
+        .flex()
+        .items_center()
+        .text_size(buffer_size * 0.75)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(colors.text_muted)
+        .child(label.clone());
+    div()
+        .h(line_height * rows as f32)
+        .w_full()
+        .pl(anchor_x)
+        .flex()
+        .flex_col()
+        .justify_end()
+        .children(rule)
         .child(line)
         .into_any_element()
 }
@@ -1499,6 +1633,7 @@ fn schedule_reparse(editor: &mut Editor, cx: &mut Context<Editor>) {
     let email_enabled = addon.email_enabled;
     let account = addon.account.clone();
     let reminder_note = addon.reminder_note.clone();
+    let agents_heading = addon.agents_heading.clone();
     let today = ReminderClock::global(cx).today();
     let task = cx.spawn(async move |editor, cx| {
         cx.background_executor().timer(REPARSE_DEBOUNCE).await;
@@ -1506,7 +1641,7 @@ fn schedule_reparse(editor: &mut Editor, cx: &mut Context<Editor>) {
         else {
             return;
         };
-        let (spans, email) = cx
+        let (spans, email, agent_section) = cx
             .background_spawn(async move {
                 let text = snapshot.text();
                 let anchor = |range: &Range<usize>| {
@@ -1516,6 +1651,7 @@ fn schedule_reparse(editor: &mut Editor, cx: &mut Context<Editor>) {
                 let plan = email_enabled
                     .then(|| markdown_syntax::email_plan(&text, account.as_deref()))
                     .flatten();
+                let mut agent_section = None;
                 let (plain_spans, email) = match plan {
                     Some(plan) => {
                         let email = EmailAnchors {
@@ -1537,6 +1673,15 @@ fn schedule_reparse(editor: &mut Editor, cx: &mut Context<Editor>) {
                         if let Some(note) = &reminder_note {
                             spans.extend(reminder_spans(&text, note, today));
                         }
+                        if let Some(section) =
+                            markdown_syntax::agent_section(&text, &agents_heading)
+                        {
+                            agent_section = Some((
+                                snapshot.anchor_after(MultiBufferOffset(section.heading)),
+                                section.items,
+                            ));
+                            with_agent_spans(&mut spans, section.spans);
+                        }
                         (spans, None)
                     }
                 };
@@ -1547,7 +1692,7 @@ fn schedule_reparse(editor: &mut Editor, cx: &mut Context<Editor>) {
                         kind: span.kind,
                     })
                     .collect::<Vec<_>>();
-                (spans, email)
+                (spans, email, agent_section)
             })
             .await;
         editor
@@ -1555,6 +1700,7 @@ fn schedule_reparse(editor: &mut Editor, cx: &mut Context<Editor>) {
                 if let Some(addon) = editor.addon_mut::<MarkdownConcealAddon>() {
                     addon.spans = spans;
                     addon.email = email;
+                    addon.agent_section = agent_section;
                 }
                 refresh_images(editor, cx);
                 refresh_headings(editor, cx);
@@ -1779,6 +1925,7 @@ fn apply_folds(editor: &mut Editor, cx: &mut Context<Editor>) {
                 SpanKind::ImageTail(false) => image_not_found_placeholder(),
                 SpanKind::TimeDash { done } => time_dash_placeholder(done),
                 SpanKind::Reminder { label, state } => reminder_placeholder(label, state),
+                SpanKind::AgentName(host) => agent_name_placeholder(host),
                 _ => marker_placeholder(),
             };
             Crease::simple(range, placeholder)
@@ -1949,7 +2096,7 @@ fn concealable_ranges(
 /// set.
 fn collapsed_text_for(kind: &SpanKind) -> &str {
     match kind {
-        SpanKind::Reminder { label, .. } => label,
+        SpanKind::Reminder { label, .. } | SpanKind::AgentName(label) => label,
         SpanKind::Checkbox(false) => "☐",
         SpanKind::Checkbox(true) => "☑",
         SpanKind::Bullet => "•",
@@ -1980,6 +2127,7 @@ fn is_folded(kind: &SpanKind) -> bool {
             | SpanKind::ImageTail(_)
             | SpanKind::TimeDash { .. }
             | SpanKind::Reminder { .. }
+            | SpanKind::AgentName(_)
     )
 }
 
@@ -2096,6 +2244,58 @@ fn reminder_placeholder(label: Arc<str>, state: ChipState) -> FoldPlaceholder {
         gutter_toggle: false,
         collapsed_text: Some(collapsed_text),
     }
+}
+
+/// Placeholder for an agent line's `- harness@host · ` (V58 §4.3): the host
+/// in a small muted pill, so the line opens on what was done.
+fn agent_name_placeholder(host: Arc<str>) -> FoldPlaceholder {
+    let collapsed_text = SharedString::from(host);
+    FoldPlaceholder {
+        render: Arc::new({
+            let host = collapsed_text.clone();
+            move |_, _, cx| {
+                let colors = cx.theme().colors();
+                let pill = div()
+                    .px_1p5()
+                    .mr_1p5()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(colors.border_variant)
+                    .text_color(colors.text_muted)
+                    .text_xs()
+                    .child(host.clone());
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(pill)
+                    .into_any_element()
+            }
+        }),
+        constrain_width: false,
+        merge_adjacent: false,
+        type_tag: Some(fold_type_tag()),
+        gutter_toggle: false,
+        collapsed_text: Some(collapsed_text),
+    }
+}
+
+/// Adds the agents' section's spans to the note's. A name fold takes the
+/// place of every span inside it, the bullet's among them, since folds must
+/// never overlap; the spans are kept in order of where they start.
+fn with_agent_spans(spans: &mut Vec<ConcealSpan>, agent_spans: Vec<ConcealSpan>) {
+    let names: Vec<Range<usize>> = agent_spans
+        .iter()
+        .filter(|span| matches!(span.kind, SpanKind::AgentName(_)))
+        .map(|span| span.range.clone())
+        .collect();
+    spans.retain(|span| {
+        !names
+            .iter()
+            .any(|name| span.range.start < name.end && name.start < span.range.end)
+    });
+    spans.extend(agent_spans);
+    spans.sort_by_key(|span| span.range.start);
 }
 
 /// Placeholder for the `-` between a task's two times: an en dash, set
@@ -2743,7 +2943,7 @@ fn highlight_slot(kind: &SpanKind) -> Option<usize> {
         SpanKind::ImageBang => Some(HIDDEN_SLOT),
         SpanKind::JournalTime => Some(JOURNAL_TIME_SLOT),
         SpanKind::TaskTime => Some(TASK_TIME_SLOT),
-        SpanKind::DoneTask => Some(DONE_TASK_SLOT),
+        SpanKind::DoneTask | SpanKind::AgentNote => Some(DONE_TASK_SLOT),
         SpanKind::Marker
         | SpanKind::Rule
         | SpanKind::Bullet
@@ -2754,7 +2954,8 @@ fn highlight_slot(kind: &SpanKind) -> Option<usize> {
         | SpanKind::ImageTail(_)
         | SpanKind::ImageSource
         | SpanKind::TimeDash { .. }
-        | SpanKind::Reminder { .. } => None,
+        | SpanKind::Reminder { .. }
+        | SpanKind::AgentName(_) => None,
     }
 }
 
@@ -4456,6 +4657,116 @@ mod tests {
             let snapshot = editor.display_map.update(cx, |map, cx| map.snapshot(cx));
             snapshot.max_point().row().0 + 1
         })
+    }
+
+    const AGENTS: &str = "Plan\n\n## From your agents\n\n- claude-code@robin · Shipped #184.\n- codex@robin · Fixed it.\n";
+
+    fn muted_ranges(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<String> {
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.buffer().read(cx).snapshot(cx);
+            editor
+                .text_highlights(HighlightKey::ThockMarkdownConceal(DONE_TASK_SLOT), cx)
+                .map(|(_, ranges)| {
+                    ranges
+                        .iter()
+                        .map(|range| snapshot.text_for_range(range.clone()).collect())
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    #[gpui::test]
+    async fn the_agents_section_is_drawn_as_a_footer(cx: &mut TestAppContext) {
+        let (editor, mut cx) = setup(cx, AGENTS).await;
+        move_cursor_to(&editor, 0, &mut cx);
+        assert_eq!(
+            custom_blocks(&editor, &mut cx),
+            vec![(true, 2)],
+            "a rule row over the label row"
+        );
+        let text = display_text(&editor, &mut cx);
+        assert!(
+            text.ends_with("\nrobinShipped #184.\nrobinFixed it.\n"),
+            "each name folds into its host: {text:?}"
+        );
+        assert_eq!(
+            muted_ranges(&editor, &mut cx),
+            ["Shipped #184.", "Fixed it."]
+        );
+        let label = editor.read_with(&cx, |editor, _| {
+            let addon = editor.addon::<MarkdownConcealAddon>().unwrap();
+            addon
+                .headings
+                .iter()
+                .map(|entry| entry.agent_items)
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(label, vec![Some(2)]);
+        assert_eq!(editor.read_with(&cx, |editor, cx| editor.text(cx)), AGENTS);
+    }
+
+    #[gpui::test]
+    async fn an_agent_line_under_the_cursor_shows_its_source(cx: &mut TestAppContext) {
+        let (editor, mut cx) = setup(cx, AGENTS).await;
+        move_cursor_to(&editor, 4, &mut cx);
+        let text = display_text(&editor, &mut cx);
+        assert!(
+            text.ends_with("\n- claude-code@robin · Shipped #184.\nrobinFixed it.\n"),
+            "{text:?}"
+        );
+        let rows = display_rows(&editor, &mut cx);
+        move_cursor_to(&editor, 2, &mut cx);
+        assert_eq!(
+            custom_blocks(&editor, &mut cx),
+            vec![(false, 1)],
+            "the revealed heading keeps its height under a spacer"
+        );
+        assert_eq!(display_rows(&editor, &mut cx), rows);
+    }
+
+    #[gpui::test]
+    async fn an_agents_heading_under_a_rule_draws_no_rule_of_its_own(cx: &mut TestAppContext) {
+        let (editor, mut cx) = setup(
+            cx,
+            "Plan\n\n___\n\n## From your agents\n- a@robin · Done.\n",
+        )
+        .await;
+        move_cursor_to(&editor, 0, &mut cx);
+        assert_eq!(custom_blocks(&editor, &mut cx), vec![(true, 1)]);
+    }
+
+    #[gpui::test]
+    async fn the_agents_section_follows_a_renamed_heading(cx: &mut TestAppContext) {
+        let (editor, mut cx) = setup(
+            cx,
+            "## From your agents\n- a@robin · Old.\n\n## Agentes\n- a@robin · New.\n",
+        )
+        .await;
+        move_cursor_to(&editor, 2, &mut cx);
+        editor.update_in(&mut cx, |editor, _, cx| {
+            set_agents_heading(editor, "Agentes".to_string(), cx)
+        });
+        settle(&mut cx);
+        assert_eq!(
+            custom_blocks(&editor, &mut cx),
+            vec![(true, 1), (true, 2)],
+            "the old heading is an ordinary H2 again"
+        );
+        let text = display_text(&editor, &mut cx);
+        assert!(text.contains("\n• a@robin · Old.\n"), "{text:?}");
+        assert!(text.ends_with("\nrobinNew.\n"), "{text:?}");
+        assert_eq!(muted_ranges(&editor, &mut cx), ["New."]);
+    }
+
+    #[gpui::test]
+    async fn a_hand_typed_agent_line_keeps_its_bullet_and_recedes(cx: &mut TestAppContext) {
+        let (editor, mut cx) = setup(cx, "## From your agents\n- a note of my own\n").await;
+        move_cursor_to(&editor, 0, &mut cx);
+        move_cursor_to(&editor, 2, &mut cx);
+        let text = display_text(&editor, &mut cx);
+        assert!(text.contains("• a note of my own"), "{text:?}");
+        assert_eq!(muted_ranges(&editor, &mut cx), ["- a note of my own"]);
     }
 
     #[gpui::test]
