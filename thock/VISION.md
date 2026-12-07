@@ -609,6 +609,12 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   addresses already on the thread. Spec `specs/v56-email-reader-and-reply.md`. _(shipped
   2026-11-11: merged as #199, by-hand checks passed)_
 
+- [x] **The agents' log reads as a footer:** the `## From your agents` section of the daily note
+  is drawn as a quiet appendix: a hairline rule over a small label with the line count, each
+  `harness@host` prefix folded into a muted pill naming the host, and the words in the ink of a
+  ticked task. Display-only; the Markdown and `note_today` are unchanged. Spec
+  `specs/v58-agents-footer-log.md`. _(shipped 2026-12-07: merged as #217, by-hand checks passed)_
+
 ---
 
 _This is a starting point, not a spec. It exists to give designers and engineers a shared picture of the destination so we can argue productively about the route._
