@@ -1,6 +1,6 @@
 # Thock V58 - The agents' log reads as a footer, not a section
 
-**Status:** Draft
+**Status:** Shipped (2026-12-07): merged as #217, by-hand checks passed
 **Owner:** Diego · **Date:** 2026-11-30
 **Companion docs:** `v55-agents-bridge.md` §6.4 (the `## From your agents` section and its line
 format), `v43-almanac.md` §7.2 (heading blocks), `v10-markdown-conceal.md` (folds,
