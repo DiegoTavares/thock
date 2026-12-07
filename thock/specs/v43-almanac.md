@@ -146,8 +146,8 @@ The desk adds one meaning, **where you are**: today in the strip, the selected r
 Next card, the active tab underline, journal times, and counts that need you (an overdue
 reminder). Heading markers stay in ink, never amber. Links are not amber: `[[wikilinks]]` and
 `[name](url)` share one link colour, `cal` (`syntax.link_text`), so a link never reads as "where
-you are". Calendar times are set in ink at the text's own weight: a muted or bold time next to its
-en dash reads as struck or done, and strikethrough is the only "declined" signal.
+you are". Calendar times are pills in ink at the text's own weight (§7.3), never struck:
+strikethrough is the only "declined" signal.
 
 ### 5.3 Heading colours become theme-addressable
 

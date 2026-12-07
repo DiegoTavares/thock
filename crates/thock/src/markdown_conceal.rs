@@ -2902,9 +2902,9 @@ fn sender_color(own: bool, cx: &App) -> Hsla {
 
 /// The number of highlight slots: the quote tint, three heading colours,
 /// bold and italic, inline code, two link slots, the strikethrough, the
-/// email view's sender/own/muted trio, the journal and task times, the done
-/// task's ink, and the hidden slot.
-pub(crate) const HIGHLIGHT_SLOTS: usize = 17;
+/// email view's sender/own/muted trio, the journal time, the done task's
+/// ink, and the hidden slot.
+pub(crate) const HIGHLIGHT_SLOTS: usize = 16;
 
 /// A later slot's style merges over an earlier one's, so the order below is
 /// priority order: the quote tint sits under everything else a quoted line
