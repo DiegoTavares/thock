@@ -435,6 +435,11 @@ pub struct BridgeService {
 }
 
 impl BridgeService {
+    /// The daily-note heading `note_today` appends under.
+    pub fn today_heading(&self) -> &str {
+        &self.config.today_heading
+    }
+
     fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let project_subscription = cx.subscribe(&project, Self::handle_project_event);
         let mut this = Self::bare(project, vec![project_subscription]);

@@ -84,6 +84,11 @@ pub enum SpanKind {
     /// A reminder token, `(@2026-12-02 14:30)`, folded into a chip that
     /// reads `label` and is drawn for `state` (V45 §8.4).
     Reminder { label: Arc<str>, state: ChipState },
+    /// The `- harness@host · ` that opens a line of the agents' section
+    /// (V58 §4.3), folded into a pill that reads the host.
+    AgentName(Arc<str>),
+    /// A line of the agents' section, past its name, drawn muted (V58 §4.3).
+    AgentNote,
 }
 
 /// A byte range of the scanned text and how it should display.
@@ -116,6 +121,97 @@ pub fn conceal_spans(text: &str) -> Vec<ConcealSpan> {
         scan_line(line, line_start, &mut spans);
     });
     spans
+}
+
+/// The agents' section of a note (V58 §4.1): the `##` heading named
+/// `heading` and the lines under it, up to the next heading.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSection {
+    /// Where the heading's text starts.
+    pub heading: usize,
+    /// The list items under the heading.
+    pub items: usize,
+    /// An `AgentName` and an `AgentNote` for each line written by an agent,
+    /// and an `AgentNote` over any other line.
+    pub spans: Vec<ConcealSpan>,
+}
+
+/// Finds the agents' section in `text`: the first `##` heading whose text is
+/// `heading`, ignoring case and surrounding space, outside fences and front
+/// matter. `None` when the note has none.
+pub fn agent_section(text: &str, heading: &str) -> Option<AgentSection> {
+    let wanted = heading.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let mut section: Option<AgentSection> = None;
+    let mut ended = false;
+    each_content_line(text, |line_start, line| {
+        if ended {
+            return;
+        }
+        if let Some((level, _, text_start)) = atx_heading(line) {
+            if section.is_some() {
+                ended = true;
+            } else if level == 2 && line[text_start..].trim().to_lowercase() == wanted {
+                section = Some(AgentSection {
+                    heading: line_start + text_start,
+                    items: 0,
+                    spans: Vec::new(),
+                });
+            }
+            return;
+        }
+        let Some(section) = section.as_mut() else {
+            return;
+        };
+        let content_start = line.len() - line.trim_start().len();
+        let content_end = line.trim_end().len();
+        if content_start >= content_end {
+            return;
+        }
+        let prefix = list_prefix(line);
+        if prefix.is_some() {
+            section.items += 1;
+        }
+        let named = prefix
+            .filter(|_| task_checkbox(line).is_none())
+            .and_then(|prefix| {
+                let name = agent_name(&line[prefix.end..])?;
+                Some((prefix, name))
+            });
+        let note_start = match named {
+            Some((prefix, (name_end, host))) => {
+                let note_start = prefix.end + name_end;
+                section.spans.push(ConcealSpan::new(
+                    line_start + prefix.start..line_start + note_start,
+                    SpanKind::AgentName(host.into()),
+                ));
+                note_start
+            }
+            None => content_start,
+        };
+        if note_start < content_end {
+            section.spans.push(ConcealSpan::new(
+                line_start + note_start..line_start + content_end,
+                SpanKind::AgentNote,
+            ));
+        }
+    });
+    section
+}
+
+/// The `harness@host · ` that opens a line `note_today` wrote (V55 §6.4):
+/// where it ends in `words`, and the host.
+fn agent_name(words: &str) -> Option<(usize, &str)> {
+    const SEPARATOR: &str = " · ";
+    let name = &words[..words.find(SEPARATOR)?];
+    let (_, host) = name.rsplit_once('@')?;
+    let host = host.trim();
+    if host.is_empty() || name.trim() != name {
+        return None;
+    }
+    Some((name.len() + SEPARATOR.len(), host))
 }
 
 /// The well-formed links on a single line, in order, with byte ranges into
@@ -1591,6 +1687,89 @@ mod tests {
             .into_iter()
             .map(|span| (&text[span.range.clone()], span.kind))
             .collect()
+    }
+
+    fn agent_slices<'a>(text: &'a str, heading: &str) -> Vec<(&'a str, SpanKind)> {
+        agent_section(text, heading)
+            .map(|section| section.spans)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|span| (&text[span.range.clone()], span.kind))
+            .collect()
+    }
+
+    #[test]
+    fn agent_lines_split_into_a_name_and_a_note() {
+        let text = "# Day\n\n## From your agents\n\n- claude-code@robin · Shipped #184.\n- codex@my mac · Fixed it.\n";
+        let section = agent_section(text, "From your agents").unwrap();
+        assert_eq!(
+            &text[section.heading..section.heading + 16],
+            "From your agents"
+        );
+        assert_eq!(section.items, 2);
+        assert_eq!(
+            agent_slices(text, "From your agents"),
+            vec![
+                (
+                    "- claude-code@robin · ",
+                    SpanKind::AgentName("robin".into())
+                ),
+                ("Shipped #184.", SpanKind::AgentNote),
+                ("- codex@my mac · ", SpanKind::AgentName("my mac".into())),
+                ("Fixed it.", SpanKind::AgentNote),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_agent_section_ends_at_the_next_heading() {
+        let text = "## From your agents\n- a@robin · Done.\n### Later\n- b@robin · Not ours.\n";
+        let section = agent_section(text, "From your agents").unwrap();
+        assert_eq!(section.items, 1);
+        assert_eq!(
+            agent_slices(text, "From your agents"),
+            vec![
+                ("- a@robin · ", SpanKind::AgentName("robin".into())),
+                ("Done.", SpanKind::AgentNote),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hand_typed_agent_line_is_only_muted() {
+        let text = "## From your agents\n- no name here\n- [ ] a@robin · a task\nloose words  \n";
+        let section = agent_section(text, "from your agents").unwrap();
+        assert_eq!(section.items, 2);
+        assert_eq!(
+            agent_slices(text, "from your agents"),
+            vec![
+                ("- no name here", SpanKind::AgentNote),
+                ("- [ ] a@robin · a task", SpanKind::AgentNote),
+                ("loose words", SpanKind::AgentNote),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_agent_section_follows_the_vaults_heading() {
+        let text = "## From your agents\n- a@robin · Old.\n## Agentes\n- a@robin · New.\n";
+        assert_eq!(
+            agent_slices(text, " Agentes "),
+            vec![
+                ("- a@robin · ", SpanKind::AgentName("robin".into())),
+                ("New.", SpanKind::AgentNote),
+            ]
+        );
+        assert_eq!(agent_section(text, "Other"), None);
+        assert_eq!(agent_section(text, ""), None);
+    }
+
+    #[test]
+    fn a_fenced_agent_heading_is_text() {
+        let text = "```\n## From your agents\n- a@robin · Done.\n```\n";
+        assert_eq!(agent_section(text, "From your agents"), None);
+        let text = "# From your agents\n- a@robin · Done.\n";
+        assert_eq!(agent_section(text, "From your agents"), None);
     }
 
     #[test]
