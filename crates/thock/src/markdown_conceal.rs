@@ -224,8 +224,9 @@ pub struct MarkdownConcealAddon {
     last_attempt: Option<ApplyAttempt>,
     /// The kind each chip fold (a reminder, a task's time) was drawn with, by
     /// range. A closed chip can carry the same label as an open one
-    /// (*Today*, `09:00`), so the fold diff compares the whole kind.
-    drawn_chips: HashMap<Range<MultiBufferOffset>, SpanKind>,
+    /// (*Today*, `09:00`), so the fold diff compares the whole kind. Anchored,
+    /// so an edit above a chip doesn't make it look redrawn and refold it.
+    drawn_chips: Vec<(Range<Anchor>, SpanKind)>,
     /// Whether the wrap overrides were last set for the body face; `None`
     /// until first set. Settings changes only touch the wrap when the face
     /// switches on or off, so a soft-wrap toggle survives a theme change.
@@ -483,7 +484,7 @@ fn install(editor: &mut Editor, settings: ConcealSettings, cx: &mut Context<Edit
         default_folds_applied: false,
         self_applied: false,
         last_attempt: None,
-        drawn_chips: HashMap::default(),
+        drawn_chips: Vec::new(),
         wrap_set_for_body_face: None,
         reparse: Task::ready(()),
         hint_row: None,
@@ -1869,10 +1870,16 @@ fn apply_folds(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
     }
 
-    let drawn_chips = editor
-        .addon::<MarkdownConcealAddon>()
-        .map(|addon| addon.drawn_chips.clone())
-        .unwrap_or_default();
+    let drawn_chips: HashMap<Range<MultiBufferOffset>, SpanKind> = addon
+        .drawn_chips
+        .iter()
+        .map(|(range, kind)| {
+            (
+                range.start.to_offset(&buffer_snapshot)..range.end.to_offset(&buffer_snapshot),
+                kind.clone(),
+            )
+        })
+        .collect();
     let (stale, mut new) = diff_folds(&existing, &desired, &drawn_chips, &restored_impostors);
 
     // A mouse drag converts its pixel position against the display snapshot of
@@ -1979,7 +1986,16 @@ fn apply_folds(editor: &mut Editor, cx: &mut Context<Editor>) {
             .all(|want| has_fold(&applied_keys, want, &now_drawn));
 
     if let Some(addon) = editor.addon_mut::<MarkdownConcealAddon>() {
-        addon.drawn_chips = now_drawn;
+        addon.drawn_chips = now_drawn
+            .into_iter()
+            .map(|(range, kind)| {
+                (
+                    buffer_snapshot.anchor_after(range.start)
+                        ..buffer_snapshot.anchor_before(range.end),
+                    kind,
+                )
+            })
+            .collect();
         // The notify below lands back on this editor's own observer; that
         // pass is our echo, not a user fold operation, so mark it.
         addon.self_applied = true;
@@ -3648,8 +3664,8 @@ mod tests {
                 .addon::<MarkdownConcealAddon>()
                 .unwrap()
                 .drawn_chips
-                .values()
-                .cloned()
+                .iter()
+                .map(|(_, kind)| kind.clone())
                 .collect();
             times.sort_by_key(|kind| format!("{kind:?}"));
             times
@@ -3705,6 +3721,43 @@ mod tests {
         assert_eq!(
             display_text(&editor, &mut cx),
             " ☑ 09:00 Standup\nplain tail\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn typing_above_timed_tasks_keeps_their_pills(cx: &mut TestAppContext) {
+        let (editor, mut cx) = setup(
+            cx,
+            "notes\n- [ ] 09:00 Standup\n- [ ] 10:00 - 11:00 Focus\n- [ ] Dentist (@17:00)\n",
+        )
+        .await;
+        move_cursor_to(&editor, 0, &mut cx);
+        let chip_folds = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                editor
+                    .display_map
+                    .update(cx, |map, cx| map.snapshot(cx))
+                    .folds_in_range(MultiBufferOffset(0)..snapshot.len())
+                    .filter(|fold| {
+                        fold.placeholder
+                            .collapsed_text
+                            .as_deref()
+                            .is_some_and(|text| text.contains(':') || text.starts_with("Today"))
+                    })
+                    .map(|fold| fold.id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = chip_folds(&editor, &mut cx);
+        assert_eq!(before.len(), 3, "two time pills and a reminder chip");
+
+        cx.simulate_input("more ");
+        settle(&mut cx);
+        assert_eq!(
+            chip_folds(&editor, &mut cx),
+            before,
+            "an edit above the chips shifts them without drawing them again"
         );
     }
 
@@ -5267,7 +5320,11 @@ mod tests {
         editor.update(&mut cx, |editor, _| {
             let addon = editor.addon::<MarkdownConcealAddon>().unwrap();
             assert_eq!(
-                addon.drawn_chips.values().cloned().collect::<Vec<_>>(),
+                addon
+                    .drawn_chips
+                    .iter()
+                    .map(|(_, kind)| kind.clone())
+                    .collect::<Vec<_>>(),
                 [SpanKind::Reminder {
                     label: "Today".into(),
                     state: ChipState::Closed
