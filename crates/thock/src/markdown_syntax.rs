@@ -76,11 +76,9 @@ pub enum SpanKind {
     /// in the accent colour; the ` · ` stays visible.
     JournalTime,
     /// A task's leading `HH:MM - HH:MM` or `HH:MM`, as the Day Planner reads
-    /// it, drawn in the calendar colour.
-    TaskTime,
-    /// The ` - ` between a task's two times, drawn as an en dash in the
-    /// time's ink, or the done text's when the task is ticked.
-    TimeDash { done: bool },
+    /// it, folded into a pill that reads `label` (`09:00–11:00`) and is muted
+    /// once the task is `done`.
+    TaskTime { label: Arc<str>, done: bool },
     /// A reminder token, `(@2026-12-02 14:30)`, folded into a chip that
     /// reads `label` and is drawn for `state` (V45 §8.4).
     Reminder { label: Arc<str>, state: ChipState },
@@ -548,10 +546,9 @@ fn journal_time(line: &str) -> Option<Range<usize>> {
 }
 
 /// A task's leading time token, read with the Day Planner's own parser so
-/// the editor and the panel agree on what is a time: the whole token takes
-/// `TaskTime`, and a `-` between its two times (with the spaces around it)
-/// takes `TimeDash`. A ticked task's time keeps only its dash, so it takes
-/// the done task's muted ink at the text's own weight.
+/// the editor and the panel agree on what is a time. The whole token takes
+/// `TaskTime`, labelled with its times joined by an en dash whichever
+/// separator was typed.
 fn push_task_time_spans(
     line: &str,
     checked: bool,
@@ -570,15 +567,17 @@ fn push_task_time_spans(
     };
     let start_len = token.len() - after_start.len();
     let mut token_len = start_len;
-    let mut dash = None;
+    let mut label = token[..start_len].to_string();
     if let Some((_, after_end)) = crate::day_plan::parse_range_end(after_start) {
         token_len = token.len() - after_end.len();
-        let between = &token[start_len..token_len];
-        let leading = between.len() - between.trim_start().len();
-        if let Some(after_hyphen) = between[leading..].strip_prefix('-') {
-            let trailing = after_hyphen.len() - after_hyphen.trim_start().len();
-            dash = Some(start_len..start_len + leading + 1 + trailing);
-        }
+        let separated = token[start_len..token_len].trim_start();
+        let end = ['–', '—', '-']
+            .iter()
+            .find_map(|dash| separated.strip_prefix(*dash))
+            .or_else(|| separated.strip_prefix("to"))
+            .unwrap_or(separated)
+            .trim_start();
+        label = format!("{label}–{end}");
     }
     // A time with no space before the label is not a time to the planner.
     let after_token = &token[token_len..];
@@ -586,15 +585,13 @@ fn push_task_time_spans(
         return;
     }
     let base = line_start + token_start;
-    if !checked {
-        spans.push(ConcealSpan::new(base..base + token_len, SpanKind::TaskTime));
-    }
-    if let Some(dash) = dash {
-        spans.push(ConcealSpan::new(
-            base + dash.start..base + dash.end,
-            SpanKind::TimeDash { done: checked },
-        ));
-    }
+    spans.push(ConcealSpan::new(
+        base..base + token_len,
+        SpanKind::TaskTime {
+            label: label.into(),
+            done: checked,
+        },
+    ));
 }
 
 /// `^ {0,3}_{3,}[ \t]*$` — the one thematic-break form V10 conceals. `---`
@@ -2307,6 +2304,13 @@ mod tests {
         assert_eq!(slices("- item\n"), vec![("-", SpanKind::Bullet)]);
     }
 
+    fn task_time(label: &str, done: bool) -> SpanKind {
+        SpanKind::TaskTime {
+            label: label.into(),
+            done,
+        }
+    }
+
     #[test]
     fn times_are_spans_the_planner_would_read() {
         assert_eq!(
@@ -2324,8 +2328,7 @@ mod tests {
             vec![
                 ("- ", SpanKind::Marker),
                 ("[ ]", SpanKind::Checkbox(false)),
-                ("09:00 - 11:00", SpanKind::TaskTime),
-                (" - ", SpanKind::TimeDash { done: false }),
+                ("09:00 - 11:00", task_time("09:00–11:00", false)),
             ]
         );
         assert_eq!(
@@ -2334,6 +2337,7 @@ mod tests {
                 ("- ", SpanKind::Marker),
                 ("[x]", SpanKind::Checkbox(true)),
                 (" 15:00 Call", SpanKind::DoneTask),
+                ("15:00", task_time("15:00", true)),
             ]
         );
         assert_eq!(
@@ -2342,26 +2346,34 @@ mod tests {
                 ("- ", SpanKind::Marker),
                 ("[x]", SpanKind::Checkbox(true)),
                 (" 10:00 - 11:00 Test", SpanKind::DoneTask),
-                (" - ", SpanKind::TimeDash { done: true }),
+                ("10:00 - 11:00", task_time("10:00–11:00", true)),
             ],
-            "a ticked task's time keeps its dash but not its bold"
+            "a ticked task's time is still a pill, a muted one"
         );
+        for (line, token) in [
+            ("- [ ] 09:00 – 10:30 En dash\n", "09:00 – 10:30"),
+            ("- [ ] 09:00 — 10:30 Em dash\n", "09:00 — 10:30"),
+            ("- [ ] 09:00 to 10:30 Words\n", "09:00 to 10:30"),
+            ("- [ ] 09:00-10:30 Tight\n", "09:00-10:30"),
+        ] {
+            assert_eq!(
+                slices(line),
+                vec![
+                    ("- ", SpanKind::Marker),
+                    ("[ ]", SpanKind::Checkbox(false)),
+                    (token, task_time("09:00–10:30", false)),
+                ],
+                "every separator the planner reads draws as an en dash"
+            );
+        }
         assert_eq!(
-            slices("- [ ] 09:00 – 10:30 Already an en dash\n"),
+            slices("- [ ] 9:00 - 24:00 Late\n"),
             vec![
                 ("- ", SpanKind::Marker),
                 ("[ ]", SpanKind::Checkbox(false)),
-                ("09:00 – 10:30", SpanKind::TaskTime),
-            ]
-        );
-        assert_eq!(
-            slices("- [ ] 09:00-11:00 Tight\n"),
-            vec![
-                ("- ", SpanKind::Marker),
-                ("[ ]", SpanKind::Checkbox(false)),
-                ("09:00-11:00", SpanKind::TaskTime),
-                ("-", SpanKind::TimeDash { done: false }),
-            ]
+                ("9:00 - 24:00", task_time("9:00–24:00", false)),
+            ],
+            "the times read as typed"
         );
         assert_eq!(
             slices("- [ ] 09:00x not a time\n"),

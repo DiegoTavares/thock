@@ -222,10 +222,11 @@ pub struct MarkdownConcealAddon {
     self_applied: bool,
     /// The last repair `apply_folds` tried and the fold map did not take.
     last_attempt: Option<ApplyAttempt>,
-    /// The state each reminder chip fold was drawn with, by range. A closed
-    /// chip can carry the same label as an open one (*Today*), so the fold
-    /// diff compares the state too.
-    chip_states: HashMap<Range<MultiBufferOffset>, ChipState>,
+    /// The kind each chip fold (a reminder, a task's time) was drawn with, by
+    /// range. A closed chip can carry the same label as an open one
+    /// (*Today*, `09:00`), so the fold diff compares the whole kind. Anchored,
+    /// so an edit above a chip doesn't make it look redrawn and refold it.
+    drawn_chips: Vec<(Range<Anchor>, SpanKind)>,
     /// Whether the wrap overrides were last set for the body face; `None`
     /// until first set. Settings changes only touch the wrap when the face
     /// switches on or off, so a soft-wrap toggle survives a theme change.
@@ -483,7 +484,7 @@ fn install(editor: &mut Editor, settings: ConcealSettings, cx: &mut Context<Edit
         default_folds_applied: false,
         self_applied: false,
         last_attempt: None,
-        chip_states: HashMap::default(),
+        drawn_chips: Vec::new(),
         wrap_set_for_body_face: None,
         reparse: Task::ready(()),
         hint_row: None,
@@ -1869,11 +1870,17 @@ fn apply_folds(editor: &mut Editor, cx: &mut Context<Editor>) {
         }
     }
 
-    let chip_states = editor
-        .addon::<MarkdownConcealAddon>()
-        .map(|addon| addon.chip_states.clone())
-        .unwrap_or_default();
-    let (stale, mut new) = diff_folds(&existing, &desired, &chip_states, &restored_impostors);
+    let drawn_chips: HashMap<Range<MultiBufferOffset>, SpanKind> = addon
+        .drawn_chips
+        .iter()
+        .map(|(range, kind)| {
+            (
+                range.start.to_offset(&buffer_snapshot)..range.end.to_offset(&buffer_snapshot),
+                kind.clone(),
+            )
+        })
+        .collect();
+    let (stale, mut new) = diff_folds(&existing, &desired, &drawn_chips, &restored_impostors);
 
     // A mouse drag converts its pixel position against the display snapshot of
     // the last paint, and several drag events can be handled between two
@@ -1923,7 +1930,7 @@ fn apply_folds(editor: &mut Editor, cx: &mut Context<Editor>) {
                 SpanKind::EmailMarker(own) => sender_dot_placeholder(own),
                 SpanKind::EmailLink => email_link_placeholder(),
                 SpanKind::ImageTail(false) => image_not_found_placeholder(),
-                SpanKind::TimeDash { done } => time_dash_placeholder(done),
+                SpanKind::TaskTime { label, done } => task_time_placeholder(label, done),
                 SpanKind::Reminder { label, state } => reminder_placeholder(label, state),
                 SpanKind::AgentName(host) => agent_name_placeholder(host),
                 _ => marker_placeholder(),
@@ -1962,26 +1969,33 @@ fn apply_folds(editor: &mut Editor, cx: &mut Context<Editor>) {
         .collect();
     // A deferred pass drew none of the folds it held back.
     let existing_keys = deferred.then(|| fold_keys(&existing));
-    let drawn_states: HashMap<Range<MultiBufferOffset>, ChipState> = desired
+    let now_drawn: HashMap<Range<MultiBufferOffset>, SpanKind> = desired
         .iter()
         .filter(|want| {
             existing_keys
                 .as_ref()
-                .is_none_or(|keys| has_fold(keys, want, &chip_states))
+                .is_none_or(|keys| has_fold(keys, want, &drawn_chips))
         })
-        .filter_map(|(range, kind)| match kind {
-            SpanKind::Reminder { state, .. } => Some((range.clone(), *state)),
-            _ => None,
-        })
+        .filter(|(_, kind)| is_chip(kind))
+        .cloned()
         .collect();
     let applied_keys = fold_keys(&applied);
     let converged = applied.len() == desired.len()
         && desired
             .iter()
-            .all(|want| has_fold(&applied_keys, want, &drawn_states));
+            .all(|want| has_fold(&applied_keys, want, &now_drawn));
 
     if let Some(addon) = editor.addon_mut::<MarkdownConcealAddon>() {
-        addon.chip_states = drawn_states;
+        addon.drawn_chips = now_drawn
+            .into_iter()
+            .map(|(range, kind)| {
+                (
+                    buffer_snapshot.anchor_after(range.start)
+                        ..buffer_snapshot.anchor_before(range.end),
+                    kind,
+                )
+            })
+            .collect();
         // The notify below lands back on this editor's own observer; that
         // pass is our echo, not a user fold operation, so mark it.
         addon.self_applied = true;
@@ -2004,7 +2018,7 @@ fn apply_folds(editor: &mut Editor, cx: &mut Context<Editor>) {
 fn diff_folds(
     existing: &[(Range<MultiBufferOffset>, Option<SharedString>)],
     desired: &[(Range<MultiBufferOffset>, SpanKind)],
-    chip_states: &HashMap<Range<MultiBufferOffset>, ChipState>,
+    drawn_chips: &HashMap<Range<MultiBufferOffset>, SpanKind>,
     restored_impostors: &[Range<MultiBufferOffset>],
 ) -> (
     Vec<Range<MultiBufferOffset>>,
@@ -2012,7 +2026,7 @@ fn diff_folds(
 ) {
     let desired_keys: HashSet<FoldKey> = desired
         .iter()
-        .filter_map(|want| wanted_key(want, chip_states))
+        .filter_map(|want| wanted_key(want, drawn_chips))
         .collect();
     let stale = existing
         .iter()
@@ -2027,7 +2041,7 @@ fn diff_folds(
     let impostors: HashSet<&Range<MultiBufferOffset>> = restored_impostors.iter().collect();
     let new = desired
         .iter()
-        .filter(|want| !has_fold(&existing_keys, want, chip_states) || impostors.contains(&want.0))
+        .filter(|want| !has_fold(&existing_keys, want, drawn_chips) || impostors.contains(&want.0))
         .cloned()
         .collect();
     (stale, new)
@@ -2044,15 +2058,14 @@ fn fold_keys(folds: &[(Range<MultiBufferOffset>, Option<SharedString>)]) -> Hash
 }
 
 /// The key of the fold `want` asks for: the same range and placeholder text.
-/// `None` when `want` is a reminder chip whose drawn state isn't the one
-/// wanted, since no fold in the map can be that chip then.
+/// `None` when `want` is a chip drawn as some other kind, since no fold in
+/// the map can be that chip then.
 fn wanted_key<'a>(
-    (range, kind): &'a (Range<MultiBufferOffset>, SpanKind),
-    chip_states: &HashMap<Range<MultiBufferOffset>, ChipState>,
+    want: &'a (Range<MultiBufferOffset>, SpanKind),
+    drawn_chips: &HashMap<Range<MultiBufferOffset>, SpanKind>,
 ) -> Option<FoldKey<'a>> {
-    if let SpanKind::Reminder { state, .. } = kind
-        && chip_states.get(range) != Some(state)
-    {
+    let (range, kind) = want;
+    if is_chip(kind) && drawn_chips.get(range) != Some(kind) {
         return None;
     }
     Some((range.clone(), collapsed_text_for(kind)))
@@ -2062,9 +2075,15 @@ fn wanted_key<'a>(
 fn has_fold(
     folds: &HashSet<FoldKey>,
     want: &(Range<MultiBufferOffset>, SpanKind),
-    chip_states: &HashMap<Range<MultiBufferOffset>, ChipState>,
+    drawn_chips: &HashMap<Range<MultiBufferOffset>, SpanKind>,
 ) -> bool {
-    wanted_key(want, chip_states).is_some_and(|key| folds.contains(&key))
+    wanted_key(want, drawn_chips).is_some_and(|key| folds.contains(&key))
+}
+
+/// Whether a kind's placeholder is drawn from more than its label, so the
+/// fold diff must remember what each was drawn with.
+fn is_chip(kind: &SpanKind) -> bool {
+    matches!(kind, SpanKind::Reminder { .. } | SpanKind::TaskTime { .. })
 }
 
 /// Every range this addon folds or has folded by default: the concealed
@@ -2096,14 +2115,15 @@ fn concealable_ranges(
 /// set.
 fn collapsed_text_for(kind: &SpanKind) -> &str {
     match kind {
-        SpanKind::Reminder { label, .. } | SpanKind::AgentName(label) => label,
+        SpanKind::Reminder { label, .. }
+        | SpanKind::TaskTime { label, .. }
+        | SpanKind::AgentName(label) => label,
         SpanKind::Checkbox(false) => "☐",
         SpanKind::Checkbox(true) => "☑",
         SpanKind::Bullet => "•",
         SpanKind::EmailMarker(_) => "●",
         SpanKind::EmailLink => "Open in Gmail ↗",
         SpanKind::ImageTail(false) => IMAGE_NOT_FOUND,
-        SpanKind::TimeDash { .. } => "–",
         _ => " ",
     }
 }
@@ -2125,7 +2145,7 @@ fn is_folded(kind: &SpanKind) -> bool {
             | SpanKind::EmailLink
             | SpanKind::EmailMarker(_)
             | SpanKind::ImageTail(_)
-            | SpanKind::TimeDash { .. }
+            | SpanKind::TaskTime { .. }
             | SpanKind::Reminder { .. }
             | SpanKind::AgentName(_)
     )
@@ -2298,25 +2318,39 @@ fn with_agent_spans(spans: &mut Vec<ConcealSpan>, agent_spans: Vec<ConcealSpan>)
     spans.sort_by_key(|span| span.range.start);
 }
 
-/// Placeholder for the `-` between a task's two times: an en dash, set
-/// like the times around it (V43 §7.3).
-fn time_dash_placeholder(done: bool) -> FoldPlaceholder {
+/// Placeholder for a task's time: a pill shaped like a reminder chip, in the
+/// body ink so it doesn't read as a reminder, and muted once the task is
+/// ticked. Never struck, as strikethrough is a declined event's signal
+/// (V43 §7.3).
+fn task_time_placeholder(label: Arc<str>, done: bool) -> FoldPlaceholder {
+    let collapsed_text = SharedString::from(label);
     FoldPlaceholder {
-        render: Arc::new(move |_, _, cx| {
-            let colors = cx.theme().colors();
-            div()
-                .h_full()
-                .flex()
-                .items_center()
-                .text_color(if done { colors.text_muted } else { colors.text })
-                .child("–")
-                .into_any_element()
+        render: Arc::new({
+            let label = collapsed_text.clone();
+            move |_, _, cx| {
+                let colors = cx.theme().colors();
+                let pill = div()
+                    .flex()
+                    .items_center()
+                    .px_1()
+                    .rounded_sm()
+                    .border_1()
+                    .border_color(colors.border)
+                    .text_color(if done { colors.text_muted } else { colors.text })
+                    .child(label.clone());
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(pill)
+                    .into_any_element()
+            }
         }),
         constrain_width: false,
         merge_adjacent: false,
         type_tag: Some(fold_type_tag()),
         gutter_toggle: false,
-        collapsed_text: Some("–".into()),
+        collapsed_text: Some(collapsed_text),
     }
 }
 
@@ -2884,9 +2918,9 @@ fn sender_color(own: bool, cx: &App) -> Hsla {
 
 /// The number of highlight slots: the quote tint, three heading colours,
 /// bold and italic, inline code, two link slots, the strikethrough, the
-/// email view's sender/own/muted trio, the journal and task times, the done
-/// task's ink, and the hidden slot.
-pub(crate) const HIGHLIGHT_SLOTS: usize = 17;
+/// email view's sender/own/muted trio, the journal time, the done task's
+/// ink, and the hidden slot.
+pub(crate) const HIGHLIGHT_SLOTS: usize = 16;
 
 /// A later slot's style merges over an earlier one's, so the order below is
 /// priority order: the quote tint sits under everything else a quoted line
@@ -2910,17 +2944,13 @@ const EMAIL_OWN_SENDER_SLOT: usize = 11;
 const EMAIL_MUTED_SLOT: usize = 12;
 /// A journal entry's time, in the accent (V43 §7.3).
 const JOURNAL_TIME_SLOT: usize = 13;
-/// A task's time, in the body ink at the text's own weight: a muted or
-/// bold time beside its dash reads as struck or done, and strikethrough
-/// is the only signal a declined event should carry.
-const TASK_TIME_SLOT: usize = 14;
 /// A ticked task's text, in the muted ink. Over every colour slot, so a
-/// finished task's time and links recede with it.
-const DONE_TASK_SLOT: usize = 15;
+/// finished task's links recede with it.
+const DONE_TASK_SLOT: usize = 14;
 /// Text painted in the editor's own background colour: present, one column
 /// wide, and unseen. Only an image line's `!` takes it, which cannot fold
 /// because the editor drops a block whose row begins inside a fold.
-const HIDDEN_SLOT: usize = 16;
+const HIDDEN_SLOT: usize = 15;
 
 /// The highlight slot for a styled span, or `None` for one that folds away
 /// rather than taking a colour.
@@ -2942,7 +2972,6 @@ fn highlight_slot(kind: &SpanKind) -> Option<usize> {
         SpanKind::EmailDate | SpanKind::EmailQuote => Some(EMAIL_MUTED_SLOT),
         SpanKind::ImageBang => Some(HIDDEN_SLOT),
         SpanKind::JournalTime => Some(JOURNAL_TIME_SLOT),
-        SpanKind::TaskTime => Some(TASK_TIME_SLOT),
         SpanKind::DoneTask | SpanKind::AgentNote => Some(DONE_TASK_SLOT),
         SpanKind::Marker
         | SpanKind::Rule
@@ -2953,7 +2982,7 @@ fn highlight_slot(kind: &SpanKind) -> Option<usize> {
         | SpanKind::EmailMarker(_)
         | SpanKind::ImageTail(_)
         | SpanKind::ImageSource
-        | SpanKind::TimeDash { .. }
+        | SpanKind::TaskTime { .. }
         | SpanKind::Reminder { .. }
         | SpanKind::AgentName(_) => None,
     }
@@ -3030,7 +3059,6 @@ fn slot_color(slot: usize, cx: &App) -> Hsla {
         EMAIL_MUTED_SLOT | DONE_TASK_SLOT => colors.text_muted,
         HIDDEN_SLOT => colors.editor_background,
         JOURNAL_TIME_SLOT => colors.text_accent,
-        TASK_TIME_SLOT => colors.text,
         _ => {
             let players = &cx.theme().players().0;
             // Slot 0 of the player palette is the local-user colour; heading
@@ -3332,7 +3360,9 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn times_take_their_colour_and_a_task_dash_becomes_an_en_dash(cx: &mut TestAppContext) {
+    async fn a_journal_time_takes_its_colour_and_a_task_time_folds_into_a_pill(
+        cx: &mut TestAppContext,
+    ) {
         let note = "20:29 · I'm tired\n- [ ] 09:00 - 11:00 Misc\n- [x] 15:00 Call\nplain tail\n";
         let (editor, mut cx) = setup(cx, note).await;
         move_cursor_to(&editor, 3, &mut cx);
@@ -3358,23 +3388,6 @@ mod tests {
         };
         editor.update_in(&mut cx, |editor, _, cx| {
             assert_eq!(highlighted(editor, JOURNAL_TIME_SLOT, cx), vec!["20:29"]);
-            assert_eq!(
-                highlighted(editor, TASK_TIME_SLOT, cx),
-                vec!["09:00 - 11:00"],
-                "a ticked task's time takes the done ink, not the time's"
-            );
-            let (time, _) = editor
-                .text_highlights(HighlightKey::ThockMarkdownConceal(TASK_TIME_SLOT), cx)
-                .expect("the open task's time is highlighted");
-            assert_eq!(
-                time.color,
-                Some(cx.theme().colors().text),
-                "a task's time is set in the body ink, not a done-like grey or a link-like hue"
-            );
-            assert_eq!(
-                time.font_weight, None,
-                "a task's time keeps the text's weight, so its dash never reads as a strike"
-            );
         });
         move_cursor_to(&editor, 1, &mut cx);
         assert_eq!(
@@ -3645,15 +3658,107 @@ mod tests {
             assert_eq!(ranges.len(), 2, "only the ticked lines");
             assert_eq!(done.color, Some(muted));
             assert_eq!(done.font_weight, None, "at the text's own weight");
-            let (_, times) = editor
-                .text_highlights(HighlightKey::ThockMarkdownConceal(TASK_TIME_SLOT), cx)
-                .expect("the open task's time is highlighted");
-            assert_eq!(
-                times.len(),
-                1,
-                "only the open task's time takes the time ink; the ticked one's recedes"
-            );
         });
+        let drawn_times = editor.update(&mut cx, |editor, _| {
+            let mut times: Vec<SpanKind> = editor
+                .addon::<MarkdownConcealAddon>()
+                .unwrap()
+                .drawn_chips
+                .iter()
+                .map(|(_, kind)| kind.clone())
+                .collect();
+            times.sort_by_key(|kind| format!("{kind:?}"));
+            times
+        });
+        assert_eq!(
+            drawn_times,
+            [
+                SpanKind::TaskTime {
+                    label: "10:00–11:00".into(),
+                    done: true
+                },
+                SpanKind::TaskTime {
+                    label: "12:00".into(),
+                    done: false
+                },
+            ],
+            "the ticked task's pill is drawn muted, the open one's is not"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_time_pill_redraws_when_its_task_is_ticked(cx: &mut TestAppContext) {
+        let (editor, mut cx) = setup(cx, "- [ ] 09:00 Standup\nplain tail\n").await;
+        move_cursor_to(&editor, 1, &mut cx);
+        let pill_folds = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                editor
+                    .display_map
+                    .update(cx, |map, cx| map.snapshot(cx))
+                    .folds_in_range(MultiBufferOffset(0)..snapshot.len())
+                    .filter(|fold| fold.placeholder.collapsed_text.as_deref() == Some("09:00"))
+                    .map(|fold| fold.id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = pill_folds(&editor, &mut cx);
+        assert_eq!(before.len(), 1);
+
+        editor.update(&mut cx, |editor, cx| {
+            editor.buffer().update(cx, |buffer, cx| {
+                buffer.edit(
+                    [(MultiBufferOffset(3)..MultiBufferOffset(4), "x")],
+                    None,
+                    cx,
+                )
+            });
+        });
+        settle(&mut cx);
+        let after = pill_folds(&editor, &mut cx);
+        assert_eq!(after.len(), 1);
+        assert_ne!(after, before, "the pill is drawn again, muted");
+        assert_eq!(
+            display_text(&editor, &mut cx),
+            " ☑ 09:00 Standup\nplain tail\n"
+        );
+    }
+
+    #[gpui::test]
+    async fn typing_above_timed_tasks_keeps_their_pills(cx: &mut TestAppContext) {
+        let (editor, mut cx) = setup(
+            cx,
+            "notes\n- [ ] 09:00 Standup\n- [ ] 10:00 - 11:00 Focus\n- [ ] Dentist (@17:00)\n",
+        )
+        .await;
+        move_cursor_to(&editor, 0, &mut cx);
+        let chip_folds = |editor: &Entity<Editor>, cx: &mut VisualTestContext| {
+            editor.update(cx, |editor, cx| {
+                let snapshot = editor.buffer().read(cx).snapshot(cx);
+                editor
+                    .display_map
+                    .update(cx, |map, cx| map.snapshot(cx))
+                    .folds_in_range(MultiBufferOffset(0)..snapshot.len())
+                    .filter(|fold| {
+                        fold.placeholder
+                            .collapsed_text
+                            .as_deref()
+                            .is_some_and(|text| text.contains(':') || text.starts_with("Today"))
+                    })
+                    .map(|fold| fold.id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let before = chip_folds(&editor, &mut cx);
+        assert_eq!(before.len(), 3, "two time pills and a reminder chip");
+
+        cx.simulate_input("more ");
+        settle(&mut cx);
+        assert_eq!(
+            chip_folds(&editor, &mut cx),
+            before,
+            "an edit above the chips shifts them without drawing them again"
+        );
     }
 
     #[gpui::test]
@@ -5215,8 +5320,15 @@ mod tests {
         editor.update(&mut cx, |editor, _| {
             let addon = editor.addon::<MarkdownConcealAddon>().unwrap();
             assert_eq!(
-                addon.chip_states.values().copied().collect::<Vec<_>>(),
-                [ChipState::Closed]
+                addon
+                    .drawn_chips
+                    .iter()
+                    .map(|(_, kind)| kind.clone())
+                    .collect::<Vec<_>>(),
+                [SpanKind::Reminder {
+                    label: "Today".into(),
+                    state: ChipState::Closed
+                }]
             );
         });
     }

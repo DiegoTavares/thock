@@ -146,8 +146,8 @@ The desk adds one meaning, **where you are**: today in the strip, the selected r
 Next card, the active tab underline, journal times, and counts that need you (an overdue
 reminder). Heading markers stay in ink, never amber. Links are not amber: `[[wikilinks]]` and
 `[name](url)` share one link colour, `cal` (`syntax.link_text`), so a link never reads as "where
-you are". Calendar times are set in ink at the text's own weight: a muted or bold time next to its
-en dash reads as struck or done, and strikethrough is the only "declined" signal.
+you are". Calendar times are pills in ink at the text's own weight (§7.3), never struck:
+strikethrough is the only "declined" signal.
 
 ### 5.3 Heading colours become theme-addressable
 
@@ -342,22 +342,22 @@ is drawn (cursor elsewhere) as:
 Day planner                          ← Petrona SemiBold 30px, row 2
 ☐  Workout                           ← Plex Sans 17px
 Calendar                             ← Petrona Medium Italic 22px, ink, 1-row block
-☑  09:00 – 17:00  Focus time         ← ticked: the whole line, time included, in the done ink
+☑  [09:00–17:00]  Focus time         ← ticked: the whole line, time pill included, in the done ink
 ```
 
 ### 7.3 Times and tasks
 
-Two new `SpanKind`s in `markdown_syntax`. Both are highlights, so the text stays in the body
-family:
+Two new `SpanKind`s in `markdown_syntax`:
 
 - **`JournalTime`:** a line-leading `HH:MM` followed by ` · ` (the V33 §9 convention), e.g.
-  `20:29 · I'm tired of…`. The time is SemiBold `text.accent`, and the ` · ` stays visible in
-  `text.placeholder`.
+  `20:29 · I'm tired of…`. A highlight: the time is SemiBold `text.accent`, and the ` · ` stays
+  visible in `text.placeholder`.
 - **`TaskTime`:** a task's leading `HH:MM - HH:MM` or `HH:MM`, parsed with the Day Planner's
-  parser so the editor and the panel agree. The time is `text` ink at the text's own weight, and
-  the ` - ` is drawn as an en dash in the same ink (a fold whose placeholder is `–`). A bold or
-  muted time made the dash read as a strikethrough, so a live event looked declined. A ticked
-  task's time keeps the dash and takes the done text's muted ink.
+  parser so the editor and the panel agree. A fold, like a reminder chip (V45 §8.4): the token
+  becomes a pill outlined in `border` that reads the times joined by an en dash (`09:00–11:00`)
+  whichever separator was typed, in `text` ink at the text's own weight. A ticked task's pill
+  takes the done text's muted ink. The pill is never struck: strikethrough is the only signal a
+  declined event should carry. The cursor's line shows the source, as for every fold.
 
 Task list items (`- [ ]`) lose their V24 `•`. The checkbox is enough of a marker, and that
 matches the reference. Plain list items keep the `•`. A checked box is a 1px `text.placeholder`
