@@ -495,6 +495,7 @@
       "ctrl-?": "thock::ToggleChatFocus",
       "ctrl-alt-o": "thock::ToggleSyncStatus",
       "ctrl-alt-i": "thock::OpenInbox",
+      "ctrl-alt-shift-y": "thock::HealthCheckIn",
       "ctrl-alt-shift-p": "thock::ConnectPhone",
       "alt-save": "workspace::SaveAll",
       "ctrl-alt-s": "workspace::SaveAll",
@@ -1131,6 +1132,38 @@
       "[": "thock::SelectPreviousCalendarMonth",
       "]": "thock::SelectNextCalendarMonth",
       "backspace": "thock::ClearReminderTime",
+    },
+  },
+  {
+    "context": "ThockHealthCheckIn",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "tab": "thock::FocusHealthCheckInNote",
+      "shift-tab": "thock::HealthCheckInBack",
+    },
+  },
+  {
+    "context": "ThockHealthCheckIn && !editing",
+    "use_key_equivalents": true,
+    "bindings": {
+      "up": "menu::SelectPrevious",
+      "down": "menu::SelectNext",
+      "home": "menu::SelectFirst",
+      "end": "menu::SelectLast",
+      "space": "thock::ToggleHealthCheckInItem",
+      "n": "thock::HealthCheckInNothingUnusual",
+    },
+  },
+  {
+    "context": "ThockHealthCheckIn > Editor",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "tab": "thock::FocusHealthCheckInNote",
+      "shift-tab": "thock::HealthCheckInBack",
     },
   },
   {

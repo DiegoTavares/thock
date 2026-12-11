@@ -370,6 +370,12 @@ says so, and edits by hand are overwritten.
   bedtime can pass midnight.
 - Saving writes the `## Health` section (§6.3). A failed write is shown in the sheet and keeps it
   open; nothing fails silently.
+- The note sits below the list on both steps. `tab` moves between the list and the note, and
+  `shift-tab` from the note returns to the list; `enter` in the note confirms the step and `escape`
+  cancels. A key an earlier answer holds that the lists no longer offer (a renamed label) is kept
+  on save, after the ticked ones.
+- Bindings: `thock::HealthCheckIn` is `ctrl-alt-shift-y` (`cmd-alt-shift-y` on macOS). With the
+  Routine disabled the action says so instead of opening.
 
 ### 8.2 Tagging a line
 
