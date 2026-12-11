@@ -31,8 +31,8 @@ pub use reminder::{
     strip_reminder, token_text, trailing_comments_start, trailing_metadata_start,
 };
 pub use tags::{
-    LineTag, TaggedLine, front_matter_date, line_date, line_tags, normalize_tag, parse_note_tags,
-    tag_matches, tagged_text,
+    LineTag, TaggedLine, front_matter_date, line_date, line_tags, normalize_tag, note_tags,
+    parse_note_tags, tag_matches, tagged_text,
 };
 pub use write::{Anchor, Heading, Operation, Place, Placement, Write, WriteError, parse_write};
 

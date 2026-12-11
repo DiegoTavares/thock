@@ -52,6 +52,15 @@ pub fn line_tags(line: &str) -> Vec<LineTag> {
         .unwrap_or_default()
 }
 
+/// Every tag in `text` read as one note, by line index: what the editor
+/// colours, so it agrees with the index across lines (comments, fences).
+pub fn note_tags(text: &str) -> Vec<(usize, Vec<LineTag>)> {
+    scan_note(&Document::split(text))
+        .into_iter()
+        .map(|found| (found.line, found.tags))
+        .collect()
+}
+
 /// Every tagged line of the note at the vault-relative `path`, top to bottom.
 /// Headings, fenced code, front matter and HTML comments carry no tags.
 pub fn parse_note_tags(text: &str, path: &str, daily: &DailyNotes) -> Vec<TaggedLine> {
