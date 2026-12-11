@@ -607,6 +607,9 @@ impl TagService {
         let mut mtimes: HashMap<String, Option<(u64, u32)>> = HashMap::new();
         let mut candidates: BTreeSet<String> = job.unverified.clone();
         let listed = if job.full_scan {
+            // The listing is only the truth once the worktree has finished
+            // scanning; a partial one would drop notes it hasn't reached yet.
+            worktree_scanned(&job.projects, cx).await;
             let listed = list_notes(&job.projects, cx);
             candidates.extend(listed.iter().cloned());
             Some(listed)
@@ -855,6 +858,21 @@ fn local_day((seconds, nanos): (u64, u32)) -> Option<NaiveDate> {
     let seconds = i64::try_from(seconds).ok()?;
     let at: DateTime<Local> = DateTime::from_timestamp(seconds, nanos)?.into();
     Some(at.date_naive())
+}
+
+/// Resolves once the vault's worktree has finished its current scan, at once
+/// when it isn't scanning.
+async fn worktree_scanned(projects: &[Entity<Project>], cx: &mut AsyncApp) {
+    let Some(project) = projects.first() else {
+        return;
+    };
+    let scanned = project.read_with(cx, |project, cx| {
+        let worktree = project.visible_worktrees(cx).next()?;
+        Some(worktree.read(cx).as_local()?.scan_complete())
+    });
+    if let Some(scanned) = scanned {
+        scanned.await;
+    }
 }
 
 /// Every note the index reads, from the worktree, vault-relative: ignored
