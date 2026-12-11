@@ -532,6 +532,11 @@ text. The Ask system prompt includes the conventions file when the Routine exist
 - **Phone answers for a day whose note the desk has not created:** the append creates it from the
   template (V33 §14 create-if-missing).
 - **Health log over 2 MB:** impossible in practice at ~100 bytes a line and a file per month.
+- **A folder hidden by the person's own ignore file:** the tag index reads only what the
+  worktree lists (§5.3), so a vault kept in the person's own repository that ignores a folder
+  (`health/`, `private/`, to keep it off a remote) has no tags indexed from it, and the timeline
+  shows nothing from there. Thock writes no ignore files itself. `search` through the bridge
+  walks the disk and can still find such a note; the wall (§10) applies to it separately.
 - **Tag service and timeline on a vault with thousands of notes:** first scan runs in the
   background; the timeline is written when it finishes.
 
