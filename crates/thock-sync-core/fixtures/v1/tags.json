@@ -847,6 +847,55 @@
       ]
     },
     {
+      "name": "a heading inside a comment does not hide the lines below the comment",
+      "path": "notes/c.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "# Real\n<!-- draft\n# old heading -->\nreal line #health\nmore #garden\n",
+      "lines": [
+        {
+          "line": 3,
+          "tags": [
+            "health"
+          ],
+          "heading": "Real",
+          "text": "real line #health",
+          "date": null
+        },
+        {
+          "line": 4,
+          "tags": [
+            "garden"
+          ],
+          "heading": "Real",
+          "text": "more #garden",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "a comment a heading opens hides the lines below it",
+      "path": "notes/c.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "# Title <!-- hidden\n#secret stuff\n-->\nafter #shown\n",
+      "lines": [
+        {
+          "line": 3,
+          "tags": [
+            "shown"
+          ],
+          "heading": "Title <!-- hidden",
+          "text": "after #shown",
+          "date": null
+        }
+      ]
+    },
+    {
       "name": "an empty note",
       "path": "notes/empty.md",
       "daily": {

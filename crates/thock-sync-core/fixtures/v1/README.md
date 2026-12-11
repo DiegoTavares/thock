@@ -176,7 +176,9 @@ The grammar as the vectors pin it:
   `-` or `_`. A `/` continues the tag only when a segment follows it; `#health/` and `#health/123`
   are the tag `health`. The tag ends at the first character that cannot continue it.
 - The `#` is at the start of the line or follows whitespace (Unicode White_Space) or `(`.
-- A heading line carries no tags, even after its text (`## Health #health`). Neither do fences,
+- A heading line carries no tags, even after its text (`## Health #health`), but a comment it
+  opens or closes still counts, and a `# …` line that begins inside a comment is comment text, not
+  a heading. Neither do fences,
   front matter, HTML comments (across lines too), code spans, an inline link's destination, a
   `[[wikilink]]`'s inside, a reference definition's destination, or a bare `scheme://` URL up to
   whitespace or `>`.

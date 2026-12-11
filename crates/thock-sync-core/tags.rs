@@ -99,15 +99,25 @@ fn scan_note(document: &Document) -> Vec<ScannedLine> {
         if protected.get(index).copied().unwrap_or(false) {
             continue;
         }
-        if let Some(next) = headings_ahead.peek()
-            && next.index == index
-        {
-            heading = Some(next.text.as_str());
-            headings_ahead.next();
-            continue;
-        }
+        let starts_in_comment = in_comment;
         let (tags, comment_open) = scan_line(&line.text, in_comment);
         in_comment = comment_open;
+        let is_heading = headings_ahead
+            .peek()
+            .is_some_and(|next| next.index == index);
+        if is_heading {
+            headings_ahead.next();
+        }
+        // A heading line carries no tags, but a comment it opens or closes
+        // still counts; one that begins inside a comment is comment text,
+        // not a heading.
+        if is_heading && !starts_in_comment {
+            heading = headings
+                .iter()
+                .find(|found| found.index == index)
+                .map(|found| found.text.as_str());
+            continue;
+        }
         if !tags.is_empty() {
             scanned.push(ScannedLine {
                 line: index,
