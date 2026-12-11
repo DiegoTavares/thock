@@ -211,6 +211,8 @@ pub struct TagService {
     /// Notes the worktree reported without saying they changed (its first
     /// scan): re-read only when their mtime differs from the scan's.
     unverified: BTreeSet<String>,
+    /// Notes that became ignored: dropped from the scan, never read.
+    forget: BTreeSet<String>,
     /// Walk the vault and re-read every note whose mtime changed (startup).
     full_scan: bool,
     /// Ignore `scan.json` and re-read every note (`RebuildTags`).
@@ -241,6 +243,7 @@ struct Job {
     projects: Vec<Entity<Project>>,
     dirty: BTreeSet<String>,
     unverified: BTreeSet<String>,
+    forget: BTreeSet<String>,
     full_scan: bool,
     rebuild: bool,
     scan: BTreeMap<String, ScanEntry>,
@@ -300,6 +303,7 @@ impl TagService {
             scan_daily: None,
             dirty: BTreeSet::new(),
             unverified: BTreeSet::new(),
+            forget: BTreeSet::new(),
             full_scan: true,
             rebuild: false,
             running: false,
@@ -399,17 +403,27 @@ impl TagService {
 
     fn handle_project_event(
         &mut self,
-        _: Entity<Project>,
+        project: Entity<Project>,
         event: &project::Event,
         cx: &mut Context<Self>,
     ) {
-        let project::Event::WorktreeUpdatedEntries(_, changes) = event else {
+        let project::Event::WorktreeUpdatedEntries(worktree_id, changes) = event else {
             return;
         };
+        let snapshot = project
+            .read(cx)
+            .worktree_for_id(*worktree_id, cx)
+            .map(|worktree| worktree.read(cx).snapshot());
         let vault_config = format!("{VAULT_MARKER_DIR}/{VAULT_CONFIG_FILE}");
         let mut touched = false;
-        for (path, _, change) in changes.iter() {
-            let path = path.as_unix_str();
+        for (relative, _, change) in changes.iter() {
+            // Ignored notes never count: the worktree doesn't list them, so
+            // a rebuild couldn't find them again.
+            let ignored = snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.entry_for_path(relative))
+                .is_some_and(|entry| entry.is_ignored);
+            let path = relative.as_unix_str();
             if path == vault_config {
                 // The worktree's first scan reports this file too, so this
                 // never discards the cache by itself: a batch compares the
@@ -419,6 +433,9 @@ impl TagService {
                     self.vault = vault;
                 }
                 self.full_scan = true;
+                touched = true;
+            } else if is_tag_note(path) && ignored {
+                self.forget.insert(path.to_string());
                 touched = true;
             } else if is_tag_note(path) {
                 match change {
@@ -481,7 +498,10 @@ impl TagService {
     }
 
     fn take_job(&mut self, cx: &mut Context<Self>) -> Option<Job> {
-        let has_work = !self.dirty.is_empty() || !self.unverified.is_empty() || self.full_scan;
+        let has_work = !self.dirty.is_empty()
+            || !self.unverified.is_empty()
+            || !self.forget.is_empty()
+            || self.full_scan;
         let projects: Vec<Entity<Project>> = self
             .projects
             .iter()
@@ -505,6 +525,7 @@ impl TagService {
             projects,
             dirty: std::mem::take(&mut self.dirty),
             unverified: std::mem::take(&mut self.unverified),
+            forget: std::mem::take(&mut self.forget),
             full_scan: std::mem::take(&mut self.full_scan),
             rebuild: std::mem::take(&mut self.rebuild),
             scan: self.scan.clone(),
@@ -578,8 +599,11 @@ impl TagService {
             job.scan.clear();
         }
         let scan_before = job.scan.clone();
+        for path in &job.forget {
+            job.scan.remove(path);
+        }
 
-        let mut dirty = job.dirty.clone();
+        let mut dirty: BTreeSet<String> = job.dirty.difference(&job.forget).cloned().collect();
         let mut mtimes: HashMap<String, Option<(u64, u32)>> = HashMap::new();
         let mut candidates: BTreeSet<String> = job.unverified.clone();
         let listed = if job.full_scan {
@@ -600,12 +624,10 @@ impl TagService {
             }
             mtimes.insert(path, mtime);
         }
+        // The listing is the worktree's: a note gone from it was deleted,
+        // or is ignored now, and its lines go either way.
         if let Some(listed) = &listed {
-            for path in job.scan.keys() {
-                if !listed.contains(path) {
-                    dirty.insert(path.clone());
-                }
-            }
+            job.scan.retain(|path, _| listed.contains(path));
         }
 
         // An open buffer is read once it has been quiet; one still being
@@ -835,7 +857,9 @@ fn local_day((seconds, nanos): (u64, u32)) -> Option<NaiveDate> {
     Some(at.date_naive())
 }
 
-/// Every note the index reads, from the worktree, vault-relative.
+/// Every note the index reads, from the worktree, vault-relative: ignored
+/// files are left out here and in file events alike. Ignored
+/// files count, as they do when their file events arrive.
 fn list_notes(projects: &[Entity<Project>], cx: &mut AsyncApp) -> BTreeSet<String> {
     let Some(project) = projects.first() else {
         return BTreeSet::new();
@@ -1295,6 +1319,35 @@ mod tests {
                 .limit,
             200
         );
+    }
+
+    #[gpui::test]
+    async fn ignored_notes_never_count(cx: &mut TestAppContext) {
+        let mut tree = tree();
+        tree[".git"] = json!({});
+        tree[".gitignore"] = json!("drafts/\n");
+        tree["drafts"] = json!({ "idea.md": "a thought #draft\n" });
+        let setup = setup(cx, tree).await;
+        // Opening the note makes the worktree load the ignored folder, so its
+        // edits arrive as file events like any other note's.
+        setup
+            .project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/vault/drafts/idea.md", cx)
+            })
+            .await
+            .unwrap();
+        write(&setup, cx, "drafts/idea.md", "edited #draft\n").await;
+        setup.service.read_with(cx, |service, _| {
+            assert!(service.query("draft", None, None, None).is_empty());
+        });
+        let rebuilt = setup.service.update(cx, |service, cx| service.rebuild(cx));
+        settle(cx);
+        rebuilt.await.unwrap();
+        setup.service.read_with(cx, |service, _| {
+            assert!(service.query("draft", None, None, None).is_empty());
+            assert_eq!(service.query("health", None, None, None).len(), 5);
+        });
     }
 
     #[gpui::test]

@@ -118,8 +118,9 @@ Tags are highlighted in Markdown notes using an existing highlight slot (count t
 
 `tag_service.rs`, one per vault, modelled on `reminder_service.rs`:
 
-- Follows worktree `PathChange` events for `.md` files outside dot-folders; batches for 500 ms
-  and waits 2 s after typing stops.
+- Follows worktree `PathChange` events for `.md` files outside dot-folders and not ignored by the
+  worktree (`.gitignore`), the same files its full scan lists; batches for 500 ms and waits 2 s
+  after typing stops.
 - Keeps an mtime-keyed scan cache at `.thock/cache/tags/scan.json`, versioned. A missing,
   unreadable or wrong-version cache triggers a full rescan; it is never an error shown to the user.
 - Holds in memory, per tagged line: `tag`, `path`, `line` (1-based), `date`, `heading` (nearest
