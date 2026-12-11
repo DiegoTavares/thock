@@ -33,10 +33,10 @@ pub use rpc::{
     tools, validate_tool_arguments,
 };
 pub use rules::{
-    FACT_MAX_CHARS, FilterRefusal, HEALTH_TAG, INBOX_PATH, InboxLine, PathError, Refusal,
-    carries_health_tag, check_fact, check_tag_query, find_unkeepable, forbidden_topics, inbox_line,
-    inbox_write, parse_inbox_line, parse_today_line, sanitize_harness, today_line, today_write,
-    validate_vault_path,
+    FACT_MAX_CHARS, FilterRefusal, HEALTH_ROUTINE_ID, HEALTH_TAG, HealthWall, INBOX_PATH,
+    InboxLine, PathError, Refusal, carries_health_tag, check_fact, check_tag_query,
+    find_unkeepable, forbidden_topics, inbox_line, inbox_write, parse_inbox_line, parse_today_line,
+    sanitize_harness, today_line, today_write, validate_vault_path,
 };
 pub use search::{IndexEntry, LinkResolution, SearchIndex, note_title};
 

@@ -86,6 +86,89 @@ pub fn check_tag_query(tag: &str) -> Result<String, String> {
     Ok(tag)
 }
 
+/// What never crosses the bridge (V59 §10). Every tool asks this one type:
+/// the paths that don't exist to an agent on another computer, and the
+/// sections and lines removed from every note before it is returned,
+/// indexed for search, or snippeted. Always on.
+pub struct HealthWall;
+
+/// The folders behind the wall, vault-relative.
+const WALLED_FOLDERS: [&str; 2] = ["health/", "routines/health/"];
+/// The Health Routine, left out of `context`'s Routines.
+pub const HEALTH_ROUTINE_ID: &str = "health";
+
+impl HealthWall {
+    /// Whether the vault-relative `path` is behind the wall: anything under
+    /// `health/` or `routines/health/`, compared without case.
+    pub fn hides_path(path: &str) -> bool {
+        let path = path.trim().trim_start_matches("./").replace('\\', "/");
+        let lower = path.to_lowercase();
+        WALLED_FOLDERS
+            .iter()
+            .any(|folder| lower.starts_with(folder) || lower == folder.trim_end_matches('/'))
+    }
+
+    /// Whether `context` leaves the Routine out.
+    pub fn hides_routine(routine_id: &str) -> bool {
+        routine_id == HEALTH_ROUTINE_ID
+    }
+
+    /// Whether a line the tag index found, with all its `tags`, stays on the
+    /// desk.
+    pub fn hides_tags(tags: &[String]) -> bool {
+        tags.iter()
+            .any(|tag| thock_sync_core::tag_matches(tag, HEALTH_TAG))
+    }
+
+    /// The rows of `note` (counting from 0, split on `\n`) the wall removes:
+    /// every section whose heading reads `Health` or `Health tags` (any
+    /// level, through the line before the next heading of the same or a
+    /// higher level), and every line carrying `#health` or a tag below it.
+    /// Lines are decided by the whole note's tag parse, never by a line read
+    /// alone.
+    pub fn hidden_rows(note: &str) -> std::collections::BTreeSet<usize> {
+        let mut hidden = std::collections::BTreeSet::new();
+        let headings = thock_sync_core::note_headings(note);
+        let rows = note.split('\n').count();
+        for (index, heading) in headings.iter().enumerate() {
+            let key = thock_sync_core::heading_key(&heading.text);
+            if key != "health" && key != "health tags" {
+                continue;
+            }
+            let end = headings
+                .get(index + 1..)
+                .unwrap_or_default()
+                .iter()
+                .find(|next| next.level <= heading.level)
+                .map_or(rows, |next| next.row);
+            hidden.extend(heading.row..end);
+        }
+        for (row, tags) in thock_sync_core::note_tags(note) {
+            if tags
+                .iter()
+                .any(|found| thock_sync_core::tag_matches(&found.tag, HEALTH_TAG))
+            {
+                hidden.insert(row);
+            }
+        }
+        hidden
+    }
+
+    /// `note` without what the wall removes; every other line is kept byte
+    /// for byte, line endings included.
+    pub fn note(note: &str) -> String {
+        let hidden = Self::hidden_rows(note);
+        if hidden.is_empty() {
+            return note.to_string();
+        }
+        note.split_inclusive('\n')
+            .enumerate()
+            .filter(|(row, _)| !hidden.contains(row))
+            .map(|(_, line)| line)
+            .collect()
+    }
+}
+
 /// Whether a line of free text carries `#health` or a tag below it, read
 /// alone. Only for text with no place in a note yet (a line an agent sends);
 /// a line the tag index found is judged by the index's own tags, because the
@@ -256,6 +339,8 @@ pub enum FilterRefusal {
     LeadingBullet,
     ForbiddenTopic(String),
     Credential(&'static str),
+    /// The line carries `#health` or a tag below it (V59 §10).
+    HealthTag,
 }
 
 /// A refused fact, with the sentence the agent gets.
@@ -285,6 +370,11 @@ impl std::fmt::Display for Refusal {
             FilterRefusal::Credential(kind) => {
                 write!(f, "that looks like {kind}; secrets are never kept")
             }
+            FilterRefusal::HealthTag => write!(
+                f,
+                "health lines stay on the desk; a line tagged #health is never written through \
+                 the bridge"
+            ),
         }
     }
 }
@@ -309,6 +399,9 @@ pub fn check_fact(text: &str, forbidden: &[String]) -> Result<String, Refusal> {
     }
     if let Some(kind) = looks_like_credential(trimmed) {
         return Err(Refusal(FilterRefusal::Credential(kind)));
+    }
+    if carries_health_tag(trimmed) {
+        return Err(Refusal(FilterRefusal::HealthTag));
     }
     let fact_words = words(trimmed);
     if let Some(topic) = forbidden
@@ -861,5 +954,59 @@ mod tests {
         assert_eq!(check_tag_query("work/health").unwrap(), "work/health");
         assert!(carries_health_tag("- standup #work #health/sleep"));
         assert!(!carries_health_tag("- standup #work/health `#health`"));
+        assert_eq!(
+            check_fact("Slept badly #health/sleep", &[]),
+            Err(Refusal(FilterRefusal::HealthTag))
+        );
+        assert!(check_fact("Works on #work/health", &[]).is_ok());
+    }
+
+    #[test]
+    fn the_wall_hides_health_paths() {
+        for hidden in [
+            "health/check-in.md",
+            "health/timeline/2026-12.md",
+            "Health/exams/lab.pdf",
+            "routines/health/conventions.md",
+            "routines/health",
+            "./health/log/2026-12.md",
+        ] {
+            assert!(HealthWall::hides_path(hidden), "{hidden}");
+        }
+        for shown in [
+            "healthy/notes.md",
+            "daily/health.md",
+            "routines/healthcare/routine.toml",
+            "projects/health/plan.md",
+        ] {
+            assert!(!HealthWall::hides_path(shown), "{shown}");
+        }
+        assert!(HealthWall::hides_routine("health"));
+        assert!(!HealthWall::hides_routine("timeline"));
+        assert!(HealthWall::hides_tags(&[
+            "garden".into(),
+            "health/sleep".into()
+        ]));
+        assert!(!HealthWall::hides_tags(&["work/health".into()]));
+    }
+
+    #[test]
+    fn the_wall_removes_health_sections_and_lines() {
+        let note = "# Fri\n\n## Journal\n\n- wine #health/alcohol\n- ran 5k\n- item\n  # aside #garden #health/sleep\n<!-- a\n` --> #garden #health `\n- `#health` in code\n\n## Health\n\n- Check-in: headache\n\n### Later\n\n- asked\n\n## Planner\n\n- 09:00 call\n\n```\n## Health\nfenced, kept\n```\n\n# Daily Closure\n\n## Health tags\n- \"wine\" `#health/alcohol`\n\n## Suggestions\n- sleep\n";
+        assert_eq!(
+            HealthWall::note(note),
+            "# Fri\n\n## Journal\n\n- ran 5k\n- item\n<!-- a\n- `#health` in code\n\n## Planner\n\n- 09:00 call\n\n```\n## Health\nfenced, kept\n```\n\n# Daily Closure\n\n## Suggestions\n- sleep\n"
+        );
+        // Decorated headings and other levels count; a section runs to the
+        // next heading of its level or higher.
+        assert_eq!(
+            HealthWall::note("# W\n### 🩺 Health:\n- a\n#### Sub\n- b\n### Next\n- c"),
+            "# W\n### Next\n- c"
+        );
+        // Untouched notes come back byte for byte, line endings included.
+        let crlf = "# T\r\n- a #health\r\n- b\r\n";
+        assert_eq!(HealthWall::note(crlf), "# T\r\n- b\r\n");
+        assert_eq!(HealthWall::note("plain\nnote"), "plain\nnote");
+        assert_eq!(HealthWall::note("last #health"), "");
     }
 }

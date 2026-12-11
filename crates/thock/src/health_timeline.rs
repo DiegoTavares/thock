@@ -1457,6 +1457,17 @@ mod tests {
                 .count(),
             3
         );
+        // Through the bridge, the closure keeps its other sections and loses
+        // the list.
+        let walled = thock_bridge::HealthWall::note(closure);
+        assert!(!walled.contains("## Health tags"), "{walled}");
+        assert!(
+            walled.contains("## Done\n") && walled.contains("## Suggestions\n"),
+            "{walled}"
+        );
+        for (words, _) in &added {
+            assert!(!walled.contains(words.as_str()), "{walled}");
+        }
     }
 
     #[test]

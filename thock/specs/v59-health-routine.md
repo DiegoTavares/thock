@@ -483,7 +483,18 @@ tool:
 - **`context`** omits the Health Routine from its Routines list.
 - The search index is built from walled text, so a health word can't be found by keyword even
   without its line being returned. The offline cache in the client therefore never holds it.
-- The wall is always on when the Routine is enabled. There is no setting to lower it in V59.
+- The wall is always on, whether or not the Routine is enabled: a disabled Routine leaves its
+  files behind, and the Phase 1 `tagged` refusal was already unconditional. There is no setting
+  to lower it in V59.
+- As built: a section is any heading whose V26 key is `health` or `health tags`, at any level
+  (Week Review's `### Health` included), through the line before the next heading of the same or
+  a higher level. Lines are decided by the note's own tag parse (`note_tags`). Paths compare
+  without case. A walled `read` answers with the missing-note sentence. `memory/index.md` is
+  walled in `context` and `memory_index` too. The search index walls each note inside
+  `SearchIndex::upsert`, so search, `recent`, snippets and `[[link]]` resolution all see walled
+  text. `remember` and `note_today` refuse through `check_fact`, which the client's dispatch also
+  runs before queueing a write offline. `tagged` also drops a line in a walled note or in a Health
+  section (the note read from disk, plus the index's nearest heading for unsaved text).
 - **Tests:** one per tool, each with a note holding a `## Health` section, a tagged line in the
   journal, and a file under `health/`, asserting none of the three appears in the output; plus
   a search for a word that appears only in walled text returning nothing.

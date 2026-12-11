@@ -424,11 +424,29 @@ pub async fn gather_vault_context(
     vault: Option<&Vault>,
     today: NaiveDate,
 ) -> Option<String> {
-    let vault = vault?;
-    let routines = crate::routines::enabled_routine_manifests(vault);
+    gather(fs, vault?, today, false).await
+}
+
+/// `gather_vault_context` as an agent on another computer may see it,
+/// behind the health wall (V59 §10): no Health Routine, and a memory index
+/// without health lines.
+pub async fn gather_bridge_vault_context(
+    fs: &Arc<dyn Fs>,
+    vault: &Vault,
+    today: NaiveDate,
+) -> Option<String> {
+    gather(fs, vault, today, true).await
+}
+
+async fn gather(fs: &Arc<dyn Fs>, vault: &Vault, today: NaiveDate, walled: bool) -> Option<String> {
+    let mut routines = crate::routines::enabled_routine_manifests(vault);
     let has_profile = vault.root.join("profile.md").is_file();
-    let memory_index =
+    let mut memory_index =
         crate::memory::read_index_capped(fs, &vault.root, vault.config.memory.index_lines).await;
+    if walled {
+        routines.retain(|routine| !thock_bridge::HealthWall::hides_routine(&routine.id));
+        memory_index = memory_index.map(|index| thock_bridge::HealthWall::note(&index));
+    }
     let reminders = crate::reminders::load_reminder_settings(fs, &vault.root)
         .await
         .log_err()

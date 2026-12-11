@@ -6,6 +6,7 @@ use chrono::NaiveDate;
 use std::collections::BTreeMap;
 
 use crate::rpc::{RecentNote, SearchHit, SearchQuery};
+use crate::rules::HealthWall;
 
 const SNIPPET_CHARS: usize = 240;
 
@@ -60,7 +61,15 @@ impl SearchIndex {
         self.entries.is_empty()
     }
 
+    /// Indexes the note at `path` as the wall leaves it: a note behind the
+    /// wall is not indexed, and every other note loses its health sections
+    /// and lines first, so no word of them is found or snippeted.
     pub fn upsert(&mut self, path: &str, modified: NaiveDate, body: String) {
+        if HealthWall::hides_path(path) {
+            self.entries.remove(path);
+            return;
+        }
+        let body = HealthWall::note(&body);
         let title = note_title(path, &body);
         let title_words = word_list(&title);
         let body_words = word_list(&body);
@@ -86,9 +95,11 @@ impl SearchIndex {
     }
 
     /// Whether a path is one the index would hold: a `.md` file outside
-    /// any dot-directory.
+    /// any dot-directory and outside the health wall.
     pub fn indexes(path: &str) -> bool {
-        path.ends_with(".md") && crate::rules::validate_vault_path(path).is_ok()
+        path.ends_with(".md")
+            && crate::rules::validate_vault_path(path).is_ok()
+            && !HealthWall::hides_path(path)
     }
 
     /// Keyword search (§9.3): every term must match (whole word,
@@ -450,6 +461,27 @@ mod tests {
         assert!(SearchIndex::indexes("daily/x.md"));
         assert!(!SearchIndex::indexes(".thock/x.md"));
         assert!(!SearchIndex::indexes("images/x.png"));
+    }
+
+    #[test]
+    fn the_index_holds_only_walled_text() {
+        let mut index = index();
+        let today = day(2026, 11, 4);
+        index.upsert(
+            "daily/2026-11-04.md",
+            today,
+            "# Wednesday\n\n- Met Ana #health/zinfandel\n- zinfandel tasting\n\n## Health\n\n- Check-in: migraine\n".into(),
+        );
+        index.upsert("health/medications.md", today, "# Sumatriptan\n".into());
+        assert!(index.get("health/medications.md").is_none());
+        assert!(!SearchIndex::indexes("health/medications.md"));
+        assert!(index.search(&query("migraine"), today).is_empty());
+        assert!(index.search(&query("sumatriptan"), today).is_empty());
+        let hits = index.search(&query("zinfandel"), today);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].snippet, "- zinfandel tasting");
+        assert_eq!(index.resolve_link("Sumatriptan"), LinkResolution::Missing);
+        assert!(index.recent(30, Some("health"), today).is_empty());
     }
 
     #[test]
