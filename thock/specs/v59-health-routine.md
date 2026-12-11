@@ -546,11 +546,11 @@ Each phase is done when every item below is implemented, tested and reviewed. Th
 doesn't start before that.
 
 **Phase 1: tags and index**
-- [ ] Tag grammar in `thock-sync-core` with `tags.json` fixtures (§5.1)
-- [ ] Tag highlighting in the editor (§5.2)
-- [ ] Tag service with scan cache, date rule, `RebuildTags`, change event (§5.3)
-- [ ] Bridge `tagged` tool, `thock-bridge tagged` CLI, hosted `tagged` tool (§5.4)
-- [ ] Health tag refusal in the bridge `tagged` tool (§5.4, §10)
+- [x] Tag grammar in `thock-sync-core` with `tags.json` fixtures (§5.1)
+- [x] Tag highlighting in the editor (§5.2)
+- [x] Tag service with scan cache, date rule, `RebuildTags`, change event (§5.3)
+- [x] Bridge `tagged` tool, `thock-bridge tagged` CLI, hosted `tagged` tool (§5.4)
+- [x] Health tag refusal in the bridge `tagged` tool (§5.4, §10)
 
 **Phase 2: the Routine on the desk**
 - [ ] Routine in the catalog with manifest, docs, three skills, scaffold (§6)
