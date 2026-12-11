@@ -876,8 +876,7 @@ async fn worktree_scanned(projects: &[Entity<Project>], cx: &mut AsyncApp) {
 }
 
 /// Every note the index reads, from the worktree, vault-relative: ignored
-/// files are left out here and in file events alike. Ignored
-/// files count, as they do when their file events arrive.
+/// files are left out here and in file events alike.
 fn list_notes(projects: &[Entity<Project>], cx: &mut AsyncApp) -> BTreeSet<String> {
     let Some(project) = projects.first() else {
         return BTreeSet::new();
