@@ -19,14 +19,14 @@ phone.
 ```markdown
 ## 2026-12-11 Fri
 
-- Check-in: headache, brain-fog · [[20261211_Dec-Fri]]
+- Check-in: headache, brain-fog · [[daily/2026-12-11]]
 - Had: alcohol, late-meal
 - Took: vitamin-d3
 - Note: woke at 4 and couldn't get back to sleep
 - Sleep: 23:10–06:45, asleep 6h52 (deep 1h05, rem 1h40)
 - Workout: cycling 07:30, 48 min
 - Vitals: rhr 52, hrv 61, steps 8421
-- Tagged: Two glasses of wine at dinner #health/alcohol · [[20261211_Dec-Fri]]
+- Tagged: Two glasses of wine at dinner #health/alcohol · [[daily/2026-12-11]]
 ```
 
 - `Check-in: nothing unusual` means the person said the day was fine.

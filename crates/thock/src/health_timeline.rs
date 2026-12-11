@@ -1135,6 +1135,7 @@ mod tests {
     use super::*;
     use crate::reminders::TestClock;
     use crate::vault::{InstalledRoutine, VaultConfig};
+    use chrono::NaiveTime;
     use fs::FakeFs;
     use gpui::TestAppContext;
     use serde_json::json;
@@ -1456,6 +1457,139 @@ mod tests {
                 .count(),
             3
         );
+    }
+
+    #[test]
+    fn import_exam_writes_the_note_the_timeline_reads() {
+        let skill = include_str!("../assets/routines/health/skills/import-exam.md");
+        let blocks = fenced_blocks(skill, "## 3. Write the note");
+        let [note] = blocks.as_slice() else {
+            panic!("the step shows one note: {blocks:?}");
+        };
+        let exam = parse_exam(note).expect("the note Import Exam writes is read");
+        assert_eq!(exam.date, day("2026-10-14"));
+        assert_eq!(exam.kind.as_deref(), Some("blood"));
+        assert_eq!(exam.lab.as_deref(), Some("LifeLabs"));
+        assert_eq!(exam.source.as_deref(), Some("2026-10-14 blood panel.pdf"));
+        assert_eq!(
+            exam.rows
+                .iter()
+                .map(|row| (row.marker.as_str(), row.flag.as_str()))
+                .collect::<Vec<_>>(),
+            vec![("Vitamin D (25-OH)", "low"), ("Ferritin", "")]
+        );
+        // Named after its original, the note links back from the timeline.
+        assert!(skill.contains("`2026-10-14 blood panel.pdf` → `2026-10-14 blood panel.md`"));
+        let path = "health/exams/2026-10-14 blood panel.md";
+        assert!(is_source(path, &DailyNotes::default()));
+        let months = render_timeline(
+            &Sources {
+                exams: vec![(path.to_string(), exam)],
+                ..Sources::default()
+            },
+            day("2026-12-11"),
+        );
+        assert!(months["health/timeline/2026-10.md"].contains(
+            "## 2026-10-14 Wed\n\n- Check-in: none\n- Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L · [[health/exams/2026-10-14 blood panel]]\n"
+        ));
+        // The collection groups exam notes by the field it writes.
+        let manifest = crate::routines::catalog_routine(crate::routines::HEALTH_ROUTINE_ID)
+            .unwrap()
+            .unwrap()
+            .manifest;
+        assert_eq!(manifest.collections[0].group_by.as_deref(), Some("kind"));
+    }
+
+    #[test]
+    fn set_up_health_writes_files_the_check_in_reads() {
+        let skill = include_str!("../assets/routines/health/skills/setup-health.md");
+        let blocks = fenced_blocks(skill, "## 4. Write");
+        let [check_in, medication] = blocks.as_slice() else {
+            panic!("the step shows the check-in and one medication: {blocks:?}");
+        };
+        let definition = thock_sync_core::parse_check_in(check_in);
+        assert_eq!(
+            definition.bedtime,
+            thock_sync_core::Bedtime::At(NaiveTime::from_hms_opt(21, 30, 0).unwrap())
+        );
+        let keys = |items: &[thock_sync_core::CheckInItem]| -> Vec<String> {
+            items.iter().map(|item| item.key.clone()).collect()
+        };
+        assert_eq!(keys(&definition.symptoms), vec!["headache", "brain-fog"]);
+        assert_eq!(keys(&definition.exposures), vec!["alcohol", "late-meal"]);
+        // Appended below the shipped seed, the medication is read.
+        let seed = include_str!("../assets/routines/health/medications.md");
+        let medications = parse_medications(&format!("{seed}\n{medication}"));
+        let [vitamin] = medications.as_slice() else {
+            panic!("the seed's example is not a medication: {medications:?}");
+        };
+        assert_eq!(vitamin.key, "vitamin-d3");
+        assert_eq!(vitamin.dose.as_deref(), Some("2000 IU"));
+        assert_eq!(vitamin.since, Some(day("2026-11-02")));
+        assert!(vitamin.is_expected(day("2026-12-11")));
+        // The shipped seeds read as the spec's defaults.
+        let shipped =
+            thock_sync_core::parse_check_in(include_str!("../assets/routines/health/check-in.md"));
+        assert_eq!(shipped.symptoms.len(), 5);
+        assert_eq!(shipped.exposures.len(), 4);
+        assert!(parse_medications(seed).is_empty());
+    }
+
+    #[test]
+    fn health_check_keeps_its_answer_below_the_check_in() {
+        let skill = include_str!("../assets/routines/health/skills/health-check.md");
+        let blocks = fenced_blocks(skill, "## 4. Keep the answer");
+        let [asked] = blocks.as_slice() else {
+            panic!("the step shows one line: {blocks:?}");
+        };
+        let asked = asked.trim_end();
+        assert!(asked.starts_with("- Asked: "), "{asked}");
+        let note = format!(
+            "# Fri\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n{asked}\n"
+        );
+        let entry = parse_health_section(&note).unwrap();
+        assert_eq!(entry.other, vec![asked.to_string()]);
+        // A later check-in keeps it, below the known lines.
+        let rewritten = thock_sync_core::place_health_section(
+            Some(&note),
+            None,
+            thock_sync_core::health_section_lines(&HealthEntry {
+                check_in: Some(CheckIn::NothingUnusual),
+                answered: Some(at("2026-12-11 22:00")),
+                ..entry
+            }),
+        );
+        assert!(rewritten.ends_with(&format!("- Answered: 2026-12-11 22:00\n{asked}\n")));
+    }
+
+    #[test]
+    fn the_conventions_show_a_day_as_the_timeline_writes_it() {
+        let conventions = include_str!("../assets/routines/health/conventions.md");
+        let blocks = fenced_blocks(conventions, "## How a day reads");
+        let [example] = blocks.as_slice() else {
+            panic!("one example day: {blocks:?}");
+        };
+        let mut sources = sources(&[
+            (
+                "daily/2026-12-11.md",
+                "## Health\n- Check-in: headache, brain-fog\n- Had: alcohol, late-meal\n- Took: vitamin-d3\n- Note: woke at 4 and couldn't get back to sleep\n- Answered: 2026-12-11 21:42\n",
+            ),
+            (
+                "health/log/2026-12.md",
+                "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 deep 1h05 rem 1h40 core 4h07 awake 0h43 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 workout cycling 07:30 48min 410kcal <!--hk:A-->\n- 2026-12-11 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-11-->\n",
+            ),
+        ]);
+        sources.medications = parse_medications("## Vitamin D3\n- Schedule: daily\n");
+        sources.tagged = vec![tagged(
+            "daily/2026-12-11.md",
+            3,
+            "2026-12-11",
+            Some("Journal"),
+            "- Two glasses of wine at dinner #health/alcohol",
+        )];
+        let months = render_timeline(&sources, day("2026-12-12"));
+        let month = &months["health/timeline/2026-12.md"];
+        assert!(month.contains(example.as_str()), "{month}\n---\n{example}");
     }
 
     // -----------------------------------------------------------------------
