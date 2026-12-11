@@ -1970,8 +1970,15 @@ impl ToolHost for DeskHost<'_> {
         });
         Ok(lines
             .into_iter()
-            // A line found by another tag may carry a health tag too.
-            .filter(|line| !thock_bridge::carries_health_tag(&line.text))
+            // A line found by another tag may carry a health tag too. The
+            // index's own tags decide: `text` read again alone, trimmed and
+            // out of its note, can parse differently.
+            .filter(|line| {
+                !line
+                    .tags
+                    .iter()
+                    .any(|tag| thock_sync_core::tag_matches(tag, thock_bridge::HEALTH_TAG))
+            })
             .take(query.limit)
             .map(|line| TaggedHit {
                 path: line.path,
@@ -2115,6 +2122,7 @@ mod tests {
 
     struct Desk {
         service: Entity<BridgeService>,
+        project: Entity<Project>,
         fs: Arc<FakeFs>,
         port: u16,
     }
@@ -2157,7 +2165,12 @@ mod tests {
                 0
             }
         };
-        Desk { service, fs, port }
+        Desk {
+            service,
+            project,
+            fs,
+            port,
+        }
     }
 
     /// A blocking round trip on another thread, pumping the foreground
@@ -2571,10 +2584,21 @@ mod tests {
         desk.fs
             .insert_tree(
                 "/vault/projects",
-                json!({"garden.md": "# Garden\n\n- aphids on the roses #garden/pests\n- 2026-10-02 planted beans #garden\n- watered after the run #garden #health/sleep\n- slept badly #health\n"}),
+                json!({"garden.md": "# Garden\n\n- aphids on the roses #garden/pests\n- 2026-10-02 planted beans #garden\n- watered after the run #garden #health/sleep\n- slept badly #health\n- item\n  # aside #garden #health/sleep\n<!-- a\n` --> #garden #health `\n"}),
             )
             .await;
         settle_tags(cx);
+        // The index sees the indented `# aside` line and the line that closes
+        // a comment as tagged #garden and #health/sleep, so the guard must
+        // drop them by the index's tags, not by reading their text again.
+        let indexed = cx.update(|cx| {
+            crate::tag_service::service_for_project(&desk.project, cx)
+                .unwrap()
+                .read(cx)
+                .query("garden", None, None, None)
+                .len()
+        });
+        assert_eq!(indexed, 5);
         let token = pair(cx, &desk, "robin").await;
 
         let found = call_tool(cx, &desk, &token, "tagged", json!({"tag": "garden"}), None);

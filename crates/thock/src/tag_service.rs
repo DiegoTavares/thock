@@ -142,6 +142,9 @@ pub fn is_tag_note(path: &str) -> bool {
 pub struct TaggedLine {
     /// The tag as written on the line, lowercase (`health/alcohol`).
     pub tag: String,
+    /// Every tag on the line, lowercase, each once, `tag` among them: what
+    /// a caller filters on, never a second parse of `text`.
+    pub tags: Vec<String>,
     /// The note, vault-relative.
     pub path: String,
     /// The line number, counting from 1.
@@ -790,6 +793,7 @@ fn flatten(scan: &BTreeMap<String, ScanEntry>) -> Vec<TaggedLine> {
             for tag in &scanned.tags {
                 lines.push(TaggedLine {
                     tag: tag.clone(),
+                    tags: scanned.tags.clone(),
                     path: path.clone(),
                     line: scanned.line + 1,
                     date,
@@ -1015,6 +1019,7 @@ mod tests {
             );
             assert_eq!(health[0].heading.as_deref(), Some("Journal"));
             assert_eq!(health[0].text, "Two glasses of wine #health/alcohol");
+            assert_eq!(health[1].tags, ["health", "sleep"], "every tag on the line");
 
             assert_eq!(
                 summary(&service.query("#Health/Alcohol", None, None, None)),

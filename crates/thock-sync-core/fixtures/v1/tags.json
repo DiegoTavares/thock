@@ -959,6 +959,27 @@
       ]
     },
     {
+      "name": "an indented line starting with a hash is not a heading",
+      "path": "notes/i.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "- item\n  # aside #garden #health/sleep\n",
+      "lines": [
+        {
+          "line": 1,
+          "tags": [
+            "garden",
+            "health/sleep"
+          ],
+          "heading": null,
+          "text": "# aside #garden #health/sleep",
+          "date": null
+        }
+      ]
+    },
+    {
       "name": "an empty note",
       "path": "notes/empty.md",
       "daily": {

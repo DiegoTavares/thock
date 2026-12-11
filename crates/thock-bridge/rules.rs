@@ -86,8 +86,10 @@ pub fn check_tag_query(tag: &str) -> Result<String, String> {
     Ok(tag)
 }
 
-/// Whether a line carries `#health` or a tag below it, so a `tagged` answer
-/// for another tag never returns it.
+/// Whether a line of free text carries `#health` or a tag below it, read
+/// alone. Only for text with no place in a note yet (a line an agent sends);
+/// a line the tag index found is judged by the index's own tags, because the
+/// same text read out of its note can parse differently.
 pub fn carries_health_tag(line: &str) -> bool {
     thock_sync_core::line_tags(line)
         .iter()
