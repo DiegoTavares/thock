@@ -1298,8 +1298,51 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn the_rebuild_action_runs_from_the_workspace(cx: &mut TestAppContext) {
+    async fn an_open_note_is_read_only_after_typing_stops(cx: &mut TestAppContext) {
         let setup = setup(cx, tree()).await;
+        let buffer = setup
+            .project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/vault/notes/plain.md", cx)
+            })
+            .await
+            .unwrap();
+        let typed = |text: &str, cx: &mut TestAppContext| {
+            buffer.update(cx, |buffer, cx| {
+                let end = buffer.len();
+                buffer.edit([(end..end, text)], None, cx)
+            });
+        };
+        typed("ate late #first\n", cx);
+        setup.service.update(cx, |service, cx| {
+            service.dirty.insert("notes/plain.md".into());
+            service.schedule(cx);
+        });
+        // The batch starts and waits for the buffer to be quiet; more typing
+        // lands inside that wait, so the note is put off.
+        cx.executor().advance_clock(BATCH_DELAY);
+        cx.run_until_parked();
+        typed("then #second\n", cx);
+        cx.executor().advance_clock(TYPING_QUIET);
+        cx.run_until_parked();
+        setup.service.read_with(cx, |service, _| {
+            assert!(service.query("first", None, None, None).is_empty());
+        });
+        // Quiet now: the next batch reads the buffer, unsaved text included.
+        cx.executor().advance_clock(BATCH_DELAY);
+        cx.run_until_parked();
+        cx.executor().advance_clock(TYPING_QUIET);
+        cx.run_until_parked();
+        setup.service.read_with(cx, |service, _| {
+            assert_eq!(service.query("first", None, None, None).len(), 1);
+            assert_eq!(service.query("second", None, None, None).len(), 1);
+        });
+    }
+
+    async fn workspace_for(
+        setup: &Setup,
+        cx: &mut TestAppContext,
+    ) -> (Entity<Workspace>, gpui::VisualTestContext) {
         cx.update(|cx| {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             init(cx);
@@ -1311,14 +1354,48 @@ mod tests {
         workspace.update_in(cx, |workspace, window, cx| {
             gpui::Focusable::focus_handle(workspace, cx).focus(window, cx);
         });
+        (workspace, cx.clone())
+    }
+
+    fn rebuild_from_the_palette(cx: &mut gpui::VisualTestContext) {
         cx.dispatch_action(RebuildTags);
         for _ in 0..8 {
             cx.executor().advance_clock(TYPING_QUIET);
             cx.run_until_parked();
         }
-        setup.service.read_with(cx, |service, _| {
+    }
+
+    #[gpui::test]
+    async fn the_rebuild_action_runs_from_the_workspace(cx: &mut TestAppContext) {
+        let setup = setup(cx, tree()).await;
+        let (workspace, mut cx) = workspace_for(&setup, cx).await;
+        rebuild_from_the_palette(&mut cx);
+        setup.service.read_with(&cx, |service, _| {
             assert_eq!(service.reads, 10);
             assert_eq!(service.error(), None);
+        });
+        workspace.read_with(&cx, |workspace, _| {
+            assert!(workspace.notification_ids().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    async fn a_failed_rebuild_is_shown_in_the_workspace(cx: &mut TestAppContext) {
+        let setup = setup(cx, tree()).await;
+        // Not UTF-8, so the note can't be read as text.
+        setup
+            .fs
+            .insert_file("/vault/notes/broken.md", vec![0xff, 0xfe, b'\n'])
+            .await;
+        let (workspace, mut cx) = workspace_for(&setup, cx).await;
+        rebuild_from_the_palette(&mut cx);
+        setup.service.read_with(&cx, |service, _| {
+            let error = service.error().expect("the unreadable note is the error");
+            assert!(error.starts_with("notes/broken.md:"), "{error}");
+            assert_eq!(service.query("health", None, None, None).len(), 5);
+        });
+        workspace.read_with(&cx, |workspace, _| {
+            assert_eq!(workspace.notification_ids().len(), 1);
         });
     }
 }
