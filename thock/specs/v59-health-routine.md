@@ -395,11 +395,16 @@ With the Routine enabled, Wrap Today / Wrap Yesterday gain one step, described i
   the end of the line: `#health/<key>` when a key from `health/check-in.md` or a medication name
   fits, else `#health`. Never change any other character of the line. Never tag a line inside
   `## Health` or an agent section.
-- List every tag added under `## Health tags` in the Daily Closure, quoting the line.
+- List every tag added under `## Health tags` in the Daily Closure, one line each: the line's
+  words in double quotes, then the added tag in backticks (``- "Two glasses of wine at dinner"
+  `#health/alcohol` ``). The backticks keep the list from being tagged lines itself, so the index
+  and the timeline count each line once.
 - If the day has no check-in, say so in `## Suggestions`; don't ask the check-in questions.
 
-Week Review gains a short `## Health` paragraph built from the week's timeline sections, under
-the same "if the Routine exists" condition.
+Week Review gains a short `### Health` paragraph, last in its review, built from the week's
+timeline sections, under the same "if the Routine exists" condition. (`###`, so it stays inside the
+review's `## Week Review` section; the wall removes a Health section at any level.) The Timeline
+Routine's manifest goes to version 14 for the new reads and writes.
 
 ### 8.4 The bedtime prompt
 

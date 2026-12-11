@@ -1342,6 +1342,122 @@ mod tests {
         assert_eq!(parse_exam("---\nkind: blood\n---\n"), None);
     }
 
+    /// The fenced Markdown blocks of a skill's step, in order.
+    pub(crate) fn fenced_blocks(text: &str, after: &str) -> Vec<String> {
+        let start = text.find(after).expect("the step is in the skill");
+        let mut blocks = Vec::new();
+        let mut current: Option<String> = None;
+        for line in text[start..].lines() {
+            match (&mut current, line.trim_end()) {
+                (None, fence) if fence.starts_with("```") => current = Some(String::new()),
+                (Some(block), "```") => {
+                    blocks.push(std::mem::take(block));
+                    current = None;
+                }
+                (Some(block), line) => {
+                    block.push_str(line);
+                    block.push('\n');
+                }
+                (None, line) if line.starts_with("## ") && !blocks.is_empty() => break,
+                (None, _) => {}
+            }
+        }
+        blocks
+    }
+
+    /// One `## Health tags` line as Wrap writes it: the words in double
+    /// quotes, then the tag it added in backticks.
+    fn health_tags_line(line: &str) -> Option<(&str, &str)> {
+        let rest = line.strip_prefix("- \"")?;
+        let (words, rest) = rest.split_once("\" `")?;
+        let tag = rest.strip_suffix('`')?;
+        let name = tag.strip_prefix('#')?;
+        (thock_sync_core::normalize_tag(name).as_deref() == Some(name)
+            && thock_sync_core::tag_matches(name, "health"))
+        .then_some((words, tag))
+    }
+
+    #[test]
+    fn wrap_writes_health_tags_the_timeline_reads_once() {
+        let skill = include_str!("../assets/routines/timeline/skills/wrap-today.md");
+        let blocks = fenced_blocks(skill, "## 6. Tag the day's health lines");
+        let [before, after, closure] = blocks.as_slice() else {
+            panic!("the step shows a journal before, after, and the closure: {blocks:?}");
+        };
+        let daily = DailyNotes::default();
+        let tagged_after = thock_sync_core::parse_note_tags(after, "daily/2026-12-11.md", &daily);
+
+        // Each changed line is the old line with one health tag added before
+        // its comments, and nothing else changed.
+        let mut added: Vec<(String, String)> = Vec::new();
+        for (index, (old, new)) in before.lines().zip(after.lines()).enumerate() {
+            if old == new {
+                assert!(tagged_after.iter().all(|line| line.line != index), "{new}");
+                continue;
+            }
+            let line = tagged_after
+                .iter()
+                .find(|line| line.line == index)
+                .unwrap_or_else(|| panic!("{new:?} carries the tag it gained"));
+            let [tag] = line.tags.as_slice() else {
+                panic!("one tag on {new:?}");
+            };
+            assert!(thock_sync_core::tag_matches(tag, "health"), "{tag}");
+            let comments = thock_sync_core::trailing_comments_start(old);
+            let expected = format!("{} #{tag}{}", &old[..comments], &old[comments..]);
+            assert_eq!(new, expected);
+            let words = old[..comments].trim_start_matches("- ").to_string();
+            added.push((words, format!("#{tag}")));
+        }
+        assert_eq!(added.len(), 3);
+
+        // The closure lists exactly those, in the shape above, and none of
+        // its lines is itself a tagged line or the check-in.
+        let section: Vec<&str> = closure
+            .lines()
+            .skip_while(|line| *line != "## Health tags")
+            .skip(1)
+            .take_while(|line| !line.starts_with('#') && !line.is_empty())
+            .collect();
+        let listed: Vec<(String, String)> = section
+            .iter()
+            .map(|line| {
+                let (words, tag) = health_tags_line(line)
+                    .unwrap_or_else(|| panic!("{line:?} is a Health tags line"));
+                (words.to_string(), tag.to_string())
+            })
+            .collect();
+        assert_eq!(listed, added);
+        let note = format!("{after}\n{closure}");
+        let tagged = thock_sync_core::parse_note_tags(&note, "daily/2026-12-11.md", &daily);
+        assert_eq!(tagged.len(), 3, "only the journal's lines carry tags");
+        assert_eq!(parse_health_section(&note), None);
+        let months = render_timeline(
+            &Sources {
+                tagged: tagged
+                    .into_iter()
+                    .map(|line| TaggedLine {
+                        tag: line.tags.first().cloned().unwrap_or_default(),
+                        tags: line.tags,
+                        path: "daily/2026-12-11.md".into(),
+                        line: line.line + 1,
+                        date: day("2026-12-11"),
+                        heading: line.heading,
+                        text: line.text,
+                    })
+                    .collect(),
+                ..Sources::default()
+            },
+            day("2026-12-12"),
+        );
+        assert_eq!(
+            months["health/timeline/2026-12.md"]
+                .matches("- Tagged:")
+                .count(),
+            3
+        );
+    }
+
     // -----------------------------------------------------------------------
     // The service.
 
