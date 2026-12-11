@@ -64,6 +64,36 @@ pub fn validate_vault_path(path: &str) -> Result<(), PathError> {
     Ok(())
 }
 
+/// The tag whose lines never leave the desk (V59 §10).
+pub const HEALTH_TAG: &str = "health";
+
+/// The tag a `tagged` call names, as the index stores it, or the sentence
+/// that refuses it: not a tag at all, or `health` and every tag below it,
+/// whose lines stay on the desk (V59 §5.4, §10).
+pub fn check_tag_query(tag: &str) -> Result<String, String> {
+    let Some(tag) = thock_sync_core::normalize_tag(tag) else {
+        return Err(format!(
+            "`{}` is not a tag; a tag is a word like `garden` or `garden/pests`",
+            tag.trim()
+        ));
+    };
+    if thock_sync_core::tag_matches(&tag, HEALTH_TAG) {
+        return Err(
+            "health lines stay on the desk; they are never shared with agents on other computers"
+                .into(),
+        );
+    }
+    Ok(tag)
+}
+
+/// Whether a line carries `#health` or a tag below it, so a `tagged` answer
+/// for another tag never returns it.
+pub fn carries_health_tag(line: &str) -> bool {
+    thock_sync_core::line_tags(line)
+        .iter()
+        .any(|found| thock_sync_core::tag_matches(&found.tag, HEALTH_TAG))
+}
+
 /// A harness name as the desk records it: lowercase ASCII letters, digits
 /// and dashes, never empty, never long. Anything else came from a header
 /// and is untrusted.
@@ -804,5 +834,30 @@ mod tests {
         assert_eq!(sanitize_harness("!!!"), "agent");
         assert_eq!(sanitize_harness(""), "agent");
         assert!(sanitize_harness(&"a".repeat(100)).len() <= 40);
+    }
+
+    #[test]
+    fn health_tags_never_cross_the_bridge() {
+        for refused in ["health", "#Health", " health/alcohol ", "HEALTH/x/y"] {
+            assert!(
+                check_tag_query(refused)
+                    .unwrap_err()
+                    .starts_with("health lines stay on the desk"),
+                "{refused}"
+            );
+        }
+        for not_a_tag in ["", "#", "health/", "two words", "123"] {
+            assert!(
+                check_tag_query(not_a_tag)
+                    .unwrap_err()
+                    .contains("is not a tag"),
+                "{not_a_tag}"
+            );
+        }
+        assert_eq!(check_tag_query("#Healthy").unwrap(), "healthy");
+        assert_eq!(check_tag_query("garden/pests").unwrap(), "garden/pests");
+        assert_eq!(check_tag_query("work/health").unwrap(), "work/health");
+        assert!(carries_health_tag("- standup #work #health/sleep"));
+        assert!(!carries_health_tag("- standup #work/health `#health`"));
     }
 }

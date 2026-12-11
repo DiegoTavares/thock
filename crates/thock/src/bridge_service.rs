@@ -25,7 +25,7 @@ use std::time::Duration;
 use thock_bridge::{
     BridgeConfig, CallMeta, ClientIdentity, HostError, JsonRpcRequest, PairRequest, PairResponse,
     PairedClient, PendingCode, ReadTarget, RecentNote, Route, SearchHit, SearchIndex, SearchQuery,
-    ToolHost, WriteOutcome,
+    TagQuery, TaggedHit, ToolHost, WriteOutcome,
 };
 use thock_sync_core::{Outcome, Write, apply};
 use util::ResultExt as _;
@@ -1593,7 +1593,7 @@ async fn resolves_inside(fs: &Arc<dyn Fs>, root: &Path, path: &Path) -> bool {
     }
 }
 
-/// The six tools over the project `Fs` (§11).
+/// The tools over the project `Fs` (§11) and the tag index (V59 §5.4).
 struct DeskHost<'a> {
     context: &'a RequestContext,
     identity: ClientIdentity,
@@ -1955,6 +1955,32 @@ impl ToolHost for DeskHost<'_> {
         self.record_seen(meta, outcome).await;
         Ok(outcome)
     }
+
+    async fn tagged(&mut self, query: &TagQuery) -> Result<Vec<TaggedHit>, HostError> {
+        let project = self.context.project.clone();
+        let service = self
+            .cx
+            .update(|cx| crate::tag_service::service_for_project(&project, cx))
+            .ok_or_else(|| HostError::Transient("the vault's tag index isn't running".into()))?;
+        service
+            .update(&mut self.cx, |service, cx| service.when_loaded(cx))
+            .await;
+        let lines = service.read_with(&self.cx, |service, _| {
+            service.query(&query.tag, query.since, query.until, None)
+        });
+        Ok(lines
+            .into_iter()
+            // A line found by another tag may carry a health tag too.
+            .filter(|line| !thock_bridge::carries_health_tag(&line.text))
+            .take(query.limit)
+            .map(|line| TaggedHit {
+                path: line.path,
+                line: line.line,
+                date: line.date,
+                text: line.text,
+            })
+            .collect())
+    }
 }
 
 /// One index entry's ingredients, read through the `Fs`.
@@ -2093,6 +2119,14 @@ mod tests {
         port: u16,
     }
 
+    /// Lets the vault's tag index finish its batches (V59 §5.3).
+    fn settle_tags(cx: &mut TestAppContext) {
+        for _ in 0..6 {
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+        }
+    }
+
     /// The desk answers from a real thread, so the deterministic scheduler
     /// is told to expect activity from outside it.
     async fn serve(cx: &mut TestAppContext, enabled: bool) -> Desk {
@@ -2110,6 +2144,7 @@ mod tests {
         fs.insert_tree("/vault", tree).await;
         let project = Project::test(fs.clone(), [Path::new("/vault")], cx).await;
         cx.run_until_parked();
+        cx.update(|cx| crate::tag_service::TagService::attach(vault(enabled), &project, cx));
         let service = cx.update(|cx| BridgeService::attach_for_test(vault(enabled), &project, cx));
         service.update(cx, |service, _| {
             service.set_now_for_test(Arc::new(test_now))
@@ -2527,6 +2562,51 @@ mod tests {
                 .contains("`projects/newsletter.md` — Newsletter"),
             "{}",
             hits.first_text()
+        );
+    }
+
+    #[gpui::test]
+    async fn tagged_reads_the_tag_index_and_never_returns_health(cx: &mut TestAppContext) {
+        let desk = serve(cx, true).await;
+        desk.fs
+            .insert_tree(
+                "/vault/projects",
+                json!({"garden.md": "# Garden\n\n- aphids on the roses #garden/pests\n- 2026-10-02 planted beans #garden\n- watered after the run #garden #health/sleep\n- slept badly #health\n"}),
+            )
+            .await;
+        settle_tags(cx);
+        let token = pair(cx, &desk, "robin").await;
+
+        let found = call_tool(cx, &desk, &token, "tagged", json!({"tag": "garden"}), None);
+        assert!(!found.is_error, "{}", found.first_text());
+        assert_eq!(
+            found.first_text(),
+            "- 2026-11-04 `projects/garden.md:3` - aphids on the roses #garden/pests\n\
+             - 2026-10-02 `projects/garden.md:4` - 2026-10-02 planted beans #garden"
+        );
+        let limited = call_tool(
+            cx,
+            &desk,
+            &token,
+            "tagged",
+            json!({"tag": "garden", "until": "2026-10-31", "limit": 1}),
+            None,
+        );
+        assert_eq!(
+            limited.first_text(),
+            "- 2026-10-02 `projects/garden.md:4` - 2026-10-02 planted beans #garden"
+        );
+
+        for tag in ["health", "#Health/Sleep"] {
+            let refused = call_tool(cx, &desk, &token, "tagged", json!({"tag": tag}), None);
+            assert!(refused.is_refusal(), "{tag}: {}", refused.first_text());
+            assert!(!refused.first_text().contains("slept badly"));
+        }
+        let context = call_tool(cx, &desk, &token, "context", json!({}), None);
+        assert!(
+            context.first_text().contains("`tagged` lists"),
+            "{}",
+            context.first_text()
         );
     }
 

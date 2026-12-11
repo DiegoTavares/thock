@@ -13,6 +13,12 @@
  * turn, and the chat writes the answers to `answers/<toolCallId>.json` in
  * Pi's config directory before it picks `Apply`, because the adapter can only
  * hand back one label.
+ *
+ * `tagged`: the lines the person marked with a `#tag`, from the desk's tag
+ * index (V59 §5.4). The same route as `sort`: a `select` titled
+ * `tagged:<toolCallId>` with the one option `Read` holds the call, the chat
+ * writes the lines to `answers/<toolCallId>.json` and picks `Read`. The
+ * person never sees it.
  */
 
 import { readFileSync, rmSync } from "node:fs";
@@ -188,7 +194,43 @@ const sortTool = defineTool({
 	},
 });
 
+const TAGGED_READ = "Read";
+
+const taggedTool = defineTool({
+	name: "tagged",
+	label: "Tagged",
+	description:
+		"The lines the person tagged `#tag` anywhere in the vault, newest first, each with its day, note, line number and heading. `health` also finds `#health/alcohol`. Use it instead of searching for a tag.",
+	parameters: Type.Object({
+		tag: Type.String({ description: 'The tag, with or without its "#", like "health" or "health/alcohol".' }),
+		since: Type.Optional(Type.String({ description: "Only lines dated on or after this day, YYYY-MM-DD." })),
+		until: Type.Optional(Type.String({ description: "Only lines dated on or before this day, YYYY-MM-DD." })),
+		limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 200, description: "At most this many lines; 50 by default." })),
+	}),
+
+	async execute(toolCallId, _params, _signal, _onUpdate, ctx) {
+		const answersPath = join(getAgentDir(), "answers", answersFileName(toolCallId));
+		const read = await ctx.ui.select(`tagged:${toolCallId}`, [TAGGED_READ]);
+		let lines: string;
+		try {
+			if (read === undefined) {
+				throw new Error("not read");
+			}
+			lines = readFileSync(answersPath, "utf8");
+		} catch {
+			throw new Error("The tag index didn't answer. Say so, and search the notes for the tag instead.");
+		} finally {
+			rmSync(answersPath, { force: true });
+		}
+		return {
+			content: [{ type: "text", text: lines }],
+			details: {},
+		};
+	},
+});
+
 export default function (pi: ExtensionAPI) {
 	pi.registerTool(askTool);
 	pi.registerTool(sortTool);
+	pi.registerTool(taggedTool);
 }

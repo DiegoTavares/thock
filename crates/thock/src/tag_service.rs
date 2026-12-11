@@ -705,6 +705,80 @@ impl TagService {
     }
 }
 
+/// A `tagged` call from the desk's own agent (V59 §5.4), read from the tool's
+/// arguments. The desk agent works in the vault folder, so unlike the
+/// bridge's tool it may ask for any tag, `health` included.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentQuery {
+    pub tag: String,
+    pub since: Option<NaiveDate>,
+    pub until: Option<NaiveDate>,
+    pub limit: usize,
+}
+
+impl AgentQuery {
+    const DEFAULT_LIMIT: usize = 50;
+    const MAX_LIMIT: usize = 200;
+
+    /// `{tag, since?, until?, limit?}`, or the sentence the agent gets back.
+    pub fn from_arguments(arguments: &serde_json::Value) -> Result<Self, String> {
+        let written = arguments
+            .get("tag")
+            .and_then(serde_json::Value::as_str)
+            .ok_or("tagged needs a `tag`.")?;
+        let tag = normalize_tag(written).ok_or_else(|| {
+            format!(
+                "`{}` is not a tag; a tag is a word like `health` or `health/alcohol`.",
+                written.trim()
+            )
+        })?;
+        let day = |name: &str| -> Result<Option<NaiveDate>, String> {
+            match arguments.get(name).and_then(serde_json::Value::as_str) {
+                Some(day) => NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d")
+                    .map(Some)
+                    .map_err(|_| format!("`{name}` must be a day, YYYY-MM-DD.")),
+                None => Ok(None),
+            }
+        };
+        let limit = arguments
+            .get("limit")
+            .and_then(serde_json::Value::as_u64)
+            .map(|limit| usize::try_from(limit).unwrap_or(Self::MAX_LIMIT))
+            .unwrap_or(Self::DEFAULT_LIMIT)
+            .clamp(1, Self::MAX_LIMIT);
+        Ok(Self {
+            tag,
+            since: day("since")?,
+            until: day("until")?,
+            limit,
+        })
+    }
+
+    /// The lines as the agent reads them: one per line, newest first, with
+    /// the day, where it is, and the heading it sits under.
+    pub fn answer(&self, service: &TagService) -> String {
+        let lines = service.query(&self.tag, self.since, self.until, Some(self.limit));
+        if lines.is_empty() {
+            return format!("No lines are tagged #{}.", self.tag);
+        }
+        lines
+            .iter()
+            .map(|line| {
+                let under = line
+                    .heading
+                    .as_ref()
+                    .map(|heading| format!(" (under \"{heading}\")"))
+                    .unwrap_or_default();
+                format!(
+                    "- {} `{}:{}`{under} {}",
+                    line.date, line.path, line.line, line.text
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+}
+
 /// One `TaggedLine` per tag per line, in path and line order.
 fn flatten(scan: &BTreeMap<String, ScanEntry>) -> Vec<TaggedLine> {
     let mut lines = Vec::new();
@@ -1095,6 +1169,47 @@ mod tests {
             assert_eq!(service.reads, 10, "the first scan, then every note again");
             assert_eq!(service.query("health", None, None, None).len(), 5);
         });
+    }
+
+    #[gpui::test]
+    async fn the_desk_agent_reads_any_tag_health_included(cx: &mut TestAppContext) {
+        let setup = setup(cx, tree()).await;
+        let query = AgentQuery::from_arguments(
+            &json!({"tag": "#Health", "since": "2026-12-01", "limit": 2}),
+        )
+        .unwrap();
+        assert_eq!(
+            query,
+            AgentQuery {
+                tag: "health".into(),
+                since: Some(day("2026-12-01")),
+                until: None,
+                limit: 2,
+            }
+        );
+        setup.service.read_with(cx, |service, _| {
+            assert_eq!(
+                query.answer(service),
+                "- 2026-12-11 `daily/2026-12-11.md:5` (under \"Journal\") Two glasses of wine #health/alcohol\n\
+                 - 2026-12-11 `daily/2026-12-11.md:6` (under \"Journal\") slept badly #health #sleep"
+            );
+            let none = AgentQuery::from_arguments(&json!({"tag": "garden"})).unwrap();
+            assert_eq!(none.answer(service), "No lines are tagged #garden.");
+        });
+        assert_eq!(
+            AgentQuery::from_arguments(&json!({"tag": "health/"})).unwrap_err(),
+            "`health/` is not a tag; a tag is a word like `health` or `health/alcohol`."
+        );
+        assert_eq!(
+            AgentQuery::from_arguments(&json!({"tag": "health", "until": "soon"})).unwrap_err(),
+            "`until` must be a day, YYYY-MM-DD."
+        );
+        assert_eq!(
+            AgentQuery::from_arguments(&json!({"tag": "x", "limit": 9999}))
+                .unwrap()
+                .limit,
+            200
+        );
     }
 
     #[gpui::test]
