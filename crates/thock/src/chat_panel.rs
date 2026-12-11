@@ -650,14 +650,42 @@ fn is_tagged_call(tool_call: &ToolCall) -> bool {
     })
 }
 
-/// The `tagged` call a `pi-ui-*` request holds the turn for.
-fn tagged_call_id(request: &ToolCall) -> Option<acp::ToolCallId> {
+/// The `tagged` call a `pi-ui-*` request holds the turn for. The title
+/// alone is not enough: only a request naming a real `tagged` call in the
+/// thread is answered silently, so a question the model happens to title
+/// `tagged:…` still reaches the person.
+fn tagged_call_id(thread: &AcpThread, request: &ToolCall) -> Option<acp::ToolCallId> {
     if !is_ask_request(&request.id) {
         return None;
     }
     let title = request.raw_input.as_ref()?.get("title")?.as_str()?;
     let id = title.strip_prefix(TAGGED_REQUEST_PREFIX)?;
-    (!id.is_empty()).then(|| acp::ToolCallId::from(id.to_string()))
+    if id.is_empty() {
+        return None;
+    }
+    let id = acp::ToolCallId::from(id.to_string());
+    let (_, call) = thread.tool_call(&id)?;
+    is_tagged_call(call).then_some(id)
+}
+
+/// Picks the `tagged` request's one option, so the tool reads its answers
+/// file (or finds none and says the index didn't answer).
+fn release_tagged_request(
+    thread: &mut AcpThread,
+    request_id: &acp::ToolCallId,
+    cx: &mut Context<AcpThread>,
+) {
+    let outcome = thread.tool_call(request_id).and_then(|(_, request)| {
+        let ToolCallStatus::WaitingForConfirmation { options, .. } = &request.status else {
+            return None;
+        };
+        ask_options(options)
+            .first()
+            .map(|option| SelectedPermissionOutcome::new(option.option_id.clone(), option.kind))
+    });
+    if let Some(outcome) = outcome {
+        thread.authorize_tool_call(request_id.clone(), outcome, cx);
+    }
 }
 
 /// The answers file the `sort` tool reads for a call, inside the session's
@@ -835,7 +863,7 @@ fn entry_shape(entry: &AgentThreadEntry, thread: &AcpThread) -> EntryShape {
                 EntryShape::Hidden
             }
         }
-        AgentThreadEntry::ToolCall(tool_call) if tagged_call_id(tool_call).is_some() => {
+        AgentThreadEntry::ToolCall(tool_call) if tagged_call_id(thread, tool_call).is_some() => {
             EntryShape::Hidden
         }
         AgentThreadEntry::ToolCall(tool_call) if is_ask_request(&tool_call.id) => {
@@ -2860,7 +2888,7 @@ impl ChatPanel {
                 let tagged = thread
                     .read(cx)
                     .tool_call(id)
-                    .and_then(|(_, request)| tagged_call_id(request));
+                    .and_then(|(_, request)| tagged_call_id(thread.read(cx), request));
                 if let Some(call_id) = tagged {
                     self.answer_tagged(thread, id, call_id, cx);
                 } else if is_ask_request(id) {
@@ -3018,6 +3046,12 @@ impl ChatPanel {
         cx: &mut Context<Self>,
     ) {
         let Some(session) = &self.session else {
+            // Nowhere to put the lines; picking the option still lets the
+            // tool tell the agent the index didn't answer, instead of
+            // leaving the turn waiting.
+            thread.update(cx, |thread, cx| {
+                release_tagged_request(thread, &request_id, cx)
+            });
             return;
         };
         let path = sort_answers_file(&session.answers_dir, &call_id);
@@ -3054,18 +3088,7 @@ impl ChatPanel {
                 log::error!("Thock: couldn't hand the tagged lines to the agent: {error:#}");
             }
             thread.update(cx, |thread, cx| {
-                let outcome = thread.tool_call(&request_id).and_then(|(_, request)| {
-                    let ToolCallStatus::WaitingForConfirmation { options, .. } = &request.status
-                    else {
-                        return None;
-                    };
-                    ask_options(options).first().map(|option| {
-                        SelectedPermissionOutcome::new(option.option_id.clone(), option.kind)
-                    })
-                });
-                if let Some(outcome) = outcome {
-                    thread.authorize_tool_call(request_id.clone(), outcome, cx);
-                }
+                release_tagged_request(thread, &request_id, cx)
             })
         })
         .detach_and_log_err(cx);
@@ -3728,7 +3751,11 @@ impl ChatPanel {
                 matches!(elicitation.status, ElicitationStatus::Pending { .. })
                     .then(|| PendingQuestion::Elicitation(id.clone()))
             }
-            AgentThreadEntry::ToolCall(tool_call) if tagged_call_id(tool_call).is_some() => None,
+            AgentThreadEntry::ToolCall(tool_call)
+                if tagged_call_id(thread, tool_call).is_some() =>
+            {
+                None
+            }
             AgentThreadEntry::ToolCall(tool_call) if is_ask_request(&tool_call.id) => matches!(
                 tool_call.status,
                 ToolCallStatus::WaitingForConfirmation { .. }
@@ -7368,6 +7395,30 @@ mod tests {
             visible(&setup),
             "You started Wrap Today\nLooking at your health notes."
         );
+    }
+
+    #[gpui::test]
+    async fn a_question_titled_tagged_without_its_call_is_still_asked(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        let connection = Rc::new(StubAgentConnection::new().with_permission_requests(
+            HashMap::from_iter([(acp::ToolCallId::from("pi-ui-1"), choices(&["Yes", "No"]))]),
+        ));
+        let title = "tagged:call_9".to_string();
+        let updates = vec![
+            says("One question."),
+            acp::SessionUpdate::ToolCall(
+                acp::ToolCall::new("pi-ui-1", title.clone())
+                    .kind(acp::ToolKind::Other)
+                    .status(acp::ToolCallStatus::Pending)
+                    .raw_input(
+                        json!({ "method": "select", "title": title, "options": ["Yes", "No"] }),
+                    ),
+            ),
+        ];
+        start_wrap_today(&mut setup, connection, None, updates).await;
+        setup.cx.run_until_parked();
+        assert!(generating(&setup), "nobody answered for the person");
+        assert_eq!(visible_chips(&setup), ["Yes", "No"]);
     }
 
     #[gpui::test]
