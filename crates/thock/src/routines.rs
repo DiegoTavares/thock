@@ -113,8 +113,7 @@ pub(crate) const HEALTH_CONVENTIONS: &str =
     include_str!("../assets/routines/health/conventions.md");
 const HEALTH_CHECK_IN_SEED: &str = include_str!("../assets/routines/health/check-in.md");
 const HEALTH_MEDICATIONS_SEED: &str = include_str!("../assets/routines/health/medications.md");
-const HEALTH_CHECK_SKILL: &str =
-    include_str!("../assets/routines/health/skills/health-check.md");
+const HEALTH_CHECK_SKILL: &str = include_str!("../assets/routines/health/skills/health-check.md");
 pub(crate) const HEALTH_IMPORT_EXAM_SKILL: &str =
     include_str!("../assets/routines/health/skills/import-exam.md");
 const HEALTH_SETUP_SKILL: &str = include_str!("../assets/routines/health/skills/setup-health.md");
@@ -2527,13 +2526,23 @@ mod tests {
         let links: Vec<(&str, Option<&str>, &str)> = manifest
             .links
             .iter()
-            .map(|link| (link.name.as_str(), link.action.as_deref(), link.open.as_str()))
+            .map(|link| {
+                (
+                    link.name.as_str(),
+                    link.action.as_deref(),
+                    link.open.as_str(),
+                )
+            })
             .collect();
         assert_eq!(
             links,
             vec![
                 ("Check in", Some("thock::HealthCheckIn"), ""),
-                ("This month's timeline", None, "health/timeline/{this_month}.md"),
+                (
+                    "This month's timeline",
+                    None,
+                    "health/timeline/{this_month}.md"
+                ),
                 ("Medications", None, "health/medications.md"),
             ]
         );
@@ -2554,7 +2563,10 @@ mod tests {
             ]
         );
         assert_eq!(
-            manifest.onboarding.as_ref().map(|onboarding| onboarding.skill.as_str()),
+            manifest
+                .onboarding
+                .as_ref()
+                .map(|onboarding| onboarding.skill.as_str()),
             Some("routines/health/skills/setup-health.md")
         );
         let dirs: Vec<&str> = manifest

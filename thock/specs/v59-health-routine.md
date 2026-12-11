@@ -318,7 +318,6 @@ says so, and edits by hand are overwritten.
 ## 2026-12-10 Thu
 
 - Check-in: none
-- Missed: vitamin-d3
 - Sleep: …
 ```
 
@@ -328,14 +327,26 @@ says so, and edits by hand are overwritten.
 - **Days:** newest first. A day appears when it has any entry, and every day from the Routine's
   first check-in to yesterday appears at least as `- Check-in: none` (G2). Today appears once it
   has an entry.
-- **`Missed:`** lists medications expected that day (§6.2) and not in `Took:`. On a `Check-in:
-  none` day medication is unknown and `Missed:` is omitted.
+- **`Missed:`** lists medications expected that day (§6.2) and not in `Took:`, after `Took:`. On a
+  `Check-in: none` day medication is unknown and `Missed:` is omitted, and so it is on a day whose
+  section has no `Had:` line (the phone's *Nothing unusual*, §11.1), which shows `- Had: not asked`.
+- **Every listed day before today without a check-in** reads `- Check-in: none`, also before the
+  first check-in when the day has other entries. Links are note paths without `.md`, as reminder
+  index links are (`[[daily/20261211_Dec-Fri]]`); the example above shortens them.
+- **Lines per source:** sleep shows deep and rem only; workouts are in start order; vitals show
+  rhr, hrv and steps; an exam shows its title without the trailing date and every row with a
+  `Flag`. Tagged lines from `templates/` and from the daily note's own `## Health` section are left
+  out.
 - **Rewrites** are whole-file for a generated file, through the project `Fs`, and only when the
-  content changed. Old months stop changing, so sync stays quiet.
+  content changed. Old months stop changing, so sync stays quiet. A month file whose days are all
+  gone is rewritten with its header only, never deleted.
 - **Triggers:** the tag service's change event, plus file events for the sources above, debounced
   like the tag service. Runs only when the Health Routine is enabled.
 - `thock::RebuildHealthTimeline` regenerates every month.
 - Timeline files are excluded from the tag index (their `Tagged:` lines would index themselves).
+- A tag-index read error, or a source the timeline can't read or a month it can't write, is shown
+  in every window on the vault once per distinct failure, and returned by
+  `RebuildHealthTimeline`.
 
 ## 8. The desk check-in (Phase 2)
 

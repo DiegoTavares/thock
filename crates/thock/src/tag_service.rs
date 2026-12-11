@@ -128,13 +128,22 @@ pub fn service_for_project(project: &Entity<Project>, cx: &App) -> Option<Entity
         .cloned()
 }
 
-/// Whether the vault-relative `path` is a note the index reads: Markdown, and
-/// in no folder (nor named) with a leading dot.
+/// Folders of generated notes the index skips: their lines quote tagged
+/// lines from elsewhere, so indexing them would count every line twice
+/// (V59 §7).
+const GENERATED_FOLDERS: [&str; 1] = ["health/timeline/"];
+
+/// Whether the vault-relative `path` is a note the index reads: Markdown, in
+/// no folder (nor named) with a leading dot, and not generated.
 pub fn is_tag_note(path: &str) -> bool {
     let is_markdown = path
         .rsplit_once('.')
         .is_some_and(|(stem, extension)| !stem.is_empty() && extension.eq_ignore_ascii_case("md"));
-    is_markdown && !path.split('/').any(|segment| segment.starts_with('.'))
+    is_markdown
+        && !path.split('/').any(|segment| segment.starts_with('.'))
+        && !GENERATED_FOLDERS
+            .iter()
+            .any(|folder| path.starts_with(folder))
 }
 
 /// One tag on one line of a note.
@@ -391,6 +400,11 @@ impl TagService {
         cx.background_spawn(async move {
             receiver.await.ok();
         })
+    }
+
+    /// The vault this index reads.
+    pub fn vault(&self) -> &Vault {
+        &self.vault
     }
 
     /// Why the last batch failed to read a note or keep its cache, if it did.
@@ -863,7 +877,7 @@ fn local_day((seconds, nanos): (u64, u32)) -> Option<NaiveDate> {
 
 /// Resolves once the vault's worktree has finished its current scan, at once
 /// when it isn't scanning.
-async fn worktree_scanned(projects: &[Entity<Project>], cx: &mut AsyncApp) {
+pub(crate) async fn worktree_scanned(projects: &[Entity<Project>], cx: &mut AsyncApp) {
     let Some(project) = projects.first() else {
         return;
     };
@@ -878,7 +892,7 @@ async fn worktree_scanned(projects: &[Entity<Project>], cx: &mut AsyncApp) {
 
 /// Every note the index reads, from the worktree, vault-relative: ignored
 /// files are left out here and in file events alike.
-fn list_notes(projects: &[Entity<Project>], cx: &mut AsyncApp) -> BTreeSet<String> {
+pub(crate) fn list_notes(projects: &[Entity<Project>], cx: &mut AsyncApp) -> BTreeSet<String> {
     let Some(project) = projects.first() else {
         return BTreeSet::new();
     };
