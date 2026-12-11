@@ -1,0 +1,63 @@
+# Set Up Health
+
+Three questions, then the two files the check-in reads.
+
+**Reads:** `health/check-in.md`, `health/medications.md`.
+**Writes:** `health/check-in.md`, `health/medications.md`.
+
+Ask one question at a time with the `ask` tool, and wait for the answer.
+
+## 1. Bedtime
+
+*When should Thock ask how your day was?* Offer **21:30** (the default), **22:00**,
+**23:00** and **Don't ask me; I'll check in myself**. Write the answer as `Bedtime: HH:MM`
+(24-hour), or `Bedtime: off` for the last option.
+
+## 2. What to track
+
+Show the current lists from `health/check-in.md` (symptoms, then exposures) and ask:
+*Which of these do you want to track, and what should I add?* Keep what they keep, add what
+they name, in their words. Symptoms are things the person feels (headache, brain fog);
+exposures are things they had or did (alcohol, a late meal, screen in bed).
+
+## 3. Medications
+
+*Do you take any medication or supplement regularly?* For each one they name, ask nothing
+more than you need for: its name, the dose, and whether it's daily, on some days, or as
+needed. Add `Since:` with today's date when they say they just started.
+
+## 4. Write
+
+Rewrite `health/check-in.md` in exactly this shape, one bullet per toggle:
+
+```markdown
+# Check-in
+
+Bedtime: 21:30
+
+## Symptoms
+
+- Headache
+- Brain fog
+
+## Exposures
+
+- Alcohol
+- Late meal
+```
+
+Add one section per medication to `health/medications.md`, below what is already there, and
+leave the existing sections alone unless the person asked to change them:
+
+```markdown
+## Vitamin D3
+
+- Dose: 2000 IU
+- Schedule: daily
+- Since: 2026-11-02
+```
+
+`Schedule:` is `daily`, `as needed`, `weekdays`, or a comma list of `mon`…`sun`. If they
+take nothing, leave the file as it is.
+
+Then say in two lines what changed, and that the first check-in comes at their bedtime.

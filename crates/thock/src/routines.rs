@@ -23,6 +23,7 @@ pub const INBOX_ROUTINE_ID: &str = "inbox";
 pub const LIFESTYLE_ROUTINE_ID: &str = "lifestyle";
 pub const READING_ROUTINE_ID: &str = "reading";
 pub const AGENTS_ROUTINE_ID: &str = "agents";
+pub const HEALTH_ROUTINE_ID: &str = "health";
 /// Vault-visible home of Routine definitions: `routines/<id>/routine.toml`.
 pub const ROUTINES_DIR: &str = "routines";
 pub const ROUTINE_MANIFEST_FILE: &str = "routine.toml";
@@ -105,6 +106,18 @@ const AGENTS_CONNECT_SKILL: &str =
 const AGENTS_MEMORY_SKILL: &str =
     include_str!("../assets/routines/agents/skills/thock-memory/SKILL.md");
 const AGENTS_README_SEED: &str = include_str!("../assets/routines/agents/assets/agents-readme.md");
+
+const HEALTH_MANIFEST: &str = include_str!("../assets/routines/health/routine.toml");
+const HEALTH_DOC: &str = include_str!("../assets/routines/health/doc.md");
+pub(crate) const HEALTH_CONVENTIONS: &str =
+    include_str!("../assets/routines/health/conventions.md");
+const HEALTH_CHECK_IN_SEED: &str = include_str!("../assets/routines/health/check-in.md");
+const HEALTH_MEDICATIONS_SEED: &str = include_str!("../assets/routines/health/medications.md");
+const HEALTH_CHECK_SKILL: &str =
+    include_str!("../assets/routines/health/skills/health-check.md");
+pub(crate) const HEALTH_IMPORT_EXAM_SKILL: &str =
+    include_str!("../assets/routines/health/skills/import-exam.md");
+const HEALTH_SETUP_SKILL: &str = include_str!("../assets/routines/health/skills/setup-health.md");
 
 const LIFESTYLE_MANIFEST: &str = include_str!("../assets/routines/lifestyle/routine.toml");
 const LIFESTYLE_DOC: &str = include_str!("../assets/routines/lifestyle/doc.md");
@@ -1190,6 +1203,20 @@ pub fn catalog() -> Result<Vec<CatalogRoutine>> {
                 ("assets/agents-readme.md", AGENTS_README_SEED),
             ],
         },
+        CatalogRoutine {
+            manifest: parse_manifest(HEALTH_MANIFEST)
+                .context("parsing the bundled Health Routine manifest")?,
+            manifest_toml: HEALTH_MANIFEST,
+            assets: &[
+                ("doc.md", HEALTH_DOC),
+                ("conventions.md", HEALTH_CONVENTIONS),
+                ("check-in.md", HEALTH_CHECK_IN_SEED),
+                ("medications.md", HEALTH_MEDICATIONS_SEED),
+                ("skills/health-check.md", HEALTH_CHECK_SKILL),
+                ("skills/import-exam.md", HEALTH_IMPORT_EXAM_SKILL),
+                ("skills/setup-health.md", HEALTH_SETUP_SKILL),
+            ],
+        },
     ])
 }
 
@@ -2098,8 +2125,9 @@ pub struct ResolvedLink {
 
 /// Resolves the closed template vocabulary — {today} {yesterday} {tomorrow}
 /// {this_week} {last_week} — against the vault's `[daily]`/`[weekly]`
-/// filename config. Unknown tokens are errors; no format strings come from
-/// manifests.
+/// filename config. {this_month} is always `YYYY-MM`: it names a generated
+/// monthly file, not a note with a configurable name. Unknown tokens are
+/// errors; no format strings come from manifests.
 pub fn resolve_link(vault: &Vault, open: &str, today: NaiveDate) -> Result<ResolvedLink> {
     let mut resolved = String::with_capacity(open.len());
     let mut note = None;
@@ -2110,6 +2138,11 @@ pub fn resolve_link(vault: &Vault, open: &str, today: NaiveDate) -> Result<Resol
         };
         resolved.push_str(&rest[..start]);
         let token = &rest[start + 1..start + end];
+        if token == "this_month" {
+            resolved.push_str(&today.format("%Y-%m").to_string());
+            rest = &rest[start + end + 1..];
+            continue;
+        }
         let entry = match token {
             "today" => TimelineEntry::Today,
             "yesterday" => TimelineEntry::Yesterday,
@@ -2480,9 +2513,108 @@ mod tests {
     }
 
     #[test]
+    fn health_catalog_routine_parses() {
+        let routine = catalog_routine(HEALTH_ROUTINE_ID)
+            .unwrap()
+            .expect("the Health Routine ships in the catalog");
+        let manifest = &routine.manifest;
+        assert!(manifest.warnings.is_empty(), "{:?}", manifest.warnings);
+        assert_eq!(manifest.doc, "routines/health/Health.md");
+        assert_eq!(
+            manifest.agent_doc.as_deref(),
+            Some("routines/health/conventions.md")
+        );
+        let links: Vec<(&str, Option<&str>, &str)> = manifest
+            .links
+            .iter()
+            .map(|link| (link.name.as_str(), link.action.as_deref(), link.open.as_str()))
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                ("Check in", Some("thock::HealthCheckIn"), ""),
+                ("This month's timeline", None, "health/timeline/{this_month}.md"),
+                ("Medications", None, "health/medications.md"),
+            ]
+        );
+        assert_eq!(manifest.collections.len(), 1);
+        assert_eq!(manifest.collections[0].path, "health/exams");
+        assert_eq!(manifest.collections[0].group_by.as_deref(), Some("kind"));
+        let skills: Vec<(&str, bool)> = manifest
+            .skills
+            .iter()
+            .map(|skill| (skill.id.as_str(), skill.kind.is_setup()))
+            .collect();
+        assert_eq!(
+            skills,
+            vec![
+                ("health-check", false),
+                ("import-exam", false),
+                ("setup-health", true),
+            ]
+        );
+        assert_eq!(
+            manifest.onboarding.as_ref().map(|onboarding| onboarding.skill.as_str()),
+            Some("routines/health/skills/setup-health.md")
+        );
+        let dirs: Vec<&str> = manifest
+            .scaffold
+            .iter()
+            .filter_map(|entry| match entry {
+                ScaffoldEntry::Dir { path } => Some(path.as_str()),
+                ScaffoldEntry::File { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            dirs,
+            vec!["health", "health/exams", "health/log", "health/timeline"]
+        );
+        for file in declared_files(manifest) {
+            if let Some(source) = &file.source {
+                assert!(routine.asset(source).is_some(), "missing asset {source:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn health_is_not_installed_in_a_new_vault() {
+        let root = tempfile::tempdir().unwrap();
+        crate::vault::scaffold_vault(root.path()).unwrap();
+        assert!(!root.path().join("routines/health").exists());
+        assert!(!root.path().join("health").exists());
+    }
+
+    #[test]
+    fn installing_health_scaffolds_its_files_and_keeps_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let routine = catalog_routine(HEALTH_ROUTINE_ID).unwrap().unwrap();
+        std::fs::create_dir_all(root.path().join("health")).unwrap();
+        std::fs::write(root.path().join("health/check-in.md"), "# Mine\n").unwrap();
+        materialize_routine(root.path(), &routine).unwrap();
+        for path in [
+            "routines/health/routine.toml",
+            "routines/health/Health.md",
+            "routines/health/conventions.md",
+            "routines/health/skills/health-check.md",
+            "routines/health/skills/import-exam.md",
+            "routines/health/skills/setup-health.md",
+            "health/medications.md",
+        ] {
+            assert!(root.path().join(path).is_file(), "{path} was not written");
+        }
+        for dir in ["health/exams", "health/log", "health/timeline"] {
+            assert!(root.path().join(dir).is_dir(), "{dir} was not created");
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("health/check-in.md")).unwrap(),
+            "# Mine\n"
+        );
+    }
+
+    #[test]
     fn catalog_parses() {
         let catalog = catalog().unwrap();
-        assert_eq!(catalog.len(), 5);
+        assert_eq!(catalog.len(), 6);
         let manifest = &catalog[0].manifest;
         assert_eq!(manifest.id, TIMELINE_ROUTINE_ID);
         assert_eq!(manifest.schema, 2);
@@ -3586,6 +3718,9 @@ summary = "Weekly sweep."
 
         // The vocabulary is closed: unknown tokens are errors, not typos
         // that silently open the wrong file.
+        let resolved = resolve_link(&vault, "health/timeline/{this_month}.md", today).unwrap();
+        assert_eq!(resolved.relative_path, "health/timeline/2026-07.md");
+        assert_eq!(resolved.note, None);
         assert!(resolve_link(&vault, "finance/{month}.md", today).is_err());
         assert!(resolve_link(&vault, "daily/{today.md", today).is_err());
     }

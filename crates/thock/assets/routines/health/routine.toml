@@ -1,0 +1,90 @@
+schema  = 2
+id      = "health"
+name    = "Health"
+version = 1
+summary = "How you felt, what you took, how you slept: one bedtime check-in and a timeline that links them by day."
+icon    = "flame"
+doc     = "routines/health/Health.md"
+
+# How every agent reads and reasons about health in this vault: where the
+# timeline is, what an unanswered day means, and what it must never do.
+agent_doc = "routines/health/conventions.md"
+
+[[link]]
+name   = "Check in"
+action = "thock::HealthCheckIn"
+
+[[link]]
+id   = "timeline"
+name = "This month's timeline"
+open = "health/timeline/{this_month}.md"
+kind = "preview"
+
+[[link]]
+name = "Medications"
+open = "health/medications.md"
+
+[[collection]]
+name     = "Exams"
+path     = "health/exams"
+group_by = "kind"
+
+[[scaffold]]
+kind = "dir"
+path = "health"
+
+[[scaffold]]
+kind = "dir"
+path = "health/exams"
+
+[[scaffold]]
+kind = "dir"
+path = "health/log"
+
+[[scaffold]]
+kind = "dir"
+path = "health/timeline"
+
+[[scaffold]]
+kind   = "file"
+path   = "health/check-in.md"
+source = "check-in.md"
+
+[[scaffold]]
+kind   = "file"
+path   = "health/medications.md"
+source = "medications.md"
+
+[[scaffold]]
+kind    = "file"
+path    = "routines/health/conventions.md"
+source  = "conventions.md"
+upgrade = true
+
+[[skill]]
+id      = "health-check"
+name    = "Health Check"
+file    = "routines/health/skills/health-check.md"
+summary = "Tell it how you feel; it reads your timeline and answers with the days it used."
+reads   = ["health/**", "routines/health/**", "daily/<today>.md"]
+writes  = ["daily/<today>.md (append under ## Health, only when asked)"]
+
+[[skill]]
+id      = "import-exam"
+name    = "Import Exam"
+file    = "routines/health/skills/import-exam.md"
+summary = "Transcribe the exam PDFs and photos you dropped in health/exams/ into notes."
+reads   = ["health/exams/**"]
+writes  = ["health/exams/<original name>.md (create, never overwrite)"]
+
+[[skill]]
+id      = "setup-health"
+name    = "Set Up Health"
+kind    = "setup"
+file    = "routines/health/skills/setup-health.md"
+summary = "Three questions: your bedtime, what to track, and what you take."
+reads   = ["health/check-in.md", "health/medications.md"]
+writes  = ["health/check-in.md", "health/medications.md"]
+
+[onboarding]
+skill = "routines/health/skills/setup-health.md"
