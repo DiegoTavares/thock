@@ -277,6 +277,60 @@
       "tags": []
     },
     {
+      "line": "   [ref]: https://x.com/#a #after",
+      "tags": [
+        {
+          "tag": "after",
+          "source": "#after"
+        }
+      ]
+    },
+    {
+      "line": "    [ref]: #indented-code-is-text",
+      "tags": [
+        {
+          "tag": "indented-code-is-text",
+          "source": "#indented-code-is-text"
+        }
+      ]
+    },
+    {
+      "line": "[[Ana]]: blood test came back bad #health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "[^1]: note about #health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "[2026-12-11]: felt bad #health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "[a]:#dest #kept",
+      "tags": [
+        {
+          "tag": "kept",
+          "source": "#kept"
+        }
+      ]
+    },
+    {
       "line": "https://example.com/#health",
       "tags": []
     },

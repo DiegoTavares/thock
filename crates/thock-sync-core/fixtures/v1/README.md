@@ -178,10 +178,13 @@ The grammar as the vectors pin it:
 - The `#` is at the start of the line or follows whitespace (Unicode White_Space) or `(`.
 - A heading line carries no tags, even after its text (`## Health #health`), but a comment it
   opens or closes still counts, and a `# …` line that begins inside a comment is comment text, not
-  a heading. Neither do fences,
-  front matter, HTML comments (across lines too), code spans, an inline link's destination, a
-  `[[wikilink]]`'s inside, a reference definition's destination, or a bare `scheme://` URL up to
-  whitespace or `>`.
+  a heading. Neither do fences, front matter, HTML comments (across lines too), code spans, an
+  inline link's destination, a `[[wikilink]]`'s inside, or a bare `scheme://` URL up to whitespace
+  or `>`.
+- A reference definition is `[label]: destination` with at most three spaces of indent, a label
+  without brackets that does not start with `^`, and the colon right after `]`. Only the
+  destination (up to the next whitespace) is excluded; the rest of the line is text. `[[Ana]]: …`
+  and footnotes `[^1]: …` are not definitions.
 - A date opening the line is `YYYY-MM-DD` after indentation, a list marker and a checkbox, followed
   by the end or by a character that is not a letter, digit or `-`. A front-matter `date:` (key
   case-insensitive, value quoted or not) may be followed by `T` or a space and a time.

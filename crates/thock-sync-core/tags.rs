@@ -297,14 +297,35 @@ fn link_ranges(line: &str) -> Vec<Range<usize>> {
         ranges.push(start..start + close);
         search = start + close + 2;
     }
-    let trimmed = line.trim_start();
-    if trimmed.starts_with('[')
-        && let Some(close) = trimmed.find("]:")
-    {
-        let start = line.len() - trimmed.len() + close + 2;
-        ranges.push(start..line.len());
+    if let Some(destination) = reference_destination(line) {
+        ranges.push(destination);
     }
     ranges
+}
+
+/// The destination of a link reference definition, `[label]: destination`:
+/// at most three spaces of indent, a label with no brackets that is not a
+/// footnote (`[^1]`), the colon right after it, and the destination up to
+/// the next whitespace. The rest of the line stays text.
+fn reference_destination(line: &str) -> Option<Range<usize>> {
+    let trimmed = line.trim_start_matches(' ');
+    let indent = line.len() - trimmed.len();
+    if indent > 3 {
+        return None;
+    }
+    let label_and_rest = trimmed.strip_prefix('[')?;
+    let close = label_and_rest.find(']')?;
+    let label = &label_and_rest[..close];
+    if label.trim().is_empty() || label.contains('[') || label.starts_with('^') {
+        return None;
+    }
+    let after = label_and_rest[close + 1..].strip_prefix(':')?;
+    let spaces = after.len() - after.trim_start().len();
+    let start = indent + 1 + close + 2 + spaces;
+    let length = line[start..]
+        .find(char::is_whitespace)
+        .unwrap_or(line.len() - start);
+    (length > 0).then(|| start..start + length)
 }
 
 /// Bare URLs (`scheme://…` up to whitespace or `>`), so a fragment such as
