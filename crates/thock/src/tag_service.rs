@@ -407,6 +407,14 @@ impl TagService {
         &self.vault
     }
 
+    /// The file system of the vault's projects, while one is open.
+    pub fn fs(&self, cx: &App) -> Option<Arc<dyn Fs>> {
+        self.projects
+            .iter()
+            .find_map(WeakEntity::upgrade)
+            .map(|project| project.read(cx).fs().clone())
+    }
+
     /// Why the last batch failed to read a note or keep its cache, if it did.
     pub fn error(&self) -> Option<&SharedString> {
         self.error.as_ref()

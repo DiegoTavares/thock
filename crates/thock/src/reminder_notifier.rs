@@ -43,6 +43,11 @@ pub fn init(cx: &mut App) {
     let channel = ReleaseChannel::try_global(cx).unwrap_or(ReleaseChannel::Dev);
     cx.set_app_identity(channel.app_id(), channel.display_name());
     cx.on_system_notification_response(|response, cx| {
+        // gpui keeps one handler for the app, so the health prompt's answers
+        // come through here too.
+        if crate::health_prompt::answer(&response, cx) {
+            return;
+        }
         let notifiers: Vec<Entity<ReminderNotifier>> = cx
             .try_global::<GlobalNotifiers>()
             .map(|global| global.0.iter().filter_map(WeakEntity::upgrade).collect())
@@ -55,6 +60,25 @@ pub fn init(cx: &mut App) {
         }
     });
 }
+
+/// Whether the OS shows Thock's notifications. On macOS the notification
+/// center attributes them to the app's bundle identity, which Thock only has
+/// with V35, so there the desk uses an in-app surface instead (V59 §8.4).
+#[cfg_attr(not(test), allow(unused_variables))]
+pub fn os_notifications_available(cx: &App) -> bool {
+    #[cfg(test)]
+    if let Some(TestNotifications(available)) = cx.try_global::<TestNotifications>() {
+        return *available;
+    }
+    !cfg!(target_os = "macos")
+}
+
+/// Overrides `os_notifications_available` in tests.
+#[cfg(test)]
+pub(crate) struct TestNotifications(pub bool);
+
+#[cfg(test)]
+impl Global for TestNotifications {}
 
 #[derive(Default)]
 struct GlobalNotifiers(Vec<WeakEntity<ReminderNotifier>>);

@@ -1168,6 +1168,15 @@
     },
   },
   {
+    "context": "ThockHealthPrompt",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "n": "thock::HealthPromptNothingUnusual",
+    },
+  },
+  {
     "context": "ThockDayStrip",
     "use_key_equivalents": true,
     "bindings": {

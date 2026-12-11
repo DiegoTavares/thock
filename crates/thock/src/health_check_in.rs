@@ -237,14 +237,26 @@ pub fn open_check_in(
         );
         return;
     };
-    let project = workspace.project().clone();
-    let fs = project.read(cx).fs().clone();
-    let now = ReminderClock::global(cx).now();
-    let today = check_in_day(now);
+    let today = check_in_day(ReminderClock::global(cx).now());
     let day = match offset {
         Offset::Today => today,
         Offset::Yesterday => today - Days::days(1),
     };
+    open_check_in_on(workspace, vault, day, opening, window, cx);
+}
+
+/// Opens the sheet for `day` in the workspace on `vault`.
+pub fn open_check_in_on(
+    workspace: &mut Workspace,
+    vault: Vault,
+    day: NaiveDate,
+    opening: Opening,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project = workspace.project().clone();
+    let fs = project.read(cx).fs().clone();
+    let today = check_in_day(ReminderClock::global(cx).now());
     cx.spawn_in(window, async move |workspace, cx| {
         let loaded = load(&fs, &vault, day).await;
         workspace.update_in(cx, |workspace, window, cx| match loaded {

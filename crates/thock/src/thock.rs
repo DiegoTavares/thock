@@ -22,6 +22,7 @@ pub mod gmail_google;
 pub mod gmail_service;
 pub mod google_auth;
 pub mod health_check_in;
+pub mod health_prompt;
 pub mod health_timeline;
 pub mod history;
 pub mod hosted_agent;
@@ -212,6 +213,7 @@ pub fn init(cx: &mut App) {
     // After the tag index, which the timeline reads.
     health_timeline::init(cx);
     health_check_in::init(cx);
+    health_prompt::init(cx);
     sync_status::init(cx);
     vault_sync::init(cx);
     bridge_service::init(cx);
