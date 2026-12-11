@@ -605,7 +605,8 @@ impl TagService {
 
         let mut dirty: BTreeSet<String> = job.dirty.difference(&job.forget).cloned().collect();
         let mut mtimes: HashMap<String, Option<(u64, u32)>> = HashMap::new();
-        let mut candidates: BTreeSet<String> = job.unverified.clone();
+        let mut candidates: BTreeSet<String> =
+            job.unverified.difference(&job.forget).cloned().collect();
         let listed = if job.full_scan {
             // The listing is only the truth once the worktree has finished
             // scanning; a partial one would drop notes it hasn't reached yet.
@@ -1364,6 +1365,27 @@ mod tests {
         setup.service.read_with(cx, |service, _| {
             assert!(service.query("draft", None, None, None).is_empty());
             assert_eq!(service.query("health", None, None, None).len(), 5);
+        });
+    }
+
+    #[gpui::test]
+    async fn a_note_ignored_in_the_same_batch_is_never_read(cx: &mut TestAppContext) {
+        let setup = setup(cx, tree()).await;
+        setup.fs.pause_events();
+        setup
+            .fs
+            .insert_file("/vault/notes/late.md", b"late #late\n".to_vec())
+            .await;
+        // Reported changed, then ignored, inside one batch window.
+        setup.service.update(cx, |service, cx| {
+            service.unverified.insert("notes/late.md".into());
+            service.forget.insert("notes/late.md".into());
+            service.schedule(cx);
+        });
+        cx.executor().advance_clock(BATCH_DELAY);
+        cx.run_until_parked();
+        setup.service.read_with(cx, |service, _| {
+            assert!(service.query("late", None, None, None).is_empty());
         });
     }
 
