@@ -1821,10 +1821,7 @@ mod tests {
     fn tags_are_coloured_where_the_shared_grammar_finds_them() {
         assert_eq!(
             slices("wine #health/alcohol, (#late)"),
-            vec![
-                ("#health/alcohol", SpanKind::Tag),
-                ("#late", SpanKind::Tag)
-            ]
+            vec![("#health/alcohol", SpanKind::Tag), ("#late", SpanKind::Tag)]
         );
         assert_eq!(
             slices("- [ ] ate late #health"),
@@ -1843,7 +1840,10 @@ mod tests {
         );
         assert_eq!(slices("a#b #123 https://x.com/#a"), vec![]);
         let code = slices("`#health` x");
-        assert!(code.iter().all(|(_, kind)| *kind != SpanKind::Tag), "{code:?}");
+        assert!(
+            code.iter().all(|(_, kind)| *kind != SpanKind::Tag),
+            "{code:?}"
+        );
         assert_eq!(spans("```\n#health\n```\n"), vec![]);
     }
 

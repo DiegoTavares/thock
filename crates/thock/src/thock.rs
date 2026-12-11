@@ -51,6 +51,7 @@ pub mod routine_collections;
 pub mod routines;
 pub mod routines_panel;
 pub mod sync_status;
+pub mod tag_service;
 pub mod tasks_google;
 pub mod thock_theme;
 pub mod today_note;
@@ -205,6 +206,7 @@ pub fn init(cx: &mut App) {
     reminders::init(cx);
     reminder_service::init(cx);
     reminder_notifier::init(cx);
+    tag_service::init(cx);
     sync_status::init(cx);
     vault_sync::init(cx);
     bridge_service::init(cx);

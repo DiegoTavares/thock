@@ -15,12 +15,12 @@ use thock_sync_core::{
     Anchor, Applied, Context, DailyNotes, DecisionClass, Due, Group, Heading, MirrorLine,
     MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig, ReminderState, Task, When,
     Write, add_id, apply, attach, close, content_hash, cut_text, decision_class, drop_token,
-    effect_present, front_matter_date, group, heading_key, line_date, line_tags, normalize_tag,
-    parse_note_tags, tag_matches, is_automatic, is_reminder_path, is_syncable_image_path,
-    is_syncable_path, key_check, line_hash, mirror_text, open, parse_line, parse_note,
+    effect_present, front_matter_date, group, heading_key, is_automatic, is_reminder_path,
+    is_syncable_image_path, is_syncable_path, key_check, line_date, line_hash, line_tags,
+    mirror_text, normalize_tag, open, parse_line, parse_note, parse_note_tags,
     parse_triage_log_line, parse_write, place_token, reminder_text, reopen, rewrite,
-    seal_with_nonce, section_hash, snoozed_due, strip_reminder, trailing_comments_start,
-    trailing_metadata_start,
+    seal_with_nonce, section_hash, snoozed_due, strip_reminder, tag_matches,
+    trailing_comments_start, trailing_metadata_start,
 };
 
 fn fixtures_root() -> PathBuf {
