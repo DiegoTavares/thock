@@ -184,7 +184,8 @@ The grammar as the vectors pin it:
 - A reference definition is `[label]: destination` with at most three spaces of indent, a label
   without brackets that does not start with `^`, and the colon right after `]`. Only the
   destination (up to the next whitespace) is excluded; the rest of the line is text. `[[Ana]]: …`
-  and footnotes `[^1]: …` are not definitions.
+  and footnotes `[^1]: …` are not definitions. So `[2026-12-11]: #health bad day` has no tags:
+  `#health` is that definition's destination.
 - Lowercasing is Unicode's full mapping, so `#İş` is stored as `i̇ş` (`i`, U+0307, `ş`). That
   stored form is not itself a tag (U+0307 is not a letter): `normalize_tag("İş")` is `"i̇ş"` and
   `normalize_tag("i̇ş")` is null. Readers must lowercase the same way so queries keep matching.
