@@ -1,0 +1,574 @@
+# Thock V59 - Health: a Routine that remembers how you felt, and why
+
+**Status:** Approved (2026-12-11); implementing
+**Owner:** Diego · **Date:** 2026-12-11
+**Companion docs:** `v7-dynamic-routines.md` (the Routine manifest), `v45-reminders.md` §5–§9 (the
+cross-file index this spec copies, and the notifier's clock) and §10.5 (interactive phone
+notifications), `v33-iphone-companion.md` §14 (where the phone may write), `v34-vault-sync-api.md`
+§8 (write rules), `v47-wrap-sheet.md` (Wrap), `v55-agents-bridge.md` (the bridge's tools),
+`v14-lifestyle-routine.md` (a Routine with a persona and a drop folder), `v50-background-sync.md`
+(no background refresh on the phone; unchanged here)
+
+---
+
+## 1. Summary
+
+Thock can tell you what you did on a day. It can't tell you how you felt, what you took, how you
+slept, or connect any of that. V59 adds an opt-in **Health Routine** that collects four kinds of
+entry and links them by day:
+
+1. a **bedtime check-in** on the phone and the desk: anything unusual today, then what you had
+   and took;
+2. **Apple Health** sleep, workouts and daily vitals, read by the phone;
+3. **tagged lines**: `#health` on any line of any note, written by you or added by Wrap;
+4. **exams**: originals dropped in a folder, transcribed by a ritual into notes with the values.
+
+A new **tag index** gathers tagged lines across the vault, and a **health timeline** (one Markdown
+file per month, one section per day) puts every entry of a day in one place. An agent answering
+"I'm slow today, not sure why" reads one or two timeline files and nothing else.
+
+Health data stays on the person's own devices: desk agents and the phone's Ask can read it;
+agents that reach the vault through the bridge never see it.
+
+The work lands in three phases, each complete before the next starts (§13):
+**Phase 1** tags and the tag index, **Phase 2** the Health Routine on the desk, **Phase 3** the
+phone.
+
+## 2. Goals & success criteria
+
+- **G1: Five seconds at bedtime.** A day with nothing unusual is one keypress or one tap. A day
+  with something is toggles and an optional line; no typing is required and no model is called.
+- **G2: Silence is not data.** A day is `nothing unusual`, a list of symptoms, or `no check-in`.
+  The timeline never lets an unanswered day read as a good one.
+- **G3: One read answers a question.** Everything known about a day (check-in, exposures,
+  medication taken or missed, sleep, workouts, vitals, tagged lines) is in that day's section of
+  `health/timeline/YYYY-MM.md`, with links back to where each fact was written.
+- **G4: Plain files.** Every entry is Markdown in the vault. The index cache under
+  `.thock/cache/` can be deleted and is rebuilt from the notes.
+- **G5: Private by construction.** No bridge tool returns a health line, a `## Health` section,
+  or anything under `health/` (§10). This is tested per tool.
+- **G6: Modular life.** Nothing in V59 runs unless the Health Routine is enabled, except the tag
+  index, which is generic and always on.
+- **G7: Keyboard-complete.** The desk check-in is fully operable from the keyboard, with vim
+  motions, through named `thock::` actions.
+
+## 3. Non-goals
+
+- **Diagnosis.** The agent reports patterns in the person's own records and cites the days. It
+  does not name conditions or recommend treatment (§9.1).
+- **Proactive health commentary.** No nudge fires because a pattern appeared.
+- **Background collection on the phone.** No HealthKit background delivery and no BGTaskScheduler;
+  V50's non-goal stands. Health is read when the app opens and when a check-in is answered.
+- **Syncing exam originals.** PDFs and photos under `health/exams/` stay on the desk; V34 and V39
+  are unchanged. Only the transcribed note syncs.
+- **A tags UI.** No tags panel and no per-tag pages. Tags are highlighted, indexed and queryable.
+- **Tagging from the phone's UI.** Typing `#health` on the phone works because it is text; there
+  is no phone affordance for it.
+- **Recurring tasks.** Medication is logged in the check-in, not as repeating planner tasks.
+- **Writing to Apple Health.** Read only.
+- **Severity scales.** A symptom is present or not; nuance goes in the note line.
+
+## 4. Decisions
+
+1. Health is a shipped, opt-in Routine (`health`), not installed by default.
+2. Both devices prompt; the latest answer for a day replaces that day's `## Health` section.
+3. Exposures are a second check-in step, always asked, plus tagged lines for everything else.
+4. Check-ins live in the daily note; Apple Health records live in `health/log/YYYY-MM.md`.
+5. The index is a generic tag index plus a health timeline, one file per month.
+6. Tags are `#name` with optional `/sub` segments. This is Thock's first tag syntax.
+7. Wrap appends health tags to the person's lines without asking and lists them in the Daily
+   Closure. **This is a deliberate, narrow exception** to "the agent never changes your words":
+   the edit is an appended tag at the end of a line, never a change to the words, and it is
+   reported every time (§8.3).
+8. Sub-tags come from `health/check-in.md` and `health/medications.md` only; otherwise bare
+   `#health`.
+9. The check-in definition is `health/check-in.md`; medication is `health/medications.md`.
+10. Health never crosses the bridge, including sections and lines inside daily notes.
+11. The phone's Ask reads health like any synced note.
+12. A missed night is offered once the next day, then recorded as `no check-in`.
+13. Until V35's app identity gives the desk OS notifications on macOS, the desk offers the
+    check-in in-app when Thock is the active window.
+
+## 5. Tags and the tag index (Phase 1)
+
+### 5.1 Grammar
+
+A tag is `#` followed by a segment, then zero or more `/segment`:
+
+- A segment starts with a letter and continues with letters, digits, `-` or `_`. Unicode letters
+  count. Tags are compared case-insensitively and stored lowercase.
+- The `#` must be at the start of the line's text or follow whitespace or `(`. `a#b`, `#123`,
+  `##` and a `#` inside a URL are not tags.
+- Not tags: ATX headings (`# Title`), anything inside inline code, fenced code blocks, HTML
+  comments, link destinations and frontmatter.
+- A line may carry several tags. A tag applies to its **line** (one list item or one paragraph
+  line), not to the note.
+- `#health/alcohol` is also a match for the query `health` (prefix match on whole segments).
+
+The grammar lives in `crates/thock-sync-core` (`tags.rs`) with shared fixtures
+(`fixtures/v1/tags.json`), because the phone parses the same lines in Phase 3.
+
+### 5.2 Editor
+
+Tags are highlighted in Markdown notes using an existing highlight slot (count the slots; V43 §5.2).
+`thock::ToggleHealthTag` (Phase 2, §8.2) is the only tag-editing action; there is no generic one.
+
+### 5.3 The tag service
+
+`tag_service.rs`, one per vault, modelled on `reminder_service.rs`:
+
+- Follows worktree `PathChange` events for `.md` files outside dot-folders; batches for 500 ms
+  and waits 2 s after typing stops.
+- Keeps an mtime-keyed scan cache at `.thock/cache/tags/scan.json`, versioned. A missing,
+  unreadable or wrong-version cache triggers a full rescan; it is never an error shown to the user.
+- Holds in memory, per tagged line: `tag`, `path`, `line` (1-based), `date`, `heading` (nearest
+  heading above, if any), and `text` (the line with trailing HTML comments stripped).
+- **A line's date** is, in order: the date of the daily note it is in; else an explicit
+  `YYYY-MM-DD` at the start of the line's text (after list and checkbox markers); else a `date:`
+  frontmatter key; else the file's modification day.
+- `thock::RebuildTags` discards the cache and rescans. It reports failure to the user.
+- The service is generic: it knows nothing about health. It exposes
+  `query(tag, since, until, limit) -> Vec<TaggedLine>` to the rest of the crate and an
+  observable "tags changed" event that Phase 2's timeline subscribes to.
+- It never writes into the vault.
+
+### 5.4 Queries
+
+- **Bridge:** a new MCP tool `tagged { tag, since?, until?, limit? }` returns matching lines
+  (path, line number, date, text), newest first. It refuses `health` and any `health/…` tag with
+  a plain message (§10). The tool is listed in `context`'s "You, from here" text.
+- **Desk terminal agents:** `thock-bridge tagged <tag> [--since D] [--until D] [--limit N]`
+  prints the same result as text, through the same endpoint and the same refusal.
+- **Hosted agent:** a `tagged` tool beside `ask` and `sort`, backed by the tag service directly.
+  It is a desk agent, so it may query `health`.
+
+## 6. The Health Routine: files (Phase 2)
+
+Enabling the Routine scaffolds (create-if-missing, never overwriting):
+
+```
+routines/health/routine.toml
+routines/health/Health.md            what this Routine is, for the person
+routines/health/conventions.md       agent_doc: how to read and reason (§9.1)
+routines/health/skills/health-check.md
+routines/health/skills/import-exam.md
+routines/health/skills/setup-health.md   onboarding
+health/check-in.md
+health/medications.md
+health/exams/
+health/log/
+health/timeline/
+```
+
+The manifest declares quick links (Check in → `thock::HealthCheckIn`, This month's timeline,
+Medications), a `[[collection]]` over `health/exams/` grouped by `Kind`, and the three skills.
+
+### 6.1 `health/check-in.md`
+
+```markdown
+# Check-in
+
+Bedtime: 21:30
+
+## Symptoms
+
+- Headache
+- Slowness
+- Nausea
+- Sleepiness
+- Brain fog
+
+## Exposures
+
+- Alcohol
+- Caffeine after 14:00
+- Late meal
+- Screen in bed
+```
+
+- `Bedtime: HH:MM` (24-hour) is the prompt time. Missing or unparseable means 21:30. `Bedtime: off`
+  disables the prompt on both devices; the check-in stays available by hand.
+- Each bullet under `## Symptoms` and `## Exposures` is one toggle, in file order. Its **key** is
+  the label lowercased, with runs of non-alphanumerics turned into `-` (`Caffeine after 14:00` →
+  `caffeine-after-14-00`). Keys are the sub-tag vocabulary (§8.3).
+- Headings are matched with `heading_key`, so decoration is tolerated. A missing file or missing
+  heading yields an empty list, and the check-in still works with what remains.
+- The parser lives in `thock-sync-core` (`health.rs`) with fixtures; the phone uses it too.
+
+### 6.2 `health/medications.md`
+
+```markdown
+# Medications
+
+## Vitamin D3
+
+- Dose: 2000 IU
+- Schedule: daily
+- Since: 2026-11-02
+- Why: low vitamin D on the 2026-10 blood panel
+
+## Ibuprofen
+
+- Dose: 400 mg
+- Schedule: as needed
+```
+
+- One `##` heading per medication. `- Key: value` lines; unknown keys are kept and ignored.
+- `Schedule:` is `daily` (default when missing), `as needed`, or `weekdays`/a comma list of
+  `mon..sun`. `Since:` and `Until:` bound when it is **expected**. A medication with an `Until:`
+  in the past is inactive.
+- Active medications appear in the check-in's second step after the exposures, labelled
+  `<name> taken`. Expected-but-unticked is recorded as missed in the timeline; `as needed` is
+  never "missed".
+
+### 6.3 The check-in entry
+
+The check-in for a day is the `## Health` section of that day's daily note (created from the
+template if the note is missing). The section is owned by the check-in: it is replaced whole on
+each answer.
+
+```markdown
+## Health
+
+- Check-in: headache, brain-fog
+- Had: alcohol, late-meal
+- Took: vitamin-d3
+- Note: woke at 4 and couldn't get back to sleep
+- Answered: 2026-12-11 21:42
+```
+
+- `- Check-in: nothing unusual` when the first answer is No.
+- `- Had: nothing` / `- Took: nothing` when no toggle is on. The `Took:` line is omitted when no
+  medication is active.
+- `- Note:` is omitted when empty. Values are keys, comma-separated.
+- `- Answered:` is local wall-clock time; it makes the section differ between answers and tells
+  the timeline which device's answer is newer after a sync conflict.
+- The section is placed after `## Journal`'s siblings: at the end of the note's level-2 sections
+  and before any level-1 agent section (`# Daily Closure`). The parser and the builder live in
+  `thock-sync-core` (`health.rs`) with fixtures.
+- If sync keeps two versions of the section (`<!--thock:also-->`, V34 API §8.4), the timeline
+  uses the one with the later `Answered:`.
+
+### 6.4 `health/log/YYYY-MM.md`
+
+Append-only, one record per line, written by the phone (§11.3). Every line starts with a date so
+that an append is never taken for a duplicate (V34 API §8.3):
+
+```markdown
+# Health log 2026-12
+
+- 2026-12-11 sleep 23:10–06:45 asleep 6h52 deep 1h05 rem 1h40 core 4h07 awake 0h43 <!--hk:sleep:2026-12-11-->
+- 2026-12-11 workout cycling 07:30 48min 410kcal <!--hk:5F2C…-->
+- 2026-12-11 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-11-->
+```
+
+- `sleep` is dated by the **wake** day. Stages are omitted when Health has none.
+- `workout` carries the activity name (lowercased, hyphenated), local start time, minutes, and
+  energy when known. Its marker is the HealthKit sample UUID.
+- `vitals` is one line per day; missing values are omitted. A later reading for the same day
+  (steps grow through the day) is a **new line** with the same marker; the timeline uses the last
+  line for a marker. The phone writes a day's vitals only once the day is over (§11.3), so
+  repeats are rare.
+- The grammar (parse and format) lives in `thock-sync-core` (`health.rs`) with fixtures.
+
+### 6.5 Exams
+
+`health/exams/` holds originals (any file type) and one sidecar note per exam, written by Import
+Exam (§9.3):
+
+```markdown
+---
+date: 2026-10-14
+kind: blood
+lab: LifeLabs
+source: 2026-10-14 blood panel.pdf
+---
+# Blood panel, 2026-10-14
+
+| Marker | Value | Unit | Range | Flag |
+| --- | --- | --- | --- | --- |
+| Vitamin D (25-OH) | 48 | nmol/L | 75–250 | low |
+| Ferritin | 110 | µg/L | 30–400 | |
+```
+
+The timeline indexes each sidecar by its `date:` and lists flagged rows (§7).
+
+## 7. The health timeline (Phase 2)
+
+`health_timeline.rs` maintains `health/timeline/YYYY-MM.md`. It is generated: a header comment
+says so, and edits by hand are overwritten.
+
+```markdown
+<!-- Generated by Thock from your notes. Edits here are overwritten. -->
+# Health timeline 2026-12
+
+## 2026-12-11 Fri
+
+- Check-in: headache, brain-fog · [[20261211_Dec-Fri]]
+- Had: alcohol, late-meal
+- Took: vitamin-d3
+- Note: woke at 4 and couldn't get back to sleep
+- Sleep: 23:10–06:45, asleep 6h52 (deep 1h05, rem 1h40)
+- Workout: cycling 07:30, 48 min
+- Vitals: rhr 52, hrv 61, steps 8421
+- Tagged: Two glasses of wine at dinner #health/alcohol · [[20261211_Dec-Fri]]
+
+## 2026-12-10 Thu
+
+- Check-in: none
+- Missed: vitamin-d3
+- Sleep: …
+```
+
+- **Sources:** `## Health` sections of daily notes; `health/log/*.md`; `health/medications.md`
+  (to compute `Missed:`); exam sidecars (`- Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L
+  · [[…]]`); and tag-service lines for `health` and its sub-tags.
+- **Days:** newest first. A day appears when it has any entry, and every day from the Routine's
+  first check-in to yesterday appears at least as `- Check-in: none` (G2). Today appears once it
+  has an entry.
+- **`Missed:`** lists medications expected that day (§6.2) and not in `Took:`. On a `Check-in:
+  none` day medication is unknown and `Missed:` is omitted.
+- **Rewrites** are whole-file for a generated file, through the project `Fs`, and only when the
+  content changed. Old months stop changing, so sync stays quiet.
+- **Triggers:** the tag service's change event, plus file events for the sources above, debounced
+  like the tag service. Runs only when the Health Routine is enabled.
+- `thock::RebuildHealthTimeline` regenerates every month.
+- Timeline files are excluded from the tag index (their `Tagged:` lines would index themselves).
+
+## 8. The desk check-in (Phase 2)
+
+### 8.1 The sheet
+
+`health_check_in.rs`: a modal, key context `ThockHealthCheckIn` (with `menu`), opened by
+`thock::HealthCheckIn` (palette, keymap, Routine quick link).
+
+- **Step 1:** "Anything unusual today?" with the symptom toggles below. `n` or confirming with
+  nothing ticked answers *nothing unusual* and moves on.
+- **Step 2:** "What did you have and take?" exposures, then active medications.
+- **Note:** a single-line editor, reachable with `tab`, optional.
+- Keys: `up`/`down` and `j`/`k` move, `space` toggles, `g g`/`shift-g` first/last, `enter`
+  confirms the step (saves on the last step), `escape` cancels without writing, `shift-tab`
+  goes back a step. Vim keys are bound under the context gated on vim mode and don't apply while
+  the note editor has focus.
+- Opening the sheet for a day that already has a check-in pre-fills it; saving replaces the
+  section (decision 2).
+- The day is today, or yesterday when opened from the missed-day offer or with
+  `thock::HealthCheckInYesterday`. Before 04:00 "today" is the previous calendar day, since
+  bedtime can pass midnight.
+- Saving writes the `## Health` section (§6.3). A failed write is shown in the sheet and keeps it
+  open; nothing fails silently.
+
+### 8.2 Tagging a line
+
+`thock::ToggleHealthTag` appends ` #health` to the current line (before any trailing HTML
+comment), or removes a bare `#health` that is already there. Bound in the editor context on
+macOS and Linux, and available only when the Routine is enabled.
+
+### 8.3 Wrap
+
+With the Routine enabled, Wrap Today / Wrap Yesterday gain one step, described in a section of
+`wrap-today.md` that applies only "if `routines/health/` exists":
+
+- Read the day's journal and planner lines. For each line that is plainly about the person's
+  body, sleep, food, drink, medication or mood **and has no `#health` tag**, append one tag at
+  the end of the line: `#health/<key>` when a key from `health/check-in.md` or a medication name
+  fits, else `#health`. Never change any other character of the line. Never tag a line inside
+  `## Health` or an agent section.
+- List every tag added under `## Health tags` in the Daily Closure, quoting the line.
+- If the day has no check-in, say so in `## Suggestions`; don't ask the check-in questions.
+
+Week Review gains a short `## Health` paragraph built from the week's timeline sections, under
+the same "if the Routine exists" condition.
+
+### 8.4 The bedtime prompt
+
+`health_prompt.rs`, on the reminder notifier's 60-second clock:
+
+- At or after `Bedtime`, if today has no check-in and the prompt hasn't been shown today: when
+  V35's notifications are available, ring one OS notification ("How was today?", actions **Nothing
+  unusual** / **Something** / **Later**); otherwise, when Thock is the active window, show an
+  in-app banner with the same three choices (keyboard: `enter` opens the sheet, `escape`
+  dismisses).
+- **Nothing unusual** from the notification doesn't write yet: it opens the sheet on step 2,
+  since exposures are always asked (decision 3).
+- **The missed day:** at vault open and at the first tick after 06:00, if yesterday has no
+  check-in and the offer hasn't been made for it, offer "Check in for yesterday?" once, the same
+  way. Declined or ignored, it is never offered again for that day.
+- Shown/offered state per day is kept in the key-value store (like the nudge ledger), not in the
+  vault.
+
+## 9. Agents and rituals (Phase 2)
+
+### 9.1 `conventions.md` (the Routine's `agent_doc`)
+
+Tells any desk agent session: where the timeline is and how a day reads; to read the last 30
+days first and go further back only when asked or when a pattern needs it; to look for **lagged**
+causes (the day before, the week before) and for **absence** (no workout in N days, a medication
+missed); that `Check-in: none` is unknown, never fine; to cite the dates it used; to say when the
+record is too thin to tell; never to diagnose or recommend treatment, and to say plainly when
+something sounds like it needs a clinician; and never to pass health content to `remember`,
+`note_today` or any tool that leaves the desk.
+
+### 9.2 Health Check (ritual)
+
+`health-check.md`: ask what the person is feeling (one `ask`), read the timeline as above, the
+medications note and the latest exam sidecars, and answer in a few lines with the evidence. It
+writes nothing unless the person asks to keep the answer, and then appends it under `## Health`
+of today's note **below** the check-in lines as a `- Asked:` line.
+
+### 9.3 Import Exam (ritual)
+
+`import-exam.md`: list files in `health/exams/` that no sidecar's `source:` names; for each, read
+the PDF or image, and write the sidecar note (§6.5) next to it, named after the original. Values
+it can't read are left out and listed at the end for the person to fill in. It never edits or
+moves an original and never overwrites an existing sidecar. A test parses exactly the format the
+ritual tells the agent to write.
+
+### 9.4 Set Up Health (onboarding)
+
+Three questions (`ask`): the bedtime hour; which symptoms and exposures to track (editing the
+default lists); medications. Writes `check-in.md` and `medications.md`.
+
+## 10. Privacy: the bridge wall
+
+Applies to every agent that reaches the vault through `bridge_service` (V55), whatever its
+harness. Implemented in one place (`thock-bridge` `rules.rs`, a `HealthWall`) and used by every
+tool:
+
+- **Paths:** `health/` and `routines/health/` don't exist to the bridge. `read` answers as for a
+  missing note; `search` and `recent` never list them; `[[links]]` to them don't resolve.
+- **Sections:** in any note, a `## Health` section (heading through the line before the next
+  heading of the same or higher level) is removed before the note is returned, indexed for
+  search, or snippeted.
+- **Lines:** any line carrying `#health` or `#health/…` is removed the same way. In the Daily
+  Closure, the `## Health tags` section is removed.
+- **`tagged`** refuses the `health` tag (§5.4). **`remember`** and **`note_today`** refuse a line
+  containing a health tag.
+- **`context`** omits the Health Routine from its Routines list.
+- The search index is built from walled text, so a health word can't be found by keyword even
+  without its line being returned. The offline cache in the client therefore never holds it.
+- The wall is always on when the Routine is enabled. There is no setting to lower it in V59.
+- **Tests:** one per tool, each with a note holding a `## Health` section, a tagged line in the
+  journal, and a file under `health/`, asserting none of the three appears in the output; plus
+  a search for a word that appears only in walled text returning nothing.
+
+The desk's own agents (hosted and terminal) work in the vault folder and are not behind the wall.
+Sync is end-to-end encrypted; the server sees paths (`health/log/2026-12.md`), never content.
+
+## 11. The phone (Phase 3)
+
+### 11.1 Bedtime notification
+
+- One repeating local notification (`UNCalendarNotificationTrigger`, `repeats: true`) at
+  `Bedtime` from the synced `health/check-in.md`, identifier `health:check-in`, category
+  `thock.health` with actions **Nothing unusual** (background) and **Something…** (foreground).
+  Rescheduled when the file changes; removed when the Routine is absent from the phone's copy of
+  the vault or `Bedtime: off`.
+- `ReminderSchedule.limit` drops from 64 to 63 while the health notification is scheduled.
+- Permission is asked the first time the Routine is seen on the phone with a bedtime, with the
+  same wording pattern as reminders, never at first launch.
+- **Nothing unusual** writes the section with `Check-in: nothing unusual` and **no** `Had:` /
+  `Took:` lines, then runs the Health import and one sync round, exactly like a reminder answer
+  (`AppModel.answer`). The timeline shows such a day's exposures as not asked. Opening the app
+  afterwards offers step 2 for that day once.
+- **Something…** and tapping the notification open the check-in sheet.
+- The notification fires even when the desk already answered and the phone hasn't synced; the
+  sheet then opens pre-filled once it has. Latest answer wins (decision 2).
+
+### 11.2 The check-in sheet
+
+A new `AppSheet` case: the same two steps and note as the desk, rendered from the phone's copy of
+`check-in.md` and `medications.md`, reachable from the notification, a row on the Today canvas
+(shown from `Bedtime` until answered, and for the missed day once), and an App Intent
+(`HealthCheckInIntent`, added to `ThockShortcuts`).
+
+- The write is a `replace_section` of `## Health` in the day's note, or an `append` of the whole
+  section when the note has none (creating the note from its template, as `keptAnswer` does).
+  Built in `PhoneWrites` from the shared builder's output; both shapes get hand fixtures in
+  `thock-sync-core` and pass on both sides.
+- V33 §14 gains rows for `daily/<day>.md` under `## Health` and `health/log/YYYY-MM.md`.
+- Before 04:00 "today" is the previous day, as on the desk.
+
+### 11.3 Apple Health import
+
+- Capability: HealthKit (read only), `NSHealthShareUsageDescription`. Types: sleep analysis,
+  workouts, resting heart rate, HRV (SDNN), step count, active energy.
+- Authorization is requested from the check-in sheet's footer ("Add sleep and exercise from
+  Health") and from the You screen, never on launch. Denied or unavailable (iPad, no Health) is
+  an empty state, never an error.
+- **When:** on app foreground and after any check-in answer. No background delivery.
+- **What:** everything since the cursor, at most 30 days back on first run:
+  - one `sleep` line per night that ended, built from the main in-bed/asleep session for the
+    night (samples merged across sources, the longest sleep period ending that day);
+  - one `workout` line per workout sample;
+  - one `vitals` line per **completed** day (never today).
+- **Dedup:** a set of written markers and the cursor are kept in the phone's store; a record whose
+  marker was already queued is never written again. The cursor advances only after the writes are
+  queued.
+- **Write:** `append` with `heading: null` to `health/log/YYYY-MM.md`, creating the file with its
+  `# Health log YYYY-MM` title when missing. The line format is the shared one (§6.4).
+- Writes reach disk when the desk next drains the queue (V34 API §10.4); the phone's own copy and
+  its Ask see them at once.
+- The HealthKit reads sit behind a protocol so `ThockKit` tests run with a fake store.
+
+### 11.4 Ask on the phone
+
+No change to code paths: `health/timeline/*.md` and `routines/health/conventions.md` sync as
+text. The Ask system prompt includes the conventions file when the Routine exists.
+
+## 12. Edge cases
+
+- **Routine enabled, files deleted by hand:** every reader treats a missing file as empty. The
+  check-in with no lists still asks the first question and takes a note.
+- **A label renamed in `check-in.md`:** old entries keep the old key; the timeline shows keys as
+  written. No migration.
+- **Two symptoms with the same key:** the second is dropped from the sheet.
+- **The daily note has a hand-written `## Health`:** it is the check-in's section; unknown lines
+  in it are preserved by the desk and phone builders below the known ones (`Asked:` lines too).
+- **Check-in after midnight:** see the 04:00 rule (§8.1).
+- **Time zone change:** records keep the local wall-clock time they were written with.
+- **Phone answers for a day whose note the desk has not created:** the append creates it from the
+  template (V33 §14 create-if-missing).
+- **Health log over 2 MB:** impossible in practice at ~100 bytes a line and a file per month.
+- **Tag service and timeline on a vault with thousands of notes:** first scan runs in the
+  background; the timeline is written when it finishes.
+
+## 13. Phases and acceptance
+
+Each phase is done when every item below is implemented, tested and reviewed. The next phase
+doesn't start before that.
+
+**Phase 1: tags and index**
+- [ ] Tag grammar in `thock-sync-core` with `tags.json` fixtures (§5.1)
+- [ ] Tag highlighting in the editor (§5.2)
+- [ ] Tag service with scan cache, date rule, `RebuildTags`, change event (§5.3)
+- [ ] Bridge `tagged` tool, `thock-bridge tagged` CLI, hosted `tagged` tool (§5.4)
+- [ ] Health tag refusal in the bridge `tagged` tool (§5.4, §10)
+
+**Phase 2: the Routine on the desk**
+- [ ] Routine in the catalog with manifest, docs, three skills, scaffold (§6)
+- [ ] `health.rs` in `thock-sync-core`: check-in definition, medications, `## Health` section,
+      log lines; fixtures for each (§6.1–§6.4)
+- [ ] Health timeline with rebuild action (§7)
+- [ ] Check-in sheet with keystroke tests, including vim motions (§8.1)
+- [ ] `ToggleHealthTag` with keymaps on macOS and Linux (§8.2)
+- [ ] Wrap and Week Review sections; a test parsing what Wrap is told to write (§8.3)
+- [ ] Bedtime prompt and missed-day offer (§8.4)
+- [ ] `conventions.md`, Health Check, Import Exam (with its format test), Set Up Health (§9)
+- [ ] The bridge wall with a test per tool (§10)
+
+**Phase 3: the phone**
+- [ ] Swift ports of the tag and health grammars passing the shared fixtures
+- [ ] Bedtime notification with its category and the 63 limit (§11.1)
+- [ ] Check-in sheet, Today row, App Intent; `replace_section` and `append` fixtures (§11.2)
+- [ ] HealthKit capability, authorization, import with cursor and dedup behind a protocol (§11.3)
+- [ ] Ask includes the conventions (§11.4)
+- [ ] V33 §14 rows; `script/test` and `script/smoke` pass; TestFlight build uploaded
+
+## 14. Follow-ups
+
+- OS notification on the macOS desk once V35 ships (the code path exists from Phase 2).
+- A tags panel and tagging from the phone, when a second domain uses tags.
+- Exam capture from the phone's camera.
+- Proactive patterns, if the Health Check ritual proves it can be trusted.
+- A bridge setting to let a chosen agent through the wall.
