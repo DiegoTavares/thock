@@ -590,7 +590,7 @@ pub(crate) fn parse_iso_date(text: &str) -> Option<NaiveDate> {
 }
 
 /// `H:MM` or `HH:MM`, 00:00 to 23:59.
-fn parse_clock(text: &str) -> Option<NaiveTime> {
+pub(crate) fn parse_clock(text: &str) -> Option<NaiveTime> {
     let (hours, minutes) = text.split_once(':')?;
     if !(1..=2).contains(&hours.len())
         || minutes.len() != 2

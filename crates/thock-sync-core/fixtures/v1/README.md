@@ -193,6 +193,81 @@ The grammar as the vectors pin it:
   by the end or by a character that is not a letter, digit or `-`. A front-matter `date:` (key
   case-insensitive, value quoted or not) may be followed by `T` or a space and a time.
 
+## `health.json` (V59 §6.1–§6.4)
+
+Hand-written; edit the JSON directly.
+
+```
+keys        [[label, key]]                         health_key(label)
+check_in    [{name, text, bedtime, symptoms,       parse_check_in(text): bedtime is "HH:MM" or "off";
+              exposures}]                          each list is [[label, key]] in file order
+medications [{name, text, medications}]            parse_medications(text): each medication is
+                                                   {name, key, dose, schedule, since, until, other};
+                                                   schedule is "daily", "as needed" or a list of
+                                                   "mon".."sun"; other is [[key, value]] as written
+expected    [{name, text, day, active, expected}]  the keys of the medications in text that are
+                                                   active / expected on day, in file order
+rollover    [{now, day}]                           check_in_day(now)
+sections    [{name, note, versions, entry}]        health_section_versions(note) count (0 when the
+                                                   note has no ## Health) and parse_health_section(note)
+build       [{name, note, seed, entry, lines,      health_section_lines(entry) = lines;
+              operation, result}]                  health_section_operation(note, lines).kind = operation;
+                                                   place_health_section(note, seed, lines) = result
+log_lines   [{line, parsed, formatted}]            parse_health_log_line(line), null when not a record;
+                                                   format_health_log_line(parsed), which reads back
+```
+
+An entry is `{check_in, had, took, note, answered, other}`: `check_in` is `"nothing unusual"`, a list of
+symptom keys, or null when the line is absent; `had` and `took` are lists of keys (`[]` is `nothing`) or
+null when the line is absent; `answered` is `"YYYY-MM-DD HH:MM"`. A parsed log line is `{date, marker,
+sleep | workout | vitals}` with durations in whole minutes.
+
+The rules as the vectors pin them:
+
+- A key is the label lowercased, every run of characters that are not letters or digits (Unicode
+  Alphanumeric) folded to one `-`, with none at either end. A label whose key is empty is skipped.
+- `Bedtime:` is the first line outside fences and front matter whose text (after an optional list
+  marker) is `Bedtime:` in any case. `off` in any case disables the prompt; `H:MM`/`HH:MM` from
+  00:00 to 23:59 is the time; anything else, or no line, is 21:30.
+- A check-in list is the unindented `-`/`*`/`+` bullets among the own lines (above any subsection) of
+  the first heading whose V26 heading key is `symptoms` / `exposures`. A checkbox and trailing HTML
+  comments are dropped from the label; indented bullets and prose are not toggles; a second bullet
+  with the same key is dropped.
+- A medication is a level-2 heading, named as written (closing `#`s removed), keyed by its name. Its
+  fields are the unindented `- Key: value` bullets among its own lines, keys compared without case.
+  `Schedule:` `daily`/`every day`, `as needed`/`as-needed`, `weekdays`, or a comma list of day
+  names or prefixes of at least three letters; anything else is `daily`. A `Since:` or `Until:` that
+  is not a real `YYYY-MM-DD` is absent. A second medication with the same key is dropped.
+- Active on a day: `since <= day <= until`, each bound only when present. Expected: active and the
+  schedule includes the weekday; `as needed` is never expected.
+- `check_in_day` is the previous calendar day before 04:00.
+- The `## Health` section is the one a write names with heading `Health` (§7.2's resolution: exact
+  text, then heading key), from its heading to the next heading of the same or higher level, trailing
+  blank lines and a closing rule excluded. Its known lines are `- Check-in:`, `- Had:`, `- Took:`,
+  `- Note:` and `- Answered:` (`*` also accepted as the marker, the key without case), each read
+  once; a repeat, an unreadable `Answered:`, any line in a fence and every other non-blank line is
+  an unknown line, kept as written (trailing whitespace trimmed).
+- A line ending in ` <!--thock:also-->` (the conflict marker removed before reading) starts a new
+  version of the section, unless the current version is still empty. The version with the latest
+  `Answered:` wins, the later one in the file on a tie, and a version with no `Answered:` loses to
+  any that has one. Unknown lines are kept from every version, in file order, a line already kept
+  from an earlier version once.
+- Built lines: a blank line, then `- Check-in:` (`nothing unusual` when no symptom is ticked), `- Had:`
+  and `- Took:` when not null (`nothing` when empty), `- Note:` with its whitespace collapsed to
+  single spaces when not empty, `- Answered:`, then the unknown lines.
+- Placing the section is the V34 write the phone sends: `replace_section` against the current
+  section's hash when the note has a `## Health`, else `append` with heading `Health`,
+  `create_from_template`, no `blank_line_before`. So a new section lands after the last level-2
+  section and before the first level-1 heading that is not the note's first (`# Daily Closure`), or
+  at the end of the note; the Daily Closure's own `## Health tags` is a different heading.
+- A log line is `- YYYY-MM-DD <kind> …` with an optional trailing `<!--hk:<marker>-->` (a non-empty
+  marker). `sleep HH:MM–HH:MM` (en dash; `-` also read) then name/duration pairs, `asleep`
+  required, `deep`, `rem`, `core`, `awake` optional, durations `<hours>h<two-digit minutes>`.
+  `workout <activity> HH:MM <n>min [<n>kcal]` with a lowercase activity. `vitals` then pairs `rhr n`,
+  `hrv n`, `steps n`, `active <n>kcal`. An unknown sleep or vitals name is skipped with its value;
+  anything else malformed means the line is not a record. Formatting writes the fields in that
+  order, leaves out absent values, and always uses the en dash.
+
 ## Where this corpus is stricter than the contract text
 
 Decisions the implementation had to take; the contract will be amended to match.

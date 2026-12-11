@@ -1,0 +1,1335 @@
+{
+  "keys": [
+    [
+      "Headache",
+      "headache"
+    ],
+    [
+      "Brain fog",
+      "brain-fog"
+    ],
+    [
+      "Caffeine after 14:00",
+      "caffeine-after-14-00"
+    ],
+    [
+      "  Screen in bed  ",
+      "screen-in-bed"
+    ],
+    [
+      "**Late** meal!",
+      "late-meal"
+    ],
+    [
+      "Café au lait",
+      "café-au-lait"
+    ],
+    [
+      "ÄRGER",
+      "ärger"
+    ],
+    [
+      "Vitamin D3",
+      "vitamin-d3"
+    ],
+    [
+      "B12 (shot)",
+      "b12-shot"
+    ],
+    [
+      "—",
+      ""
+    ],
+    [
+      "a--b",
+      "a-b"
+    ],
+    [
+      "2 coffees",
+      "2-coffees"
+    ]
+  ],
+  "check_in": [
+    {
+      "name": "the spec's file",
+      "text": "# Check-in\n\nBedtime: 21:30\n\n## Symptoms\n\n- Headache\n- Slowness\n- Nausea\n- Sleepiness\n- Brain fog\n\n## Exposures\n\n- Alcohol\n- Caffeine after 14:00\n- Late meal\n- Screen in bed\n",
+      "bedtime": "21:30",
+      "symptoms": [
+        [
+          "Headache",
+          "headache"
+        ],
+        [
+          "Slowness",
+          "slowness"
+        ],
+        [
+          "Nausea",
+          "nausea"
+        ],
+        [
+          "Sleepiness",
+          "sleepiness"
+        ],
+        [
+          "Brain fog",
+          "brain-fog"
+        ]
+      ],
+      "exposures": [
+        [
+          "Alcohol",
+          "alcohol"
+        ],
+        [
+          "Caffeine after 14:00",
+          "caffeine-after-14-00"
+        ],
+        [
+          "Late meal",
+          "late-meal"
+        ],
+        [
+          "Screen in bed",
+          "screen-in-bed"
+        ]
+      ]
+    },
+    {
+      "name": "an empty file",
+      "text": "",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": []
+    },
+    {
+      "name": "bedtime off",
+      "text": "Bedtime: OFF\n\n## Symptoms\n- Headache\n",
+      "bedtime": "off",
+      "symptoms": [
+        [
+          "Headache",
+          "headache"
+        ]
+      ],
+      "exposures": []
+    },
+    {
+      "name": "an unreadable bedtime is 21:30",
+      "text": "Bedtime: late\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": []
+    },
+    {
+      "name": "a 25:00 bedtime is unreadable",
+      "text": "Bedtime: 25:00\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": []
+    },
+    {
+      "name": "a one-digit hour and a list marker",
+      "text": "- bedtime: 9:45\n",
+      "bedtime": "09:45",
+      "symptoms": [],
+      "exposures": []
+    },
+    {
+      "name": "the first bedtime line wins",
+      "text": "Bedtime: 22:00\nBedtime: 23:00\n",
+      "bedtime": "22:00",
+      "symptoms": [],
+      "exposures": []
+    },
+    {
+      "name": "a bedtime in a fence does not count",
+      "text": "```\nBedtime: 23:00\n```\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": []
+    },
+    {
+      "name": "decorated headings match by key",
+      "text": "## 🤕 **Symptoms**:\n\n- Headache\n\n### Exposures!\n\n* Alcohol\n+ Late meal\n",
+      "bedtime": "21:30",
+      "symptoms": [
+        [
+          "Headache",
+          "headache"
+        ]
+      ],
+      "exposures": [
+        [
+          "Alcohol",
+          "alcohol"
+        ],
+        [
+          "Late meal",
+          "late-meal"
+        ]
+      ]
+    },
+    {
+      "name": "a missing heading is an empty list",
+      "text": "## Symptoms\n- Headache\n",
+      "bedtime": "21:30",
+      "symptoms": [
+        [
+          "Headache",
+          "headache"
+        ]
+      ],
+      "exposures": []
+    },
+    {
+      "name": "the second toggle with the same key is dropped",
+      "text": "## Symptoms\n- Brain fog\n- brain-fog\n- BRAIN FOG!\n- Nausea\n",
+      "bedtime": "21:30",
+      "symptoms": [
+        [
+          "Brain fog",
+          "brain-fog"
+        ],
+        [
+          "Nausea",
+          "nausea"
+        ]
+      ],
+      "exposures": []
+    },
+    {
+      "name": "indented bullets, prose, empty bullets and comments",
+      "text": "## Symptoms\n\nTick what you felt.\n\n- Headache <!-- since 2025 -->\n  - left side\n- \n- [ ] Nausea\n-Not a bullet\n- <!-- only a comment -->\n- ???\n",
+      "bedtime": "21:30",
+      "symptoms": [
+        [
+          "Headache",
+          "headache"
+        ],
+        [
+          "Nausea",
+          "nausea"
+        ]
+      ],
+      "exposures": []
+    },
+    {
+      "name": "a subsection ends the list",
+      "text": "## Symptoms\n- Headache\n### Rare\n- Fainting\n## Exposures\n- Alcohol\n",
+      "bedtime": "21:30",
+      "symptoms": [
+        [
+          "Headache",
+          "headache"
+        ]
+      ],
+      "exposures": [
+        [
+          "Alcohol",
+          "alcohol"
+        ]
+      ]
+    },
+    {
+      "name": "bullets in a fence do not count",
+      "text": "## Symptoms\n```\n- Headache\n```\n- Nausea\n",
+      "bedtime": "21:30",
+      "symptoms": [
+        [
+          "Nausea",
+          "nausea"
+        ]
+      ],
+      "exposures": []
+    },
+    {
+      "name": "CRLF",
+      "text": "Bedtime: 22:15\r\n\r\n## Symptoms\r\n- Headache\r\n",
+      "bedtime": "22:15",
+      "symptoms": [
+        [
+          "Headache",
+          "headache"
+        ]
+      ],
+      "exposures": []
+    },
+    {
+      "name": "the first heading with the key is the list",
+      "text": "## Symptoms\n- Headache\n## Symptoms\n- Nausea\n",
+      "bedtime": "21:30",
+      "symptoms": [
+        [
+          "Headache",
+          "headache"
+        ]
+      ],
+      "exposures": []
+    }
+  ],
+  "medications": [
+    {
+      "name": "the spec's file",
+      "text": "# Medications\n\n## Vitamin D3\n\n- Dose: 2000 IU\n- Schedule: daily\n- Since: 2026-11-02\n- Why: low vitamin D on the 2026-10 blood panel\n\n## Ibuprofen\n\n- Dose: 400 mg\n- Schedule: as needed\n",
+      "medications": [
+        {
+          "name": "Vitamin D3",
+          "key": "vitamin-d3",
+          "dose": "2000 IU",
+          "schedule": "daily",
+          "since": "2026-11-02",
+          "until": null,
+          "other": [
+            [
+              "Why",
+              "low vitamin D on the 2026-10 blood panel"
+            ]
+          ]
+        },
+        {
+          "name": "Ibuprofen",
+          "key": "ibuprofen",
+          "dose": "400 mg",
+          "schedule": "as needed",
+          "since": null,
+          "until": null,
+          "other": []
+        }
+      ]
+    },
+    {
+      "name": "an empty file",
+      "text": "",
+      "medications": []
+    },
+    {
+      "name": "a heading with no lines is daily",
+      "text": "## Magnesium\n",
+      "medications": [
+        {
+          "name": "Magnesium",
+          "key": "magnesium",
+          "dose": null,
+          "schedule": "daily",
+          "since": null,
+          "until": null,
+          "other": []
+        }
+      ]
+    },
+    {
+      "name": "weekdays and day lists",
+      "text": "## A\n- Schedule: weekdays\n## B\n- Schedule: fri, Mon,wednesday, mon\n## C\n- schedule: As-Needed\n## D\n- Schedule: every other day\n## E\n- Schedule: mo\n",
+      "medications": [
+        {
+          "name": "A",
+          "key": "a",
+          "dose": null,
+          "schedule": [
+            "mon",
+            "tue",
+            "wed",
+            "thu",
+            "fri"
+          ],
+          "since": null,
+          "until": null,
+          "other": []
+        },
+        {
+          "name": "B",
+          "key": "b",
+          "dose": null,
+          "schedule": [
+            "mon",
+            "wed",
+            "fri"
+          ],
+          "since": null,
+          "until": null,
+          "other": []
+        },
+        {
+          "name": "C",
+          "key": "c",
+          "dose": null,
+          "schedule": "as needed",
+          "since": null,
+          "until": null,
+          "other": []
+        },
+        {
+          "name": "D",
+          "key": "d",
+          "dose": null,
+          "schedule": "daily",
+          "since": null,
+          "until": null,
+          "other": []
+        },
+        {
+          "name": "E",
+          "key": "e",
+          "dose": null,
+          "schedule": "daily",
+          "since": null,
+          "until": null,
+          "other": []
+        }
+      ]
+    },
+    {
+      "name": "bad dates are absent",
+      "text": "## A\n- Since: 2026-13-01\n- Until: soon\n",
+      "medications": [
+        {
+          "name": "A",
+          "key": "a",
+          "dose": null,
+          "schedule": "daily",
+          "since": null,
+          "until": null,
+          "other": []
+        }
+      ]
+    },
+    {
+      "name": "keys are case-insensitive; unknown keys kept in order",
+      "text": "## Iron\n- DOSE: 65 mg\n- With: food\n- UNTIL: 2027-01-31\n- Note: take with orange juice\n",
+      "medications": [
+        {
+          "name": "Iron",
+          "key": "iron",
+          "dose": "65 mg",
+          "schedule": "daily",
+          "since": null,
+          "until": "2027-01-31",
+          "other": [
+            [
+              "With",
+              "food"
+            ],
+            [
+              "Note",
+              "take with orange juice"
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "name": "level-1 and level-3 headings are not medications; a subsection ends a medication's lines",
+      "text": "# Medications\n## Iron\n- Dose: 65 mg\n### History\n- Dose: 30 mg\n",
+      "medications": [
+        {
+          "name": "Iron",
+          "key": "iron",
+          "dose": "65 mg",
+          "schedule": "daily",
+          "since": null,
+          "until": null,
+          "other": []
+        }
+      ]
+    },
+    {
+      "name": "a second medication with the same key is dropped",
+      "text": "## Vitamin D3\n- Dose: 1\n## vitamin d3\n- Dose: 2\n",
+      "medications": [
+        {
+          "name": "Vitamin D3",
+          "key": "vitamin-d3",
+          "dose": "1",
+          "schedule": "daily",
+          "since": null,
+          "until": null,
+          "other": []
+        }
+      ]
+    },
+    {
+      "name": "the shipped seed's example is in a fence",
+      "text": "# Medications\n\nOne heading per medication.\n\n```\n## Vitamin D3\n\n- Dose: 2000 IU\n```\n",
+      "medications": []
+    },
+    {
+      "name": "decorated heading keeps its text as the name",
+      "text": "## 💊 Vitamin D3 ##\n- Dose: 2000 IU\n",
+      "medications": [
+        {
+          "name": "💊 Vitamin D3",
+          "key": "vitamin-d3",
+          "dose": "2000 IU",
+          "schedule": "daily",
+          "since": null,
+          "until": null,
+          "other": []
+        }
+      ]
+    },
+    {
+      "name": "lines that are not key-value are ignored",
+      "text": "## Iron\nTaken at breakfast.\n- morning\n- Dose: 65 mg\n",
+      "medications": [
+        {
+          "name": "Iron",
+          "key": "iron",
+          "dose": "65 mg",
+          "schedule": "daily",
+          "since": null,
+          "until": null,
+          "other": []
+        }
+      ]
+    }
+  ],
+  "expected": [
+    {
+      "name": "Monday before every bound",
+      "text": "## Daily\n- Schedule: daily\n## Since\n- Since: 2026-12-10\n## Until\n- Until: 2026-12-10\n## Window\n- Since: 2026-12-08\n- Until: 2026-12-12\n## Weekdays\n- Schedule: weekdays\n## Fridays\n- Schedule: fri\n## Painkiller\n- Schedule: as needed\n",
+      "day": "2026-12-07",
+      "active": [
+        "daily",
+        "until",
+        "weekdays",
+        "fridays",
+        "painkiller"
+      ],
+      "expected": [
+        "daily",
+        "until",
+        "weekdays"
+      ]
+    },
+    {
+      "name": "Thursday, the boundary day",
+      "text": "## Daily\n- Schedule: daily\n## Since\n- Since: 2026-12-10\n## Until\n- Until: 2026-12-10\n## Window\n- Since: 2026-12-08\n- Until: 2026-12-12\n## Weekdays\n- Schedule: weekdays\n## Fridays\n- Schedule: fri\n## Painkiller\n- Schedule: as needed\n",
+      "day": "2026-12-10",
+      "active": [
+        "daily",
+        "since",
+        "until",
+        "window",
+        "weekdays",
+        "fridays",
+        "painkiller"
+      ],
+      "expected": [
+        "daily",
+        "since",
+        "until",
+        "window",
+        "weekdays"
+      ]
+    },
+    {
+      "name": "Friday",
+      "text": "## Daily\n- Schedule: daily\n## Since\n- Since: 2026-12-10\n## Until\n- Until: 2026-12-10\n## Window\n- Since: 2026-12-08\n- Until: 2026-12-12\n## Weekdays\n- Schedule: weekdays\n## Fridays\n- Schedule: fri\n## Painkiller\n- Schedule: as needed\n",
+      "day": "2026-12-11",
+      "active": [
+        "daily",
+        "since",
+        "window",
+        "weekdays",
+        "fridays",
+        "painkiller"
+      ],
+      "expected": [
+        "daily",
+        "since",
+        "window",
+        "weekdays",
+        "fridays"
+      ]
+    },
+    {
+      "name": "Sunday after the window",
+      "text": "## Daily\n- Schedule: daily\n## Since\n- Since: 2026-12-10\n## Until\n- Until: 2026-12-10\n## Window\n- Since: 2026-12-08\n- Until: 2026-12-12\n## Weekdays\n- Schedule: weekdays\n## Fridays\n- Schedule: fri\n## Painkiller\n- Schedule: as needed\n",
+      "day": "2026-12-13",
+      "active": [
+        "daily",
+        "since",
+        "weekdays",
+        "fridays",
+        "painkiller"
+      ],
+      "expected": [
+        "daily",
+        "since"
+      ]
+    }
+  ],
+  "rollover": [
+    {
+      "now": "2026-12-11 21:42",
+      "day": "2026-12-11"
+    },
+    {
+      "now": "2026-12-12 00:15",
+      "day": "2026-12-11"
+    },
+    {
+      "now": "2026-12-12 03:59",
+      "day": "2026-12-11"
+    },
+    {
+      "now": "2026-12-12 04:00",
+      "day": "2026-12-12"
+    },
+    {
+      "now": "2027-01-01 01:00",
+      "day": "2026-12-31"
+    }
+  ],
+  "sections": [
+    {
+      "name": "the spec's section",
+      "note": "# Fri\n\n## Health\n\n- Check-in: headache, brain-fog\n- Had: alcohol, late-meal\n- Took: vitamin-d3\n- Note: woke at 4 and couldn't get back to sleep\n- Answered: 2026-12-11 21:42\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache",
+          "brain-fog"
+        ],
+        "had": [
+          "alcohol",
+          "late-meal"
+        ],
+        "took": [
+          "vitamin-d3"
+        ],
+        "note": "woke at 4 and couldn't get back to sleep",
+        "answered": "2026-12-11 21:42",
+        "other": []
+      }
+    },
+    {
+      "name": "no section",
+      "note": "# Fri\n\n## Journal\n\n- a day\n",
+      "versions": 0,
+      "entry": null
+    },
+    {
+      "name": "an empty section",
+      "note": "## Health\n\n## Journal\n",
+      "versions": 1,
+      "entry": {
+        "check_in": null,
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": []
+      }
+    },
+    {
+      "name": "nothing unusual and nothing",
+      "note": "## Health\n- Check-in: Nothing Unusual\n- Had: nothing\n- Took: NOTHING\n- Answered: 2026-12-11 22:00\n",
+      "versions": 1,
+      "entry": {
+        "check_in": "nothing unusual",
+        "had": [],
+        "took": [],
+        "note": null,
+        "answered": "2026-12-11 22:00",
+        "other": []
+      }
+    },
+    {
+      "name": "the phone's notification answer has no Had or Took",
+      "note": "## Health\n\n- Check-in: nothing unusual\n- Answered: 2026-12-11 21:31\n",
+      "versions": 1,
+      "entry": {
+        "check_in": "nothing unusual",
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:31",
+        "other": []
+      }
+    },
+    {
+      "name": "unknown lines are kept in order; a section ends at the next level-2 heading",
+      "note": "## Health\n\n- Check-in: headache\n- Asked: slow today; short nights\nfelt odd all day\n- Answered: 2026-12-11 21:42\n- Had: alcohol\n\n## Journal\n- Took: not a health line\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": [
+          "alcohol"
+        ],
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:42",
+        "other": [
+          "- Asked: slow today; short nights",
+          "felt odd all day"
+        ]
+      }
+    },
+    {
+      "name": "a second copy of a known line is an unknown line",
+      "note": "## Health\n- Note: first\n- Note: second\n",
+      "versions": 1,
+      "entry": {
+        "check_in": null,
+        "had": null,
+        "took": null,
+        "note": "first",
+        "answered": null,
+        "other": [
+          "- Note: second"
+        ]
+      }
+    },
+    {
+      "name": "an unreadable Answered is an unknown line",
+      "note": "## Health\n- Answered: yesterday\n",
+      "versions": 1,
+      "entry": {
+        "check_in": null,
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": [
+          "- Answered: yesterday"
+        ]
+      }
+    },
+    {
+      "name": "values are trimmed and empty keys dropped",
+      "note": "## Health\n*  Check-in :  headache ,, brain-fog , \n- had:alcohol\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache",
+          "brain-fog"
+        ],
+        "had": [
+          "alcohol"
+        ],
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": []
+      }
+    },
+    {
+      "name": "decorated heading",
+      "note": "## 🩺 Health\n- Check-in: nausea\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": []
+      }
+    },
+    {
+      "name": "Health tags in the Daily Closure is not the section",
+      "note": "# Fri\n\n# Daily Closure\n\n## Health tags\n\n- Check-in: headache\n",
+      "versions": 0,
+      "entry": null
+    },
+    {
+      "name": "subsections belong to the section",
+      "note": "## Health\n- Check-in: nausea\n### Later\n- Asked: why\n## Journal\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": [
+          "### Later",
+          "- Asked: why"
+        ]
+      }
+    },
+    {
+      "name": "lines in a fence are unknown lines",
+      "note": "## Health\n```\n- Check-in: headache\n```\n",
+      "versions": 1,
+      "entry": {
+        "check_in": null,
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": [
+          "```",
+          "- Check-in: headache",
+          "```"
+        ]
+      }
+    },
+    {
+      "name": "sync kept both: the later Answered wins and both keep their unknown lines",
+      "note": "## Health\n\n- Check-in: headache\n- Had: alcohol\n- Answered: 2026-12-11 22:10\n- Asked: desk\n\n- Check-in: nothing unusual <!--thock:also-->\n- Answered: 2026-12-11 21:31\n- Asked: phone\n\n# Daily Closure\n",
+      "versions": 2,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": [
+          "alcohol"
+        ],
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 22:10",
+        "other": [
+          "- Asked: desk",
+          "- Asked: phone"
+        ]
+      }
+    },
+    {
+      "name": "sync kept both: a tie goes to the later version",
+      "note": "## Health\n- Check-in: headache\n- Answered: 2026-12-11 22:10\n\n- Check-in: nausea <!--thock:also-->\n- Answered: 2026-12-11 22:10\n",
+      "versions": 2,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 22:10",
+        "other": []
+      }
+    },
+    {
+      "name": "sync kept both: a version without Answered loses",
+      "note": "## Health\n- Check-in: headache\n\n- Check-in: nausea <!--thock:also-->\n- Answered: 2026-12-11 08:00\n",
+      "versions": 2,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 08:00",
+        "other": []
+      }
+    },
+    {
+      "name": "a marker on the section's first line starts no second version",
+      "note": "## Health\n- Check-in: nausea <!--thock:also-->\n- Answered: 2026-12-11 08:00\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 08:00",
+        "other": []
+      }
+    },
+    {
+      "name": "CRLF",
+      "note": "## Health\r\n\r\n- Check-in: headache\r\n- Answered: 2026-12-11 21:42\r\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:42",
+        "other": []
+      }
+    }
+  ],
+  "build": [
+    {
+      "name": "the spec's section, added before the Daily Closure",
+      "note": "# 2026-12-11 Fri\n\n## Day planner\n\n- [ ] 09:00 Deep work\n\n## Journal\n\n- Long day.\n\n___\n\n# Daily Closure\n\n## Summary\n\n- Busy.\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "headache",
+          "brain-fog"
+        ],
+        "had": [
+          "alcohol",
+          "late-meal"
+        ],
+        "took": [
+          "vitamin-d3"
+        ],
+        "note": "woke at 4 and couldn't get back to sleep",
+        "answered": "2026-12-11 21:42",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: headache, brain-fog",
+        "- Had: alcohol, late-meal",
+        "- Took: vitamin-d3",
+        "- Note: woke at 4 and couldn't get back to sleep",
+        "- Answered: 2026-12-11 21:42"
+      ],
+      "operation": "append",
+      "result": "# 2026-12-11 Fri\n\n## Day planner\n\n- [ ] 09:00 Deep work\n\n## Journal\n\n- Long day.\n\n___\n\n## Health\n\n- Check-in: headache, brain-fog\n- Had: alcohol, late-meal\n- Took: vitamin-d3\n- Note: woke at 4 and couldn't get back to sleep\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Summary\n\n- Busy.\n"
+    },
+    {
+      "name": "nothing unusual, nothing had, no medication active, no note",
+      "note": "# 2026-12-11 Fri\n\n## Journal\n\n- Long day.\n",
+      "seed": null,
+      "entry": {
+        "check_in": "nothing unusual",
+        "had": [],
+        "took": null,
+        "note": "  ",
+        "answered": "2026-12-11 21:35",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nothing unusual",
+        "- Had: nothing",
+        "- Answered: 2026-12-11 21:35"
+      ],
+      "operation": "append",
+      "result": "# 2026-12-11 Fri\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:35\n"
+    },
+    {
+      "name": "no symptom ticked is nothing unusual; the note is one line",
+      "note": "## Journal\n",
+      "seed": null,
+      "entry": {
+        "check_in": [],
+        "had": [
+          "alcohol"
+        ],
+        "took": [],
+        "note": "woke at 4\nand stayed up",
+        "answered": "2026-12-11 23:59",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nothing unusual",
+        "- Had: alcohol",
+        "- Took: nothing",
+        "- Note: woke at 4 and stayed up",
+        "- Answered: 2026-12-11 23:59"
+      ],
+      "operation": "append",
+      "result": "## Journal\n\n## Health\n\n- Check-in: nothing unusual\n- Had: alcohol\n- Took: nothing\n- Note: woke at 4 and stayed up\n- Answered: 2026-12-11 23:59\n"
+    },
+    {
+      "name": "replacing an answer keeps unknown lines below the known ones and the section in place",
+      "note": "# Fri\n\n## Health\n\n- Asked: slow today\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\n## Journal\n\n- x\n",
+      "seed": null,
+      "entry": {
+        "check_in": "nothing unusual",
+        "had": [
+          "alcohol"
+        ],
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 22:05",
+        "other": [
+          "- Asked: slow today"
+        ]
+      },
+      "lines": [
+        "",
+        "- Check-in: nothing unusual",
+        "- Had: alcohol",
+        "- Answered: 2026-12-11 22:05",
+        "- Asked: slow today"
+      ],
+      "operation": "replace_section",
+      "result": "# Fri\n\n## Health\n\n- Check-in: nothing unusual\n- Had: alcohol\n- Answered: 2026-12-11 22:05\n- Asked: slow today\n\n## Journal\n\n- x\n"
+    },
+    {
+      "name": "replacing a conflicted section leaves one version",
+      "note": "## Health\n- Check-in: headache\n- Answered: 2026-12-11 22:10\n\n- Check-in: nothing unusual <!--thock:also-->\n- Answered: 2026-12-11 21:31\n\n# Daily Closure\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": [],
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 22:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: headache",
+        "- Had: nothing",
+        "- Answered: 2026-12-11 22:30"
+      ],
+      "operation": "replace_section",
+      "result": "## Health\n\n- Check-in: headache\n- Had: nothing\n- Answered: 2026-12-11 22:30\n\n# Daily Closure\n"
+    },
+    {
+      "name": "a missing note is made from its template",
+      "note": null,
+      "seed": "# 2026-12-11 Fri\n\n## Journal\n\n___\n",
+      "entry": {
+        "check_in": "nothing unusual",
+        "had": [],
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nothing unusual",
+        "- Had: nothing",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "# 2026-12-11 Fri\n\n## Journal\n\n___\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:30\n"
+    },
+    {
+      "name": "a missing note with no template is just the section",
+      "note": null,
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n"
+    },
+    {
+      "name": "a note with no trailing newline",
+      "note": "# Fri\n\n## Journal\n- x",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "# Fri\n\n## Journal\n- x\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30"
+    },
+    {
+      "name": "CRLF note keeps CRLF",
+      "note": "# Fri\r\n\r\n## Journal\r\n- x\r\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "# Fri\r\n\r\n## Journal\r\n- x\r\n\r\n## Health\r\n\r\n- Check-in: nausea\r\n- Answered: 2026-12-11 21:30\r\n"
+    },
+    {
+      "name": "only the Daily Closure's own Health tags exists: a new section goes before the closure",
+      "note": "# Fri\n\n## Journal\n\n# Daily Closure\n\n## Health tags\n\n- > Wine #health/alcohol\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "# Fri\n\n## Journal\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n# Daily Closure\n\n## Health tags\n\n- > Wine #health/alcohol\n"
+    }
+  ],
+  "log_lines": [
+    {
+      "line": "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 deep 1h05 rem 1h40 core 4h07 awake 0h43 <!--hk:sleep:2026-12-11-->",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": "sleep:2026-12-11",
+        "sleep": {
+          "start": "23:10",
+          "end": "06:45",
+          "asleep": 412,
+          "deep": 65,
+          "rem": 100,
+          "core": 247,
+          "awake": 43
+        }
+      },
+      "formatted": "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 deep 1h05 rem 1h40 core 4h07 awake 0h43 <!--hk:sleep:2026-12-11-->"
+    },
+    {
+      "line": "- 2026-12-11 workout cycling 07:30 48min 410kcal <!--hk:5F2C9A1B-0000-4000-8000-000000000001-->",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": "5F2C9A1B-0000-4000-8000-000000000001",
+        "workout": {
+          "activity": "cycling",
+          "start": "07:30",
+          "minutes": 48,
+          "energy_kcal": 410
+        }
+      },
+      "formatted": "- 2026-12-11 workout cycling 07:30 48min 410kcal <!--hk:5F2C9A1B-0000-4000-8000-000000000001-->"
+    },
+    {
+      "line": "- 2026-12-11 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-11-->",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": "vitals:2026-12-11",
+        "vitals": {
+          "rhr": 52,
+          "hrv": 61,
+          "steps": 8421,
+          "active_kcal": 530
+        }
+      },
+      "formatted": "- 2026-12-11 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-11-->"
+    },
+    {
+      "line": "- 2026-12-12 sleep 00:30–07:00 asleep 6h05 <!--hk:sleep:2026-12-12-->",
+      "parsed": {
+        "date": "2026-12-12",
+        "marker": "sleep:2026-12-12",
+        "sleep": {
+          "start": "00:30",
+          "end": "07:00",
+          "asleep": 365,
+          "deep": null,
+          "rem": null,
+          "core": null,
+          "awake": null
+        }
+      },
+      "formatted": "- 2026-12-12 sleep 00:30–07:00 asleep 6h05 <!--hk:sleep:2026-12-12-->"
+    },
+    {
+      "line": "- 2026-12-12 sleep 23:00-7:05 rem 1h40 asleep 10h00",
+      "parsed": {
+        "date": "2026-12-12",
+        "marker": null,
+        "sleep": {
+          "start": "23:00",
+          "end": "07:05",
+          "asleep": 600,
+          "deep": null,
+          "rem": 100,
+          "core": null,
+          "awake": null
+        }
+      },
+      "formatted": "- 2026-12-12 sleep 23:00–07:05 asleep 10h00 rem 1h40"
+    },
+    {
+      "line": "- 2026-12-11 workout traditional-strength-training 18:05 35min <!--hk:AB-->",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": "AB",
+        "workout": {
+          "activity": "traditional-strength-training",
+          "start": "18:05",
+          "minutes": 35,
+          "energy_kcal": null
+        }
+      },
+      "formatted": "- 2026-12-11 workout traditional-strength-training 18:05 35min <!--hk:AB-->"
+    },
+    {
+      "line": "- 2026-12-11 vitals steps 12 <!--hk:vitals:2026-12-11-->",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": "vitals:2026-12-11",
+        "vitals": {
+          "rhr": null,
+          "hrv": null,
+          "steps": 12,
+          "active_kcal": null
+        }
+      },
+      "formatted": "- 2026-12-11 vitals steps 12 <!--hk:vitals:2026-12-11-->"
+    },
+    {
+      "line": "- 2026-12-11 vitals <!--hk:vitals:2026-12-11-->",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": "vitals:2026-12-11",
+        "vitals": {
+          "rhr": null,
+          "hrv": null,
+          "steps": null,
+          "active_kcal": null
+        }
+      },
+      "formatted": "- 2026-12-11 vitals <!--hk:vitals:2026-12-11-->"
+    },
+    {
+      "line": "- 2026-12-11 vitals spo2 97 rhr 50",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": null,
+        "vitals": {
+          "rhr": 50,
+          "hrv": null,
+          "steps": null,
+          "active_kcal": null
+        }
+      },
+      "formatted": "- 2026-12-11 vitals rhr 50"
+    },
+    {
+      "line": "  - 2026-12-11 workout yoga 06:00 20min   ",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": null,
+        "workout": {
+          "activity": "yoga",
+          "start": "06:00",
+          "minutes": 20,
+          "energy_kcal": null
+        }
+      },
+      "formatted": "- 2026-12-11 workout yoga 06:00 20min"
+    },
+    {
+      "line": "# Health log 2026-12",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- went for a walk",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "2026-12-11 sleep 23:10–06:45 asleep 6h52",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-32 sleep 23:10–06:45 asleep 6h52",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 nap 13:00–13:20",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 sleep 23:10–06:45 deep 1h05",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 sleep 23:10–06:45 asleep 6h5",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 sleep 23:10–06:45 asleep 6h75",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 sleep 23:10 asleep 6h52",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 sleep 23:10–06:45 asleep",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 workout Cycling 07:30 48min",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 workout cycling 07:30 48",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 workout cycling 07:30 48min 410",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 workout cycling 07:30 48min 410kcal extra",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 vitals rhr",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 vitals rhr fast",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 vitals rhr 52 <!--hk:-->",
+      "parsed": null,
+      "formatted": null
+    }
+  ]
+}

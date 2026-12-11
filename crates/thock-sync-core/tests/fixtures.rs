@@ -12,15 +12,19 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use thock_sync_core::{
-    Anchor, Applied, Context, DailyNotes, DecisionClass, Due, Group, Heading, MirrorLine,
-    MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig, ReminderState, Task, When,
-    Write, add_id, apply, attach, close, content_hash, cut_text, decision_class, drop_token,
-    effect_present, front_matter_date, group, heading_key, is_automatic, is_reminder_path,
+    Anchor, Applied, Bedtime, CheckIn, CheckInItem, Context, DailyNotes, DecisionClass, Due, Group,
+    Heading, HealthEntry, HealthLogLine, HealthRecord, Medication, MirrorLine, MirrorMark,
+    Operation, Outcome, Place, Placement, ReminderConfig, ReminderState, Schedule, Sleep, Task,
+    Vitals, When, Workout, Write, add_id, apply, attach, check_in_day, close, content_hash,
+    cut_text, decision_class, drop_token, effect_present, format_health_log_line,
+    front_matter_date, group, heading_key, health_key, health_section_lines,
+    health_section_operation, health_section_versions, is_automatic, is_reminder_path,
     is_syncable_image_path, is_syncable_path, key_check, line_date, line_hash, line_tags,
-    mirror_text, normalize_tag, open, parse_line, parse_note, parse_note_tags,
-    parse_triage_log_line, parse_write, place_token, reminder_text, reopen, rewrite,
-    seal_with_nonce, section_hash, snoozed_due, strip_reminder, tag_matches,
-    trailing_comments_start, trailing_metadata_start,
+    mirror_text, normalize_tag, open, parse_check_in, parse_health_log_line, parse_health_section,
+    parse_line, parse_medications, parse_note, parse_note_tags, parse_triage_log_line, parse_write,
+    place_health_section, place_token, reminder_text, reopen, rewrite, seal_with_nonce,
+    section_hash, snoozed_due, strip_reminder, tag_matches, trailing_comments_start,
+    trailing_metadata_start,
 };
 
 fn fixtures_root() -> PathBuf {
@@ -3240,5 +3244,359 @@ fn tag_vectors_match() {
             vector.date.as_deref().map(vector_date),
             "{vector:?}"
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Health vectors (V59 §6.1–§6.4): `health.json`, hand-written.
+
+#[derive(Debug, Deserialize)]
+struct HealthVectors {
+    keys: Vec<(String, String)>,
+    check_in: Vec<CheckInVector>,
+    medications: Vec<MedicationsVector>,
+    expected: Vec<ExpectedVector>,
+    rollover: Vec<RolloverVector>,
+    sections: Vec<HealthSectionVector>,
+    build: Vec<HealthBuildVector>,
+    log_lines: Vec<HealthLogVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckInVector {
+    name: String,
+    text: String,
+    bedtime: String,
+    symptoms: Vec<(String, String)>,
+    exposures: Vec<(String, String)>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MedicationsVector {
+    name: String,
+    text: String,
+    medications: Vec<MedicationVector>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct MedicationVector {
+    name: String,
+    key: String,
+    dose: Option<String>,
+    schedule: ScheduleVector,
+    since: Option<String>,
+    until: Option<String>,
+    other: Vec<(String, String)>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+enum ScheduleVector {
+    Named(String),
+    Days(Vec<String>),
+}
+
+#[derive(Debug, Deserialize)]
+struct ExpectedVector {
+    name: String,
+    text: String,
+    day: String,
+    active: Vec<String>,
+    expected: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RolloverVector {
+    now: String,
+    day: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthSectionVector {
+    name: String,
+    note: String,
+    versions: usize,
+    entry: Option<HealthEntryVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthEntryVector {
+    check_in: Option<CheckInValue>,
+    had: Option<Vec<String>>,
+    took: Option<Vec<String>>,
+    note: Option<String>,
+    answered: Option<String>,
+    other: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum CheckInValue {
+    NothingUnusual(String),
+    Symptoms(Vec<String>),
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthBuildVector {
+    name: String,
+    note: Option<String>,
+    seed: Option<String>,
+    entry: HealthEntryVector,
+    lines: Vec<String>,
+    operation: String,
+    result: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthLogVector {
+    line: String,
+    parsed: Option<HealthLogParsed>,
+    formatted: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthLogParsed {
+    date: String,
+    marker: Option<String>,
+    sleep: Option<SleepVector>,
+    workout: Option<WorkoutVector>,
+    vitals: Option<VitalsVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SleepVector {
+    start: String,
+    end: String,
+    asleep: u32,
+    deep: Option<u32>,
+    rem: Option<u32>,
+    core: Option<u32>,
+    awake: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkoutVector {
+    activity: String,
+    start: String,
+    minutes: u32,
+    energy_kcal: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VitalsVector {
+    rhr: Option<u32>,
+    hrv: Option<u32>,
+    steps: Option<u32>,
+    active_kcal: Option<u32>,
+}
+
+fn vector_minute(text: &str) -> NaiveDateTime {
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
+        .unwrap_or_else(|_| panic!("date and time {text:?}"))
+}
+
+fn health_entry(vector: &HealthEntryVector) -> HealthEntry {
+    HealthEntry {
+        check_in: vector.check_in.as_ref().map(|value| match value {
+            CheckInValue::NothingUnusual(text) => {
+                assert_eq!(text, "nothing unusual");
+                CheckIn::NothingUnusual
+            }
+            CheckInValue::Symptoms(keys) => CheckIn::Symptoms(keys.clone()),
+        }),
+        had: vector.had.clone(),
+        took: vector.took.clone(),
+        note: vector.note.clone(),
+        answered: vector.answered.as_deref().map(vector_minute),
+        other: vector.other.clone(),
+    }
+}
+
+fn schedule_vector(schedule: &Schedule) -> ScheduleVector {
+    match schedule {
+        Schedule::Daily => ScheduleVector::Named("daily".into()),
+        Schedule::AsNeeded => ScheduleVector::Named("as needed".into()),
+        Schedule::Days(days) => ScheduleVector::Days(
+            days.iter()
+                .map(|day| day.to_string().to_lowercase())
+                .collect(),
+        ),
+    }
+}
+
+fn medication_vector(medication: &Medication) -> MedicationVector {
+    MedicationVector {
+        name: medication.name.clone(),
+        key: medication.key.clone(),
+        dose: medication.dose.clone(),
+        schedule: schedule_vector(&medication.schedule),
+        since: medication.since.map(|day| day.to_string()),
+        until: medication.until.map(|day| day.to_string()),
+        other: medication.other.clone(),
+    }
+}
+
+fn health_record(parsed: &HealthLogParsed) -> HealthRecord {
+    match (&parsed.sleep, &parsed.workout, &parsed.vitals) {
+        (Some(sleep), None, None) => HealthRecord::Sleep(Sleep {
+            start: vector_time(&sleep.start),
+            end: vector_time(&sleep.end),
+            asleep: sleep.asleep,
+            deep: sleep.deep,
+            rem: sleep.rem,
+            core: sleep.core,
+            awake: sleep.awake,
+        }),
+        (None, Some(workout), None) => HealthRecord::Workout(Workout {
+            activity: workout.activity.clone(),
+            start: vector_time(&workout.start),
+            minutes: workout.minutes,
+            energy_kcal: workout.energy_kcal,
+        }),
+        (None, None, Some(vitals)) => HealthRecord::Vitals(Vitals {
+            resting_heart_rate: vitals.rhr,
+            heart_rate_variability: vitals.hrv,
+            steps: vitals.steps,
+            active_kcal: vitals.active_kcal,
+        }),
+        _ => panic!("a parsed log line names exactly one record: {parsed:?}"),
+    }
+}
+
+#[test]
+fn health_vectors_match() {
+    let vectors: HealthVectors = read_json("health.json");
+    for (label, key) in &vectors.keys {
+        assert_eq!(&health_key(label), key, "{label:?}");
+    }
+    for vector in &vectors.check_in {
+        let definition = parse_check_in(&vector.text);
+        let bedtime = match definition.bedtime {
+            Bedtime::Off => "off".to_string(),
+            Bedtime::At(time) => time.format("%H:%M").to_string(),
+        };
+        assert_eq!(bedtime, vector.bedtime, "{}", vector.name);
+        let pairs = |items: &[CheckInItem]| -> Vec<(String, String)> {
+            items
+                .iter()
+                .map(|item| (item.label.clone(), item.key.clone()))
+                .collect()
+        };
+        assert_eq!(
+            pairs(&definition.symptoms),
+            vector.symptoms,
+            "{}",
+            vector.name
+        );
+        assert_eq!(
+            pairs(&definition.exposures),
+            vector.exposures,
+            "{}",
+            vector.name
+        );
+    }
+    for vector in &vectors.medications {
+        let found: Vec<MedicationVector> = parse_medications(&vector.text)
+            .iter()
+            .map(medication_vector)
+            .collect();
+        assert_eq!(found, vector.medications, "{}", vector.name);
+    }
+    for vector in &vectors.expected {
+        let day = vector_date(&vector.day);
+        let medications = parse_medications(&vector.text);
+        let keys = |keep: &dyn Fn(&Medication) -> bool| -> Vec<String> {
+            medications
+                .iter()
+                .filter(|medication| keep(medication))
+                .map(|medication| medication.key.clone())
+                .collect()
+        };
+        assert_eq!(
+            keys(&|medication| medication.is_active(day)),
+            vector.active,
+            "{}",
+            vector.name
+        );
+        assert_eq!(
+            keys(&|medication| medication.is_expected(day)),
+            vector.expected,
+            "{}",
+            vector.name
+        );
+    }
+    for vector in &vectors.rollover {
+        assert_eq!(
+            check_in_day(vector_minute(&vector.now)),
+            vector_date(&vector.day),
+            "{vector:?}"
+        );
+    }
+    for vector in &vectors.sections {
+        assert_eq!(
+            health_section_versions(&vector.note).map_or(0, |versions| versions.len()),
+            vector.versions,
+            "{}",
+            vector.name
+        );
+        assert_eq!(
+            parse_health_section(&vector.note),
+            vector.entry.as_ref().map(health_entry),
+            "{}",
+            vector.name
+        );
+    }
+    for vector in &vectors.build {
+        let entry = health_entry(&vector.entry);
+        let lines = health_section_lines(&entry);
+        assert_eq!(lines, vector.lines, "{}", vector.name);
+        let operation = health_section_operation(vector.note.as_deref(), lines.clone());
+        assert_eq!(operation.kind(), vector.operation, "{}", vector.name);
+        let result = place_health_section(vector.note.as_deref(), vector.seed.as_deref(), lines);
+        assert_eq!(result, vector.result, "{}", vector.name);
+        let mut read_back = entry.clone();
+        if let Some(CheckIn::Symptoms(keys)) = &read_back.check_in
+            && keys.is_empty()
+        {
+            read_back.check_in = Some(CheckIn::NothingUnusual);
+        }
+        read_back.note = read_back
+            .note
+            .map(|note| note.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|note| !note.is_empty());
+        assert_eq!(
+            parse_health_section(&result),
+            Some(read_back),
+            "{}: the built section reads back as its entry",
+            vector.name
+        );
+        let again = place_health_section(Some(&result), None, health_section_lines(&entry));
+        assert_eq!(
+            again, result,
+            "{}: placing it again changes nothing",
+            vector.name
+        );
+    }
+    for vector in &vectors.log_lines {
+        let parsed = parse_health_log_line(&vector.line);
+        let expected = vector.parsed.as_ref().map(|parsed| HealthLogLine {
+            date: vector_date(&parsed.date),
+            record: health_record(parsed),
+            marker: parsed.marker.clone(),
+        });
+        assert_eq!(parsed, expected, "{:?}", vector.line);
+        assert_eq!(
+            parsed.as_ref().map(format_health_log_line),
+            vector.formatted,
+            "{:?}",
+            vector.line
+        );
+        if let Some(formatted) = &vector.formatted {
+            assert_eq!(
+                parse_health_log_line(formatted),
+                parsed,
+                "{formatted:?} reads back"
+            );
+        }
     }
 }
