@@ -42,7 +42,7 @@ const TYPING_QUIET: Duration = Duration::from_secs(2);
 const CACHE_DIR: &str = "cache/tags";
 const SCAN_FILE: &str = "scan.json";
 /// `scan.json`'s format; a cache of another version is ignored and rebuilt.
-const SCAN_VERSION: u32 = 1;
+const SCAN_VERSION: u32 = 2;
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _window, cx| {
@@ -191,6 +191,10 @@ struct ScanEntry {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct ScanCache {
     version: u32,
+    /// The `[daily]` folder and filename the dates were read with: a cache
+    /// read under another one is outdated, like another version.
+    daily_dir: String,
+    daily_filename: String,
     files: BTreeMap<String, ScanEntry>,
 }
 
@@ -200,6 +204,8 @@ pub struct TagService {
     scan: BTreeMap<String, ScanEntry>,
     /// Whether `scan` was filled from `scan.json` or a full scan yet.
     scan_loaded: bool,
+    /// The `[daily]` table `scan` was dated with.
+    scan_daily: Option<DailyNotes>,
     /// Notes to re-read in the next batch, vault-relative.
     dirty: BTreeSet<String>,
     /// Notes the worktree reported without saying they changed (its first
@@ -239,10 +245,12 @@ struct Job {
     rebuild: bool,
     scan: BTreeMap<String, ScanEntry>,
     scan_loaded: bool,
+    scan_daily: Option<DailyNotes>,
 }
 
 struct JobResult {
     scan: BTreeMap<String, ScanEntry>,
+    daily: DailyNotes,
     /// Paths put off because their buffer was being typed in.
     deferred: Vec<String>,
     errors: Vec<String>,
@@ -289,6 +297,7 @@ impl TagService {
             projects: Vec::new(),
             scan: BTreeMap::new(),
             scan_loaded: false,
+            scan_daily: None,
             dirty: BTreeSet::new(),
             unverified: BTreeSet::new(),
             full_scan: true,
@@ -402,11 +411,13 @@ impl TagService {
         for (path, _, change) in changes.iter() {
             let path = path.as_unix_str();
             if path == vault_config {
-                // A new `[daily]` table dates daily notes differently.
+                // The worktree's first scan reports this file too, so this
+                // never discards the cache by itself: a batch compares the
+                // `[daily]` table the scan was dated with and starts over
+                // only when it changed.
                 if let VaultStatus::Valid(vault) = Vault::detect(&self.vault.root) {
                     self.vault = vault;
                 }
-                self.rebuild = true;
                 self.full_scan = true;
                 touched = true;
             } else if is_tag_note(path) {
@@ -498,12 +509,14 @@ impl TagService {
             rebuild: std::mem::take(&mut self.rebuild),
             scan: self.scan.clone(),
             scan_loaded: self.scan_loaded,
+            scan_daily: self.scan_daily.clone(),
         })
     }
 
     fn finish_batch(&mut self, result: JobResult, cx: &mut Context<Self>) {
         self.scan = result.scan;
         self.scan_loaded = true;
+        self.scan_daily = Some(result.daily);
         #[cfg(test)]
         {
             self.reads += result.reads;
@@ -550,12 +563,19 @@ impl TagService {
         // error: the notes are the truth and the cache only saves time.
         if job.rebuild {
             job.scan.clear();
-        } else if !job.scan_loaded
-            && let Ok(text) = job.fs.load(&cache_path).await
-            && let Ok(cache) = serde_json::from_str::<ScanCache>(&text)
-            && cache.version == SCAN_VERSION
-        {
-            job.scan = cache.files;
+        } else if !job.scan_loaded {
+            if let Ok(text) = job.fs.load(&cache_path).await
+                && let Ok(cache) = serde_json::from_str::<ScanCache>(&text)
+                && cache.version == SCAN_VERSION
+                && cache.daily_dir == daily.dir
+                && cache.daily_filename == daily.filename
+            {
+                job.scan = cache.files;
+            }
+        } else if job.scan_daily.as_ref() != Some(&daily) {
+            // `[daily]` changed while the vault was open: every daily note's
+            // date may be different.
+            job.scan.clear();
         }
         let scan_before = job.scan.clone();
 
@@ -682,6 +702,8 @@ impl TagService {
         if job.scan != scan_before || job.rebuild {
             let cache = ScanCache {
                 version: SCAN_VERSION,
+                daily_dir: daily.dir.clone(),
+                daily_filename: daily.filename.clone(),
                 files: job.scan.clone(),
             };
             let written = async {
@@ -700,6 +722,7 @@ impl TagService {
 
         JobResult {
             scan: job.scan,
+            daily,
             deferred,
             errors,
             #[cfg(test)]
@@ -1104,6 +1127,63 @@ mod tests {
             .unwrap();
         let service = restart(&setup, cx);
         service.read_with(cx, |service, _| assert_eq!(service.reads, notes));
+    }
+
+    /// A launch as the app does it: the service attaches when the workspace
+    /// opens, before the worktree's first scan reports every file (the
+    /// vault's `config.toml` among them) as `Loaded`.
+    async fn launch(fs: &Arc<FakeFs>, vault: Vault, cx: &mut TestAppContext) -> Entity<TagService> {
+        cx.update(clear_services_for_test);
+        let project = Project::test(fs.clone(), [Path::new("/vault")], cx).await;
+        let service = cx.update(|cx| TagService::attach(vault, &project, cx));
+        settle(cx);
+        service
+    }
+
+    #[gpui::test]
+    async fn the_cache_survives_a_launch_and_follows_the_daily_table(cx: &mut TestAppContext) {
+        let mut tree = tree();
+        tree[".thock"] = json!({ "config.toml": "schema = 1\n" });
+        let setup = setup(cx, tree).await;
+        setup
+            .service
+            .read_with(cx, |service, _| assert_eq!(service.reads, 5));
+        // `Project::test` finishes the worktree scan before a service can
+        // subscribe, so the launch's `Loaded` event for `config.toml` is
+        // modelled by another event on it: one that leaves `[daily]` alone
+        // reads nothing.
+        setup
+            .fs
+            .atomic_write(
+                PathBuf::from("/vault/.thock/config.toml"),
+                "schema = 1\n# touched\n".into(),
+            )
+            .await
+            .unwrap();
+        settle(cx);
+        setup.service.read_with(cx, |service, _| {
+            assert_eq!(service.reads, 5, "a config event alone reads nothing")
+        });
+
+        let service = launch(&setup.fs, vault(), cx).await;
+        service.read_with(cx, |service, _| {
+            assert_eq!(
+                service.reads, 0,
+                "config.toml's Loaded event kept the cache"
+            );
+            assert_eq!(service.query("health", None, None, None).len(), 5);
+        });
+        // `[daily]` moved while Thock was closed: the cache was dated under
+        // the old table, so every note is read again and `daily/` notes are
+        // no longer daily notes.
+        let mut moved = vault();
+        moved.config.daily.dir = "journal".into();
+        let service = launch(&setup.fs, moved, cx).await;
+        service.read_with(cx, |service, _| {
+            assert_eq!(service.reads, 5);
+            let wine = service.query("health/alcohol", None, None, None);
+            assert_eq!(wine[0].date, day(FILE_DAY), "dated by its file now");
+        });
     }
 
     #[gpui::test]
