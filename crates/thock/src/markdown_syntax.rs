@@ -87,6 +87,8 @@ pub enum SpanKind {
     AgentName(Arc<str>),
     /// A line of the agents' section, past its name, drawn muted (V58 §4.3).
     AgentNote,
+    /// A `#tag` (V59 §5.1), `#` included, drawn in the muted ink.
+    Tag,
 }
 
 /// A byte range of the scanned text and how it should display.
@@ -698,6 +700,15 @@ fn scan_line(line: &str, line_start: usize, spans: &mut Vec<ConcealSpan>) {
             line_start + range.start..line_start + range.end,
             SpanKind::JournalTime,
         ));
+    }
+
+    if atx_heading(line).is_none() {
+        for tag in thock_sync_core::line_tags(line) {
+            spans.push(ConcealSpan::new(
+                line_start + tag.range.start..line_start + tag.range.end,
+                SpanKind::Tag,
+            ));
+        }
     }
 
     for comment in &comments {
@@ -1799,11 +1810,41 @@ mod tests {
 
     #[test]
     fn malformed_headings_are_left_alone() {
-        assert_eq!(spans("#tag"), vec![]);
+        assert_eq!(spans("#tag"), vec![(0..4, SpanKind::Tag)]);
         assert_eq!(spans("#"), vec![]);
         assert_eq!(spans("##   "), vec![]);
         assert_eq!(spans("####### seven"), vec![]);
         assert_eq!(spans("    # indented code"), vec![]);
+    }
+
+    #[test]
+    fn tags_are_coloured_where_the_shared_grammar_finds_them() {
+        assert_eq!(
+            slices("wine #health/alcohol, (#late)"),
+            vec![
+                ("#health/alcohol", SpanKind::Tag),
+                ("#late", SpanKind::Tag)
+            ]
+        );
+        assert_eq!(
+            slices("- [ ] ate late #health"),
+            vec![
+                ("- ", SpanKind::Marker),
+                ("[ ]", SpanKind::Checkbox(false)),
+                ("#health", SpanKind::Tag),
+            ]
+        );
+        assert_eq!(
+            slices("## Health #health"),
+            vec![
+                ("## ", SpanKind::Marker),
+                ("Health #health", SpanKind::Heading(2))
+            ]
+        );
+        assert_eq!(slices("a#b #123 https://x.com/#a"), vec![]);
+        let code = slices("`#health` x");
+        assert!(code.iter().all(|(_, kind)| *kind != SpanKind::Tag), "{code:?}");
+        assert_eq!(spans("```\n#health\n```\n"), vec![]);
     }
 
     #[test]
