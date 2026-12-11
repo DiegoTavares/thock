@@ -381,7 +381,9 @@ says so, and edits by hand are overwritten.
 
 `thock::ToggleHealthTag` appends ` #health` to the current line (before any trailing HTML
 comment), or removes a bare `#health` that is already there. Bound in the editor context on
-macOS and Linux, and available only when the Routine is enabled.
+macOS and Linux (`ctrl-alt-shift-t`, `cmd-alt-shift-t`), and available only when the Routine is
+enabled. The note's own parse decides whether the line holds the tag; on a line where a tag
+can't count (a heading, a fence, a comment) the action changes nothing.
 
 ### 8.3 Wrap
 

@@ -2,6 +2,7 @@
 //! two-step sheet asking whether anything was unusual today, then what was
 //! had and taken, with an optional note. Saving replaces the day's
 //! `## Health` section through the shared builder in `thock_sync_core`.
+//! Also `thock::ToggleHealthTag` (§8.2), which tags the line under the cursor.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -45,12 +46,16 @@ actions!(
         HealthCheckInBack,
         /// Move between the check-in's list and its note.
         FocusHealthCheckInNote,
+        /// Add #health to the end of this line, or remove it.
+        ToggleHealthTag,
     ]
 );
 
 const KEY_CONTEXT: &str = "ThockHealthCheckIn";
 
 pub fn init(cx: &mut App) {
+    cx.observe_new(|editor: &mut Editor, _, cx| install_health_tag(editor, cx))
+        .detach();
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &HealthCheckIn, window, cx| {
             open_check_in(workspace, Offset::Today, Opening::Ask, window, cx);
@@ -60,6 +65,127 @@ pub fn init(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Offers `ToggleHealthTag` on full, writable editors over a Markdown note
+/// of a vault with the Health Routine enabled.
+fn install_health_tag(editor: &mut Editor, cx: &mut Context<Editor>) {
+    if !editor.mode().is_full() || editor.read_only(cx) {
+        return;
+    }
+    let Some(root) = editor_vault_root(editor, cx) else {
+        return;
+    };
+    let enabled = |root: &std::path::Path| match Vault::detect(root) {
+        VaultStatus::Valid(vault) => health_enabled(&vault),
+        _ => false,
+    };
+    if !enabled(&root) {
+        return;
+    }
+    let editor_handle = cx.weak_entity();
+    editor
+        .register_action::<ToggleHealthTag>(move |_, window, cx| {
+            // The Routine may have been disabled since the note opened.
+            if !enabled(&root) {
+                return;
+            }
+            if let Some(editor) = editor_handle.upgrade() {
+                editor.update(cx, |editor, cx| toggle_tag_at_cursor(editor, window, cx));
+            }
+        })
+        .detach();
+}
+
+/// The root of the worktree holding the editor's Markdown file.
+fn editor_vault_root(editor: &Editor, cx: &App) -> Option<std::path::PathBuf> {
+    let buffer = editor.buffer().read(cx).as_singleton()?;
+    let file = buffer.read(cx).file()?;
+    if file.path().extension() != Some("md") {
+        return None;
+    }
+    Some(
+        project::File::from_dyn(Some(file))?
+            .worktree
+            .read(cx)
+            .abs_path()
+            .to_path_buf(),
+    )
+}
+
+fn toggle_tag_at_cursor(editor: &mut Editor, window: &mut Window, cx: &mut Context<Editor>) {
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let text = snapshot.text();
+    let cursor = editor
+        .selections
+        .newest::<text::Point>(&editor.display_snapshot(cx))
+        .head();
+    let row = cursor.row;
+    let Some(edit) = toggle_health_tag(&text, row as usize) else {
+        return;
+    };
+    let start = text::Point::new(row, edit.range.start as u32);
+    let end = text::Point::new(row, edit.range.end as u32);
+    editor.transact(window, cx, |editor, _, cx| {
+        editor.edit([(start..end, edit.text)], cx);
+    });
+}
+
+/// A change to one line: replace the byte `range` of the line with `text`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineEdit {
+    pub range: std::ops::Range<usize>,
+    pub text: String,
+}
+
+/// What `ToggleHealthTag` does to line `row` of `note` (§8.2): removes a bare
+/// `#health` the note's own parse finds there, with the space before it, or
+/// appends ` #health` before the line's trailing HTML comments. `None` when
+/// the line has no such row, or a tag can't count there (a heading, a fence,
+/// front matter, a comment).
+pub fn toggle_health_tag(note: &str, row: usize) -> Option<LineEdit> {
+    let line = note.split('\n').nth(row)?;
+    let line = line.strip_suffix('\r').unwrap_or(line);
+    let tags_on = |text: &str| -> Vec<thock_sync_core::LineTag> {
+        thock_sync_core::note_tags(text)
+            .into_iter()
+            .find(|(index, _)| *index == row)
+            .map(|(_, tags)| tags)
+            .unwrap_or_default()
+    };
+    if let Some(tag) = tags_on(note).into_iter().find(|tag| tag.tag == "health") {
+        let before = &line[..tag.range.start];
+        let start = before
+            .strip_suffix(' ')
+            .map_or(tag.range.start, |rest| rest.len());
+        return Some(LineEdit {
+            range: start..tag.range.end,
+            text: String::new(),
+        });
+    }
+    let content_end = thock_sync_core::trailing_comments_start(line);
+    // `content_end` is already past the words' trailing whitespace, so the
+    // space before any comments stays where it is.
+    let text = match (
+        line[..content_end].trim().is_empty(),
+        content_end < line.len(),
+    ) {
+        (false, _) => " #health",
+        (true, true) => "#health ",
+        (true, false) => "#health",
+    };
+    let edit = LineEdit {
+        range: content_end..content_end,
+        text: text.to_string(),
+    };
+    let mut edited_line = line.to_string();
+    edited_line.replace_range(edit.range.clone(), &edit.text);
+    let mut lines: Vec<&str> = note.split('\n').collect();
+    *lines.get_mut(row)? = &edited_line;
+    tags_on(&lines.join("\n"))
+        .iter()
+        .any(|tag| tag.tag == "health")
+        .then_some(edit)
 }
 
 /// Which day the sheet is for, from the check-in day (§8.1's 04:00 rule).
@@ -991,6 +1117,107 @@ pub(crate) mod tests {
             error.is_some_and(|error| error.starts_with("Couldn't save the check-in")),
             "the failure is shown"
         );
+    }
+
+    fn toggled(note: &str, row: usize) -> Option<String> {
+        let edit = toggle_health_tag(note, row)?;
+        let mut lines: Vec<String> = note.split('\n').map(str::to_string).collect();
+        lines[row].replace_range(edit.range, &edit.text);
+        Some(lines.join("\n"))
+    }
+
+    #[test]
+    fn the_health_tag_is_appended_or_removed() {
+        assert_eq!(
+            toggled("- wine at dinner", 0).as_deref(),
+            Some("- wine at dinner #health")
+        );
+        assert_eq!(
+            toggled("- wine at dinner #health", 0).as_deref(),
+            Some("- wine at dinner")
+        );
+        assert_eq!(
+            toggled("- wine <!--rem:abc--> ", 0).as_deref(),
+            Some("- wine #health <!--rem:abc--> ")
+        );
+        assert_eq!(
+            toggled("- wine #health <!--rem:abc-->", 0).as_deref(),
+            Some("- wine <!--rem:abc-->")
+        );
+        assert_eq!(toggled("a #health b", 0).as_deref(), Some("a b"));
+        assert_eq!(toggled("", 0).as_deref(), Some("#health"));
+        assert_eq!(toggled("<!--x-->", 0).as_deref(), Some("#health <!--x-->"));
+        // A sub-tag isn't the bare tag: the bare one is added beside it.
+        assert_eq!(
+            toggled("wine #health/alcohol", 0).as_deref(),
+            Some("wine #health/alcohol #health")
+        );
+        // `#health` in code isn't a tag, so the line has none to remove.
+        assert_eq!(
+            toggled("`#health`", 0).as_deref(),
+            Some("`#health` #health")
+        );
+        // Where a tag can't count, nothing changes.
+        assert_eq!(toggled("## Heading", 0), None);
+        assert_eq!(toggled("```\nin code\n```", 1), None);
+        assert_eq!(toggled("<!--\nhidden\n-->", 1), None);
+        assert_eq!(toggled("one line", 3), None);
+        // The note's own parse decides: CRLF and a later row.
+        assert_eq!(
+            toggled("# T\r\n\r\n- slept badly\r\n", 2).as_deref(),
+            Some("# T\r\n\r\n- slept badly #health\r\n")
+        );
+    }
+
+    #[gpui::test]
+    async fn the_health_tag_toggles_from_the_keyboard(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-11 21:42");
+        let mut setup = setup(
+            cx,
+            CONFIG,
+            json!({ "daily": { "2026-12-11.md": "# Fri\n\n- Two glasses of wine <!--x-->\n" } }),
+        )
+        .await;
+        let path = setup.root.join("daily/2026-12-11.md");
+        let editor = setup
+            .workspace
+            .update_in(&mut setup.cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, Default::default(), window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        editor.update_in(&mut setup.cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([text::Point::new(2, 3)..text::Point::new(2, 3)])
+            });
+        });
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-t");
+        let text = editor.read_with(&setup.cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, "# Fri\n\n- Two glasses of wine #health <!--x-->\n");
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-t");
+        let text = editor.read_with(&setup.cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, "# Fri\n\n- Two glasses of wine <!--x-->\n");
+    }
+
+    #[gpui::test]
+    async fn the_health_tag_needs_the_routine(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-11 21:42");
+        let mut setup = setup(cx, "schema = 1\n", json!({ "notes": { "a.md": "wine\n" } })).await;
+        let path = setup.root.join("notes/a.md");
+        let editor = setup
+            .workspace
+            .update_in(&mut setup.cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, Default::default(), window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-t");
+        let text = editor.read_with(&setup.cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, "wine\n");
     }
 
     #[gpui::test]

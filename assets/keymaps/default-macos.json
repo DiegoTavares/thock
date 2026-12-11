@@ -444,6 +444,7 @@
       "cmd-k v": "markdown::OpenPreviewToTheSide",
       "cmd-shift-v": "markdown::OpenPreview",
       "cmd-alt-shift-d": "thock::PickReminderDate",
+      "cmd-alt-shift-t": "thock::ToggleHealthTag",
     },
   },
   {

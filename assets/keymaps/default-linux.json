@@ -412,6 +412,7 @@
       "ctrl-k v": "markdown::OpenPreviewToTheSide",
       "ctrl-shift-v": "markdown::OpenPreview",
       "ctrl-alt-shift-d": "thock::PickReminderDate",
+      "ctrl-alt-shift-t": "thock::ToggleHealthTag",
     },
   },
   {
