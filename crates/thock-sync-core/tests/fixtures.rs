@@ -15,7 +15,8 @@ use thock_sync_core::{
     Anchor, Applied, Context, DailyNotes, DecisionClass, Due, Group, Heading, MirrorLine,
     MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig, ReminderState, Task, When,
     Write, add_id, apply, attach, close, content_hash, cut_text, decision_class, drop_token,
-    effect_present, group, heading_key, is_automatic, is_reminder_path, is_syncable_image_path,
+    effect_present, front_matter_date, group, heading_key, line_date, line_tags, normalize_tag,
+    parse_note_tags, tag_matches, is_automatic, is_reminder_path, is_syncable_image_path,
     is_syncable_path, key_check, line_hash, mirror_text, open, parse_line, parse_note,
     parse_triage_log_line, parse_write, place_token, reminder_text, reopen, rewrite,
     seal_with_nonce, section_hash, snoozed_due, strip_reminder, trailing_comments_start,
@@ -3107,4 +3108,137 @@ fn generate_fixtures() {
         key_check: key_check(&key),
     });
     fs::write(root.join("envelope.json"), pretty(&envelopes)).expect("write envelopes");
+}
+
+// ---------------------------------------------------------------------------
+// Tag vectors (V59 §5.1): `tags.json`, hand-written.
+
+#[derive(Debug, Deserialize)]
+struct TagVectors {
+    lines: Vec<LineTagsVector>,
+    notes: Vec<TagNoteVector>,
+    queries: Vec<TagQueryVector>,
+    matches: Vec<TagMatchVector>,
+    line_dates: Vec<LineDateVector>,
+    front_matter_dates: Vec<FrontMatterDateVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LineTagsVector {
+    line: String,
+    tags: Vec<ExpectedLineTag>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExpectedLineTag {
+    tag: String,
+    source: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TagNoteVector {
+    name: String,
+    path: String,
+    daily: DailyVector,
+    note: String,
+    lines: Vec<ExpectedTaggedLine>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExpectedTaggedLine {
+    line: usize,
+    tags: Vec<String>,
+    heading: Option<String>,
+    text: String,
+    date: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TagQueryVector {
+    query: String,
+    normalized: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TagMatchVector {
+    tag: String,
+    query: String,
+    matches: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct LineDateVector {
+    line: String,
+    date: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FrontMatterDateVector {
+    note: String,
+    date: Option<String>,
+}
+
+#[test]
+fn tag_vectors_match() {
+    let vectors: TagVectors = read_json("tags.json");
+    assert!(vectors.lines.len() >= 50);
+    for vector in &vectors.lines {
+        let found: Vec<(String, String)> = line_tags(&vector.line)
+            .into_iter()
+            .map(|found| (found.tag, vector.line[found.range].to_string()))
+            .collect();
+        let expected: Vec<(String, String)> = vector
+            .tags
+            .iter()
+            .map(|expected| (expected.tag.clone(), expected.source.clone()))
+            .collect();
+        assert_eq!(found, expected, "{:?}", vector.line);
+    }
+
+    for case in &vectors.notes {
+        let label = &case.name;
+        let found = parse_note_tags(&case.note, &case.path, &case.daily.notes());
+        assert_eq!(found.len(), case.lines.len(), "{label}: {found:?}");
+        for (found, expected) in found.iter().zip(&case.lines) {
+            assert_eq!(found.line, expected.line, "{label}: line");
+            assert_eq!(found.tags, expected.tags, "{label}: tags");
+            assert_eq!(found.heading, expected.heading, "{label}: heading");
+            assert_eq!(found.text, expected.text, "{label}: text");
+            assert_eq!(
+                found.date,
+                expected.date.as_deref().map(vector_date),
+                "{label}: date"
+            );
+        }
+    }
+
+    for vector in &vectors.queries {
+        assert_eq!(
+            normalize_tag(&vector.query),
+            vector.normalized,
+            "{:?}",
+            vector.query
+        );
+    }
+    for vector in &vectors.matches {
+        assert_eq!(
+            tag_matches(&vector.tag, &vector.query),
+            vector.matches,
+            "{vector:?}"
+        );
+    }
+    for vector in &vectors.line_dates {
+        assert_eq!(
+            line_date(&vector.line),
+            vector.date.as_deref().map(vector_date),
+            "{vector:?}"
+        );
+    }
+    for vector in &vectors.front_matter_dates {
+        assert_eq!(
+            front_matter_date(&vector.note),
+            vector.date.as_deref().map(vector_date),
+            "{vector:?}"
+        );
+    }
 }

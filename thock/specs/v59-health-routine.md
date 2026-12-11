@@ -99,8 +99,9 @@ A tag is `#` followed by a segment, then zero or more `/segment`:
   count. Tags are compared case-insensitively and stored lowercase.
 - The `#` must be at the start of the line's text or follow whitespace or `(`. `a#b`, `#123`,
   `##` and a `#` inside a URL are not tags.
-- Not tags: ATX headings (`# Title`), anything inside inline code, fenced code blocks, HTML
-  comments, link destinations and frontmatter.
+- Not tags: ATX heading lines (`# Title`, and a tag written after a heading's text), anything
+  inside inline code, fenced code blocks, HTML comments, link destinations (an inline link's
+  `(…)`, a `[[wikilink]]`'s inside, a reference definition), bare URLs and frontmatter.
 - A line may carry several tags. A tag applies to its **line** (one list item or one paragraph
   line), not to the note.
 - `#health/alcohol` is also a match for the query `health` (prefix match on whole segments).

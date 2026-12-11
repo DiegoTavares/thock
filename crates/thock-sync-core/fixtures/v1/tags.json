@@ -1,0 +1,1045 @@
+{
+  "lines": [
+    {
+      "line": "#health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "Two glasses of wine #health/alcohol",
+      "tags": [
+        {
+          "tag": "health/alcohol",
+          "source": "#health/alcohol"
+        }
+      ]
+    },
+    {
+      "line": "- [ ] #Health/Late-Meal after work",
+      "tags": [
+        {
+          "tag": "health/late-meal",
+          "source": "#Health/Late-Meal"
+        }
+      ]
+    },
+    {
+      "line": "ate (#health) late",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "tab\t#health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "#a #b/c_d #e-f",
+      "tags": [
+        {
+          "tag": "a",
+          "source": "#a"
+        },
+        {
+          "tag": "b/c_d",
+          "source": "#b/c_d"
+        },
+        {
+          "tag": "e-f",
+          "source": "#e-f"
+        }
+      ]
+    },
+    {
+      "line": "dup #x and #X",
+      "tags": [
+        {
+          "tag": "x",
+          "source": "#x"
+        },
+        {
+          "tag": "x",
+          "source": "#X"
+        }
+      ]
+    },
+    {
+      "line": "#café au lait",
+      "tags": [
+        {
+          "tag": "café",
+          "source": "#café"
+        }
+      ]
+    },
+    {
+      "line": "#ÜNÏCÖDÉ",
+      "tags": [
+        {
+          "tag": "ünïcödé",
+          "source": "#ÜNÏCÖDÉ"
+        }
+      ]
+    },
+    {
+      "line": "#日本語 tag",
+      "tags": [
+        {
+          "tag": "日本語",
+          "source": "#日本語"
+        }
+      ]
+    },
+    {
+      "line": "#a1 #a_ #a-",
+      "tags": [
+        {
+          "tag": "a1",
+          "source": "#a1"
+        },
+        {
+          "tag": "a_",
+          "source": "#a_"
+        },
+        {
+          "tag": "a-",
+          "source": "#a-"
+        }
+      ]
+    },
+    {
+      "line": "#health/",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "#health/123",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "#health//alcohol",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "#health/_x",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "#health/al/co/hol",
+      "tags": [
+        {
+          "tag": "health/al/co/hol",
+          "source": "#health/al/co/hol"
+        }
+      ]
+    },
+    {
+      "line": "end #health.",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "#health, #sleep;",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        },
+        {
+          "tag": "sleep",
+          "source": "#sleep"
+        }
+      ]
+    },
+    {
+      "line": "#health#sleep",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "a#b",
+      "tags": []
+    },
+    {
+      "line": "#123",
+      "tags": []
+    },
+    {
+      "line": "#1abc",
+      "tags": []
+    },
+    {
+      "line": "#_x #-x",
+      "tags": []
+    },
+    {
+      "line": "##",
+      "tags": []
+    },
+    {
+      "line": "##health",
+      "tags": []
+    },
+    {
+      "line": "#",
+      "tags": []
+    },
+    {
+      "line": "# ",
+      "tags": []
+    },
+    {
+      "line": "# Title",
+      "tags": []
+    },
+    {
+      "line": "## Health #health",
+      "tags": []
+    },
+    {
+      "line": "###### deep #tag",
+      "tags": []
+    },
+    {
+      "line": "\\#escaped",
+      "tags": []
+    },
+    {
+      "line": "[#label](https://x.com)",
+      "tags": []
+    },
+    {
+      "line": "[top](#health)",
+      "tags": []
+    },
+    {
+      "line": "![alt](img.png#health)",
+      "tags": []
+    },
+    {
+      "line": "[x](a(b)#c) #after",
+      "tags": [
+        {
+          "tag": "after",
+          "source": "#after"
+        }
+      ]
+    },
+    {
+      "line": "see [[Note#Heading]] and [[#health]]",
+      "tags": []
+    },
+    {
+      "line": "[[a #b]]",
+      "tags": []
+    },
+    {
+      "line": "[ref]: #health",
+      "tags": []
+    },
+    {
+      "line": "https://example.com/#health",
+      "tags": []
+    },
+    {
+      "line": "https://example.com/ #health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "(https://example.com/page#frag)",
+      "tags": []
+    },
+    {
+      "line": "(https://example.com/a #b)",
+      "tags": [
+        {
+          "tag": "b",
+          "source": "#b"
+        }
+      ]
+    },
+    {
+      "line": "<https://example.com/#a> #b",
+      "tags": [
+        {
+          "tag": "b",
+          "source": "#b"
+        }
+      ]
+    },
+    {
+      "line": "x https://e.com/a?q=1 #health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "`#health`",
+      "tags": []
+    },
+    {
+      "line": "`code` #health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "``a ` #inner`` #outer",
+      "tags": [
+        {
+          "tag": "outer",
+          "source": "#outer"
+        }
+      ]
+    },
+    {
+      "line": "unclosed ` #health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "<!-- #health -->",
+      "tags": []
+    },
+    {
+      "line": "text <!-- #hidden --> #shown",
+      "tags": [
+        {
+          "tag": "shown",
+          "source": "#shown"
+        }
+      ]
+    },
+    {
+      "line": "text <!-- open #hidden",
+      "tags": []
+    },
+    {
+      "line": "- #health",
+      "tags": [
+        {
+          "tag": "health",
+          "source": "#health"
+        }
+      ]
+    },
+    {
+      "line": "> #quoted",
+      "tags": [
+        {
+          "tag": "quoted",
+          "source": "#quoted"
+        }
+      ]
+    },
+    {
+      "line": "1. #first",
+      "tags": [
+        {
+          "tag": "first",
+          "source": "#first"
+        }
+      ]
+    },
+    {
+      "line": "21:30#notag",
+      "tags": []
+    },
+    {
+      "line": "a@b.c#d",
+      "tags": []
+    },
+    {
+      "line": "—#dash",
+      "tags": []
+    },
+    {
+      "line": " #nbsp",
+      "tags": [
+        {
+          "tag": "nbsp",
+          "source": "#nbsp"
+        }
+      ]
+    },
+    {
+      "line": "---",
+      "tags": []
+    },
+    {
+      "line": "```",
+      "tags": []
+    }
+  ],
+  "notes": [
+    {
+      "name": "tags apply to their line, with the nearest heading",
+      "path": "notes/garden.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "# Garden\n\nPlanted beans #garden\n\n## Pests\n\n- aphids on the roses #garden/pests #todo\n- nothing here\n",
+      "lines": [
+        {
+          "line": 2,
+          "tags": [
+            "garden"
+          ],
+          "heading": "Garden",
+          "text": "Planted beans #garden",
+          "date": null
+        },
+        {
+          "line": 6,
+          "tags": [
+            "garden/pests",
+            "todo"
+          ],
+          "heading": "Pests",
+          "text": "- aphids on the roses #garden/pests #todo",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "a daily note dates every line",
+      "path": "daily/2026-12-11.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "# Friday\n\n## Journal\n\n2026-11-01 old memory #health\nTwo glasses of wine #health/alcohol <!--rem:0123456789ab-->\n",
+      "lines": [
+        {
+          "line": 4,
+          "tags": [
+            "health"
+          ],
+          "heading": "Journal",
+          "text": "2026-11-01 old memory #health",
+          "date": "2026-12-11"
+        },
+        {
+          "line": 5,
+          "tags": [
+            "health/alcohol"
+          ],
+          "heading": "Journal",
+          "text": "Two glasses of wine #health/alcohol",
+          "date": "2026-12-11"
+        }
+      ]
+    },
+    {
+      "name": "a custom daily format dates lines",
+      "path": "journal/20261211_Dec-Fri.md",
+      "daily": {
+        "dir": "journal",
+        "filename": "YYYYMMDD_MMM-ddd"
+      },
+      "note": "slept badly #sleep\n",
+      "lines": [
+        {
+          "line": 0,
+          "tags": [
+            "sleep"
+          ],
+          "heading": null,
+          "text": "slept badly #sleep",
+          "date": "2026-12-11"
+        }
+      ]
+    },
+    {
+      "name": "a path outside the daily folder is not a daily note",
+      "path": "notes/2026-12-11.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "x #a\n",
+      "lines": [
+        {
+          "line": 0,
+          "tags": [
+            "a"
+          ],
+          "heading": null,
+          "text": "x #a",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "a date opening the line, after list and checkbox markers",
+      "path": "health/log.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "2026-12-09 headache #health\n- 2026-12-10 nausea #health\n- [x] 2026-12-08 took it #health\n  * 2026-12-07: indented #health\n1. 2026-12-06, numbered #health\n",
+      "lines": [
+        {
+          "line": 0,
+          "tags": [
+            "health"
+          ],
+          "heading": null,
+          "text": "2026-12-09 headache #health",
+          "date": "2026-12-09"
+        },
+        {
+          "line": 1,
+          "tags": [
+            "health"
+          ],
+          "heading": null,
+          "text": "- 2026-12-10 nausea #health",
+          "date": "2026-12-10"
+        },
+        {
+          "line": 2,
+          "tags": [
+            "health"
+          ],
+          "heading": null,
+          "text": "- [x] 2026-12-08 took it #health",
+          "date": "2026-12-08"
+        },
+        {
+          "line": 3,
+          "tags": [
+            "health"
+          ],
+          "heading": null,
+          "text": "* 2026-12-07: indented #health",
+          "date": "2026-12-07"
+        },
+        {
+          "line": 4,
+          "tags": [
+            "health"
+          ],
+          "heading": null,
+          "text": "1. 2026-12-06, numbered #health",
+          "date": "2026-12-06"
+        }
+      ]
+    },
+    {
+      "name": "what does not count as a date opening the line",
+      "path": "notes/dates.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "on 2026-12-09 headache #a\n2026-12-09x #b\n2026-12-09-later #c\n2026-13-01 #d\n2026-12-1 #e\n2026-12-09T10:00 #f\n",
+      "lines": [
+        {
+          "line": 0,
+          "tags": [
+            "a"
+          ],
+          "heading": null,
+          "text": "on 2026-12-09 headache #a",
+          "date": null
+        },
+        {
+          "line": 1,
+          "tags": [
+            "b"
+          ],
+          "heading": null,
+          "text": "2026-12-09x #b",
+          "date": null
+        },
+        {
+          "line": 2,
+          "tags": [
+            "c"
+          ],
+          "heading": null,
+          "text": "2026-12-09-later #c",
+          "date": null
+        },
+        {
+          "line": 3,
+          "tags": [
+            "d"
+          ],
+          "heading": null,
+          "text": "2026-13-01 #d",
+          "date": null
+        },
+        {
+          "line": 4,
+          "tags": [
+            "e"
+          ],
+          "heading": null,
+          "text": "2026-12-1 #e",
+          "date": null
+        },
+        {
+          "line": 5,
+          "tags": [
+            "f"
+          ],
+          "heading": null,
+          "text": "2026-12-09T10:00 #f",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "front matter dates the lines that have no date of their own, and holds no tags",
+      "path": "health/exams/blood.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "---\ndate: 2026-10-14\ntags: #notatag\n---\n# Blood panel #notatag\n\nlow vitamin D #health\n2026-10-20 retest booked #health\n",
+      "lines": [
+        {
+          "line": 6,
+          "tags": [
+            "health"
+          ],
+          "heading": "Blood panel #notatag",
+          "text": "low vitamin D #health",
+          "date": "2026-10-14"
+        },
+        {
+          "line": 7,
+          "tags": [
+            "health"
+          ],
+          "heading": "Blood panel #notatag",
+          "text": "2026-10-20 retest booked #health",
+          "date": "2026-10-20"
+        }
+      ]
+    },
+    {
+      "name": "a quoted front-matter date with a time",
+      "path": "notes/q.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "---\ntitle: x\nDate: \"2026-10-14T09:30:00\"\n---\nx #a\n",
+      "lines": [
+        {
+          "line": 4,
+          "tags": [
+            "a"
+          ],
+          "heading": null,
+          "text": "x #a",
+          "date": "2026-10-14"
+        }
+      ]
+    },
+    {
+      "name": "a front-matter date that is not a date",
+      "path": "notes/q.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "---\ndate: soon\n---\nx #a\n",
+      "lines": [
+        {
+          "line": 3,
+          "tags": [
+            "a"
+          ],
+          "heading": null,
+          "text": "x #a",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "front matter that never closes is ordinary text",
+      "path": "notes/open.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "---\ndate: 2026-10-14\nx #a\n",
+      "lines": [
+        {
+          "line": 2,
+          "tags": [
+            "a"
+          ],
+          "heading": null,
+          "text": "x #a",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "the daily note's day wins over every other date",
+      "path": "daily/2026-12-11.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "---\ndate: 2026-01-01\n---\n2026-02-02 x #a\n",
+      "lines": [
+        {
+          "line": 3,
+          "tags": [
+            "a"
+          ],
+          "heading": null,
+          "text": "2026-02-02 x #a",
+          "date": "2026-12-11"
+        }
+      ]
+    },
+    {
+      "name": "fenced code, comments across lines and headings carry no tags",
+      "path": "notes/code.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "```sh\n#notatag\necho #notatag\n```\n~~~\n#notatag\n~~~\n<!-- open\n#hidden\n-->\nafter #shown\n# Heading #notatag\n## Sub #notatag\n",
+      "lines": [
+        {
+          "line": 10,
+          "tags": [
+            "shown"
+          ],
+          "heading": null,
+          "text": "after #shown",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "text drops trailing comments, keeps the words and tags",
+      "path": "notes/t.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "  - wine #health/alcohol <!--rem:0123456789ab--> <!--x-->  \nopen #a <!-- never closes\n",
+      "lines": [
+        {
+          "line": 0,
+          "tags": [
+            "health/alcohol"
+          ],
+          "heading": null,
+          "text": "- wine #health/alcohol",
+          "date": null
+        },
+        {
+          "line": 1,
+          "tags": [
+            "a"
+          ],
+          "heading": null,
+          "text": "open #a",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "a line's repeated tags are listed once, first-seen order",
+      "path": "notes/d.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "#b #a #B #a/x\n",
+      "lines": [
+        {
+          "line": 0,
+          "tags": [
+            "b",
+            "a",
+            "a/x"
+          ],
+          "heading": null,
+          "text": "#b #a #B #a/x",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "CRLF endings",
+      "path": "notes/crlf.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "# H\r\nx #a\r\n",
+      "lines": [
+        {
+          "line": 1,
+          "tags": [
+            "a"
+          ],
+          "heading": "H",
+          "text": "x #a",
+          "date": null
+        }
+      ]
+    },
+    {
+      "name": "an empty note",
+      "path": "notes/empty.md",
+      "daily": {
+        "dir": "daily",
+        "filename": "YYYY-MM-DD"
+      },
+      "note": "",
+      "lines": []
+    }
+  ],
+  "queries": [
+    {
+      "query": "health",
+      "normalized": "health"
+    },
+    {
+      "query": "#health",
+      "normalized": "health"
+    },
+    {
+      "query": "Health",
+      "normalized": "health"
+    },
+    {
+      "query": "#Health/Alcohol",
+      "normalized": "health/alcohol"
+    },
+    {
+      "query": "  health  ",
+      "normalized": "health"
+    },
+    {
+      "query": "health/late-meal",
+      "normalized": "health/late-meal"
+    },
+    {
+      "query": "café",
+      "normalized": "café"
+    },
+    {
+      "query": "",
+      "normalized": null
+    },
+    {
+      "query": "#",
+      "normalized": null
+    },
+    {
+      "query": "##health",
+      "normalized": null
+    },
+    {
+      "query": "health/",
+      "normalized": null
+    },
+    {
+      "query": "/health",
+      "normalized": null
+    },
+    {
+      "query": "123",
+      "normalized": null
+    },
+    {
+      "query": "health alcohol",
+      "normalized": null
+    },
+    {
+      "query": "health//x",
+      "normalized": null
+    },
+    {
+      "query": "he#alth",
+      "normalized": null
+    },
+    {
+      "query": "health.",
+      "normalized": null
+    }
+  ],
+  "matches": [
+    {
+      "tag": "health",
+      "query": "health",
+      "matches": true
+    },
+    {
+      "tag": "health/alcohol",
+      "query": "health",
+      "matches": true
+    },
+    {
+      "tag": "health/alcohol/wine",
+      "query": "health",
+      "matches": true
+    },
+    {
+      "tag": "health/alcohol/wine",
+      "query": "health/alcohol",
+      "matches": true
+    },
+    {
+      "tag": "healthy",
+      "query": "health",
+      "matches": false
+    },
+    {
+      "tag": "health",
+      "query": "health/alcohol",
+      "matches": false
+    },
+    {
+      "tag": "health-x",
+      "query": "health",
+      "matches": false
+    },
+    {
+      "tag": "work/health",
+      "query": "health",
+      "matches": false
+    },
+    {
+      "tag": "health/alcohol",
+      "query": "health/al",
+      "matches": false
+    }
+  ],
+  "line_dates": [
+    {
+      "line": "2026-12-11 x",
+      "date": "2026-12-11"
+    },
+    {
+      "line": "- 2026-12-11",
+      "date": "2026-12-11"
+    },
+    {
+      "line": "- [ ] 2026-12-11 x",
+      "date": "2026-12-11"
+    },
+    {
+      "line": "2026-12-11:",
+      "date": "2026-12-11"
+    },
+    {
+      "line": "2026-12-11x",
+      "date": null
+    },
+    {
+      "line": "x 2026-12-11",
+      "date": null
+    },
+    {
+      "line": "2026-02-30",
+      "date": null
+    },
+    {
+      "line": "",
+      "date": null
+    }
+  ],
+  "front_matter_dates": [
+    {
+      "note": "---\ndate: 2026-10-14\n---\n",
+      "date": "2026-10-14"
+    },
+    {
+      "note": "---\ndate: '2026-10-14'\n---\n",
+      "date": "2026-10-14"
+    },
+    {
+      "note": "---\ndate: 2026-10-14 09:30\n---\n",
+      "date": "2026-10-14"
+    },
+    {
+      "note": "---\ndate: 2026-10-14x\n---\n",
+      "date": null
+    },
+    {
+      "note": "---\nupdated: 2026-10-14\n---\n",
+      "date": null
+    },
+    {
+      "note": "# x\ndate: 2026-10-14\n",
+      "date": null
+    },
+    {
+      "note": "---\ntitle: a\n---\ndate: 2026-10-14\n",
+      "date": null
+    },
+    {
+      "note": "---\ndate: 2026-10-14\n",
+      "date": null
+    }
+  ]
+}

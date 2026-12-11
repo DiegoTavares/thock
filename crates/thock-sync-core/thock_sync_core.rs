@@ -10,6 +10,7 @@ mod envelope;
 mod inbox;
 mod markdown;
 mod reminder;
+mod tags;
 mod write;
 
 pub use apply::{Applied, Outcome, apply, effect_present};
@@ -28,6 +29,10 @@ pub use reminder::{
     id_from_bytes, id_marker, index_link_line, is_id, is_reminder_path, mirror_text, note_headings,
     note_link, parse_line, parse_note, place_token, reminder_text, reopen, rewrite, snoozed_due,
     strip_reminder, token_text, trailing_comments_start, trailing_metadata_start,
+};
+pub use tags::{
+    LineTag, TaggedLine, front_matter_date, line_date, line_tags, normalize_tag, parse_note_tags,
+    tag_matches, tagged_text,
 };
 pub use write::{Anchor, Heading, Operation, Place, Placement, Write, WriteError, parse_write};
 

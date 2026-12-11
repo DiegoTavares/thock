@@ -148,6 +148,42 @@ The home line is the first line in `home` that carries the id and a token; faili
 that carries the id; mirror lines in a daily note's day section never count. The state always comes
 from the home line, whatever section the entry is in.
 
+## `tags.json` (V59 §5.1)
+
+Hand-written; edit the JSON directly.
+
+```
+lines               [{line, tags: [{tag, source}]}]   line_tags(line): every tag on the line read as a
+                                                      whole note, left to right, repeats included; tag
+                                                      is the lowercase name, source the exact text from
+                                                      the "#" through the tag's last character
+notes               [{name, path, daily, note, lines}] parse_note_tags(note, path, daily)
+queries             [{query, normalized}]              normalize_tag(query), null when not a tag
+matches             [{tag, query, matches}]            tag_matches(tag, query)
+line_dates          [{line, date}]                     line_date(line), null for none
+front_matter_dates  [{note, date}]                     front_matter_date(note), null for none
+```
+
+Each expected line of a `notes` case is `{line, tags, heading, text, date}`: the line index, its tags
+lowercase and each once in first-seen order, the nearest heading above as written without its `#`s
+(null above the first heading), the line without trailing HTML comments and trimmed, and the date:
+the daily note's day, else a date opening the line, else the front matter's `date:`, else null (the
+reader then uses the file's modification day).
+
+The grammar as the vectors pin it:
+
+- A segment is a letter (Unicode Alphabetic) then letters, digits (Unicode Alphabetic or Numeric),
+  `-` or `_`. A `/` continues the tag only when a segment follows it; `#health/` and `#health/123`
+  are the tag `health`. The tag ends at the first character that cannot continue it.
+- The `#` is at the start of the line or follows whitespace (Unicode White_Space) or `(`.
+- A heading line carries no tags, even after its text (`## Health #health`). Neither do fences,
+  front matter, HTML comments (across lines too), code spans, an inline link's destination, a
+  `[[wikilink]]`'s inside, a reference definition's destination, or a bare `scheme://` URL up to
+  whitespace or `>`.
+- A date opening the line is `YYYY-MM-DD` after indentation, a list marker and a checkbox, followed
+  by the end or by a character that is not a letter, digit or `-`. A front-matter `date:` (key
+  case-insensitive, value quoted or not) may be followed by `T` or a space and a time.
+
 ## Where this corpus is stricter than the contract text
 
 Decisions the implementation had to take; the contract will be amended to match.
