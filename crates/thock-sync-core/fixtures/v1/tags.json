@@ -331,6 +331,15 @@
       ]
     },
     {
+      "line": "#İş today",
+      "tags": [
+        {
+          "tag": "i̇ş",
+          "source": "#İş"
+        }
+      ]
+    },
+    {
       "line": "https://example.com/#health",
       "tags": []
     },
@@ -1015,6 +1024,14 @@
     },
     {
       "query": "health alcohol",
+      "normalized": null
+    },
+    {
+      "query": "İş",
+      "normalized": "i̇ş"
+    },
+    {
+      "query": "i̇ş",
       "normalized": null
     },
     {

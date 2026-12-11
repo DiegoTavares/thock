@@ -185,6 +185,9 @@ The grammar as the vectors pin it:
   without brackets that does not start with `^`, and the colon right after `]`. Only the
   destination (up to the next whitespace) is excluded; the rest of the line is text. `[[Ana]]: …`
   and footnotes `[^1]: …` are not definitions.
+- Lowercasing is Unicode's full mapping, so `#İş` is stored as `i̇ş` (`i`, U+0307, `ş`). That
+  stored form is not itself a tag (U+0307 is not a letter): `normalize_tag("İş")` is `"i̇ş"` and
+  `normalize_tag("i̇ş")` is null. Readers must lowercase the same way so queries keep matching.
 - A date opening the line is `YYYY-MM-DD` after indentation, a list marker and a checkbox, followed
   by the end or by a character that is not a letter, digit or `-`. A front-matter `date:` (key
   case-insensitive, value quoted or not) may be followed by `T` or a space and a time.
