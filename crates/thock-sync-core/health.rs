@@ -355,7 +355,8 @@ pub struct HealthEntry {
     pub note: Option<String>,
     pub answered: Option<NaiveDateTime>,
     /// Everything else in the section, as one block of lines as written
-    /// (`- Asked:` lines, a second copy of a known line, prose, a
+    /// (`- Asked:` lines, a second copy of a known line before any
+    /// `Answered:`, prose, a
     /// subsection, a fenced block), blank lines inside it included. Kept
     /// below the known lines, after one blank line, on rewrite.
     pub other: Vec<String>,
@@ -456,8 +457,9 @@ fn before_agent_section(document: &Document) -> Option<Anchor> {
 }
 
 /// The note's `## Health` check-in, or `None` when the note has no such
-/// heading. When sync kept two versions of the section (`<!--thock:also-->`
-/// on the first line of the second), the one with the later `Answered:` wins,
+/// heading. When the section holds more than one answer (sync kept both
+/// sides, `<!--thock:also-->` on the first line of the second, or a known
+/// line repeats after an `Answered:`), the one with the later `Answered:` wins,
 /// the later one in the file on a tie. Unknown lines are kept from every
 /// version; a later version's lines already kept from an earlier one are
 /// dropped, and the versions' blocks are joined by a blank line.
@@ -505,7 +507,8 @@ fn trim_blank_lines(lines: &mut Vec<String>) {
 }
 
 /// Every version of the note's `## Health` section, in file order: one, or
-/// more when sync kept both sides of a conflict.
+/// more when sync kept both sides of a conflict or a known line repeats
+/// after an `Answered:`.
 pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
     let document = Document::split(note);
     let (heading, _) = check_in_heading(&document)?;
@@ -544,6 +547,18 @@ pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
             }
             versions.push(HealthEntry::default());
         }
+        // A known line that repeats a field after `Answered:` begins a second
+        // answer: a phone append that couldn't see this section lands below it.
+        if !is_protected
+            && let Some(entry) = versions.last()
+            && entry.answered.is_some()
+            && repeats_known_line(entry, text.trim_end())
+        {
+            if let Some(entry) = versions.last_mut() {
+                trim_blank_lines(&mut entry.other);
+            }
+            versions.push(HealthEntry::default());
+        }
         let Some(entry) = versions.last_mut() else {
             continue;
         };
@@ -555,6 +570,11 @@ pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
         trim_blank_lines(&mut version.other);
     }
     Some(versions)
+}
+
+/// Whether `line` is a known line whose field `entry` already holds.
+fn repeats_known_line(entry: &HealthEntry, line: &str) -> bool {
+    read_known_line(&mut HealthEntry::default(), line) && !read_known_line(&mut entry.clone(), line)
 }
 
 /// Fills one known field of `entry` from `line`; `false` when the line is
@@ -582,7 +602,7 @@ fn read_known_line(entry: &mut HealthEntry, line: &str) -> bool {
         "took" if entry.took.is_none() => entry.took = Some(read_keys(value)),
         "note" if entry.note.is_none() => entry.note = Some(value.to_string()),
         "answered" if entry.answered.is_none() => {
-            let Ok(answered) = NaiveDateTime::parse_from_str(value, ANSWERED_FORMAT) else {
+            let Some(answered) = parse_answered(value) else {
                 return false;
             };
             entry.answered = Some(answered);
@@ -590,6 +610,21 @@ fn read_known_line(entry: &mut HealthEntry, line: &str) -> bool {
         _ => return false,
     }
     true
+}
+
+/// An `Answered:` value: exactly `YYYY-MM-DD HH:MM`, zero padded, one space.
+fn parse_answered(value: &str) -> Option<NaiveDateTime> {
+    let shape = value.len() == 16
+        && value.bytes().enumerate().all(|(index, byte)| match index {
+            4 | 7 => byte == b'-',
+            10 => byte == b' ',
+            13 => byte == b':',
+            _ => byte.is_ascii_digit(),
+        });
+    if !shape {
+        return None;
+    }
+    NaiveDateTime::parse_from_str(value, ANSWERED_FORMAT).ok()
 }
 
 /// The comma-separated values folded to keys, each once, in order.

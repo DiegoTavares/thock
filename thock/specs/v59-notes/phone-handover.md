@@ -156,10 +156,18 @@ The tag grammar from Phase 1 (`tags.json`) is unchanged.
     desk does.
   - A stale base on the desk becomes V34 rule 8's `kept_both` (`<!--thock:also-->` on the second
     version). The parser and the timeline then take the later `Answered:`.
+  - **(updated)** A section-creating `append` built before the phone saw the desk's answer lands
+    at the end of the existing `## Health` on the desk, so the section holds two answers one after
+    the other with no marker. A known line that repeats a field after an `Answered:` starts a new
+    version, exactly as after `kept_both`: the later `Answered:` wins, the later one in the file on
+    a tie, and the next write (a `replace_section`) replaces every version. A repeat before any
+    `Answered:` is still an unknown line.
 - **The notification's Nothing unusual:** `HealthEntry { check_in: NothingUnusual, had: None,
   took: None, note: None, answered: now, other: <kept> }`. With no `Had:` line, the timeline
   shows `Had: not asked` and leaves out `Missed:`.
-- **`Answered:`** is local wall-clock time, `YYYY-MM-DD HH:MM`.
+- **`Answered:` (updated)** is local wall-clock time, exactly `YYYY-MM-DD HH:MM`: zero padded,
+  one space, nothing else. `2026-12-1 9:05`, two spaces before the time, a tab, seconds or a `T`
+  make the line an unknown line (vectors in `sections`).
 - **Bedtime (updated):** the notification and the Today row use `bedtime_on(check_in_day, time)`,
   the same rule as the desk.
 - **Health log:** `append` with `heading: null`, `blank_line_before: false`,
@@ -216,6 +224,7 @@ Swift runner already reads them: `before`, `seed`, `write`, `after`, `outcome`,
 | `fixtures/v1/append/hand-health-check-in-adds-the-section-to-an-existing-note.json` | `append` with heading `Health` adding the section before `# Daily Closure` → `section_added` |
 | `fixtures/v1/append/hand-health-check-in-creates-the-note-from-its-template.json` | the same on a missing note, from the expanded daily template as `seed` → `created` |
 | `fixtures/v1/append/hand-health-check-in-anchored-fallback-lands-before-the-closure.json` | the whole-note `append` with an `after` anchor, when the note's only Health heading is the person's `### Health` → `applied` |
+| `fixtures/v1/append/hand-health-check-in-meets-a-section-the-phone-has-not-seen.json` | **(new)** the phone's section-creating `append` (answered 21:42) applied to a note whose `## Health` already holds the desk's answer (21:10) → `applied`, the second answer below the first; the parse takes 21:42 and placing the next answer leaves one version |
 | `fixtures/v1/append/hand-health-log-creates-the-file-with-its-title.json` | a log line on a missing file, `seed` = `health_log_seed` → `created` |
 | `fixtures/v1/append/hand-health-log-appends-to-the-existing-file.json` | a second line under the first → `applied` |
 | `fixtures/v1/append/hand-health-log-repeated-line-is-a-noop.json` | a line already in the file → `noop` |

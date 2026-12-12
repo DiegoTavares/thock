@@ -244,13 +244,17 @@ each answer.
 - `- Had: nothing` / `- Took: nothing` when no toggle is on. The `Took:` line is omitted when no
   medication is active.
 - `- Note:` is omitted when empty. Values are keys, comma-separated.
-- `- Answered:` is local wall-clock time; it makes the section differ between answers and tells
+- `- Answered:` is local wall-clock time, exactly `YYYY-MM-DD HH:MM` (zero padded, one space;
+  any other shape is an unknown line); it makes the section differ between answers and tells
   the timeline which device's answer is newer after a sync conflict.
 - The section is placed after `## Journal`'s siblings: at the end of the note's level-2 sections
   and before any level-1 agent section (`# Daily Closure`). The parser and the builder live in
   `thock-sync-core` (`health.rs`) with fixtures.
 - If sync keeps two versions of the section (`<!--thock:also-->`, V34 API §8.4), the timeline
-  uses the one with the later `Answered:`.
+  uses the one with the later `Answered:`. The same holds when a phone that hadn't seen the
+  desk's answer queued a section-creating `append` and it landed below the existing answer: a
+  known line that repeats a field after an `Answered:` starts a new version (a repeat before any
+  `Answered:` stays an unknown line). The next answer replaces every version.
 - The check-in owns only a **level-2** `## Health`. A `Health` heading at another level (a
   `### Health` inside the journal) is the person's prose and is never read or rewritten. When a note
   has only such a heading, the check-in's section is added by a whole-note `append` anchored on the
@@ -616,7 +620,8 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
   `thock-sync-core` and pass on both sides: `fixtures/v1/replace_section/hand-health-check-in-*`
   (a current base, and a stale base ending in `kept_both`) and
   `fixtures/v1/append/hand-health-check-in-*` (a section added to an existing note, a note made
-  from its template, and the anchored fallback).
+  from its template, the anchored fallback, and an append from a phone that hadn't seen the
+  desk's answer landing below it).
 - V33 §14 gains rows for `daily/<day>.md` under `## Health` and `health/log/YYYY-MM.md`.
 - Before 04:00 "today" is the previous day, as on the desk, and a bedtime before 04:00 belongs to
   the evening before (`bedtime_on`): the notification and the Today row use the same rule.

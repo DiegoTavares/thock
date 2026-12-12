@@ -3048,6 +3048,36 @@ fn hand_cases() -> Vec<Spec> {
             false,
             "# 2026-12-11\n\n## Journal\n\n### Health\n\nMy own prose.\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n# Daily Closure\n",
         ),
+        // A phone that hadn't seen the desk's answer built a section-creating
+        // append; on the desk it lands at the end of the existing section, and
+        // the parse reads two answers.
+        spec(
+            "append",
+            "health-check-in-meets-a-section-the-phone-has-not-seen",
+            Some(
+                "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Had: alcohol\n- Answered: 2026-12-11 21:10\n\n# Daily Closure\n\n## Done\n- x\n",
+            ),
+            None,
+            w(
+                "health-ap4",
+                "daily/2026-12-11.md",
+                append_op(
+                    Some(Heading::new("Health")),
+                    &[
+                        "",
+                        "- Check-in: nothing unusual",
+                        "- Had: nothing",
+                        "- Answered: 2026-12-11 21:42",
+                    ],
+                    Placement::End,
+                    false,
+                    true,
+                ),
+            ),
+            Outcome::Applied,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Had: alcohol\n- Answered: 2026-12-11 21:10\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Done\n- x\n",
+        ),
         // V59 §11.3: the phone's health log writes. The seed is
         // health_log_seed(path), which the desk hands to apply().
         spec(
@@ -3872,6 +3902,29 @@ fn health_write_cases_agree_with_the_builder() {
     assert_eq!(
         health_section_versions(&after).map(|versions| versions.len()),
         Some(2)
+    );
+
+    // A phone append on top of the desk's answer: the later Answered wins,
+    // and the next write replaces both answers.
+    let met = case("append/hand-health-check-in-meets-a-section-the-phone-has-not-seen.json");
+    let after = text(&met["after"]).expect("after");
+    let entry = parse_health_section(&after).expect("a section");
+    assert_eq!(entry.check_in, Some(CheckIn::NothingUnusual));
+    assert_eq!(entry.had, Some(Vec::new()));
+    assert!(entry.other.is_empty(), "{:?}", entry.other);
+    assert_eq!(
+        entry.answered.map(|answered| answered.to_string()),
+        Some("2026-12-11 21:42:00".to_string())
+    );
+    assert_eq!(
+        health_section_versions(&after).map(|versions| versions.len()),
+        Some(2)
+    );
+    let replaced =
+        place_health_section(Some(&after), None, health_section_lines(&entry)).expect("placed");
+    assert_eq!(
+        replaced,
+        "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Done\n- x\n"
     );
 
     // The log file's seed is the core's rule.
