@@ -24,7 +24,8 @@ exposures are things they had or did (alcohol, a late meal, screen in bed).
 
 *Do you take any medication or supplement regularly?* For each one they name, ask nothing
 more than you need for: its name, the dose, and whether it's daily, on some days, or as
-needed. Add `Since:` with today's date when they say they just started.
+needed. Always write `Since:`: today's date, unless they tell you when they started. Without it
+the timeline would count the medication as missed on every earlier day.
 
 ## 4. Write
 

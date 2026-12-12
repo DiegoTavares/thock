@@ -7,8 +7,9 @@ and your agent notice patterns in your own records, and it tells you which days 
 ## The bedtime check-in
 
 Every evening at your bedtime (21:30 unless you change it), Thock asks **How was today?**
-Open it any time with **Check in** in this Routine's links, or the `thock: health check in`
-command.
+Open it any time with **Check in** in this Routine's links, the `thock: health check in`
+command, or `ctrl-alt-shift-y` (`cmd-alt-shift-y` on a Mac). `thock: health check in yesterday`
+checks in for the day before; it has no shortcut, so use the command palette.
 
 1. **Anything unusual today?** Tick the symptoms you had, or press `n` for *nothing unusual*.
 2. **What did you have and take?** Tick the exposures (alcohol, a late meal, …) and the
@@ -17,7 +18,9 @@ command.
 
 The answer is written as a `## Health` section in that day's daily note. Answering again
 replaces the section, so the latest answer always wins. If you miss a night, Thock offers
-the check-in for yesterday once, the next day. A day nobody answered is recorded as
+the check-in for yesterday once, the next day. When Thock asks inside its window, it never takes
+the keyboard from you: answer with the buttons, or `ctrl-alt-shift-enter` (something),
+`ctrl-alt-shift-n` (nothing unusual) and `ctrl-alt-shift-z` (later), `cmd-alt-shift-…` on a Mac. A day nobody answered is recorded as
 `Check-in: none`, never as a good day.
 
 You choose the questions in `health/check-in.md`: your bedtime, and one bullet per symptom
@@ -34,8 +37,8 @@ never counted as missed.
 ## Tagging a line
 
 Write `#health` at the end of any line in any note to add it to your health record: "Two
-glasses of wine at dinner #health". The `thock: toggle health tag` command adds or removes
-the tag on the current line. When you run Wrap, it tags lines about your body, sleep, food,
+glasses of wine at dinner #health". The `thock: toggle health tag` command (`ctrl-alt-shift-t`,
+`cmd-alt-shift-t` on a Mac) adds or removes the tag on the current line. When you run Wrap, it tags lines about your body, sleep, food,
 drink, medication or mood that you didn't tag, and lists every tag it added in the Daily
 Closure. It never changes your words; it only appends the tag.
 
@@ -52,7 +55,8 @@ they stay on this computer.
 medications taken or missed, sleep, workouts and vitals from Apple Health (written by the
 phone into `health/log/`), exams, and every tagged line, with links back to where each fact
 was written. Thock writes these files from your notes. Don't edit them; your edits would be
-overwritten. Run `thock: rebuild health timeline` if one ever looks wrong.
+overwritten. Run `thock: rebuild health timeline` from the command palette if one ever looks
+wrong.
 
 ## Asking about your health
 

@@ -67,8 +67,9 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// Offers `ToggleHealthTag` on full, writable editors over a Markdown note
-/// of a vault with the Health Routine enabled.
+/// Offers `ToggleHealthTag` on full, writable editors over a vault's
+/// Markdown note. Whether the Health Routine is enabled is checked on each
+/// use, so a note opened before the Routine was enabled works too.
 fn install_health_tag(editor: &mut Editor, cx: &mut Context<Editor>) {
     if !editor.mode().is_full() || editor.read_only(cx) {
         return;
@@ -76,18 +77,29 @@ fn install_health_tag(editor: &mut Editor, cx: &mut Context<Editor>) {
     let Some(root) = editor_vault_root(editor, cx) else {
         return;
     };
-    let enabled = |root: &std::path::Path| match Vault::detect(root) {
-        VaultStatus::Valid(vault) => health_enabled(&vault),
-        _ => false,
-    };
-    if !enabled(&root) {
+    if !matches!(Vault::detect(&root), VaultStatus::Valid(_)) {
         return;
     }
     let editor_handle = cx.weak_entity();
     editor
         .register_action::<ToggleHealthTag>(move |_, window, cx| {
-            // The Routine may have been disabled since the note opened.
-            if !enabled(&root) {
+            let enabled = match Vault::detect(&root) {
+                VaultStatus::Valid(vault) => health_enabled(&vault),
+                _ => false,
+            };
+            if !enabled {
+                if let Some(workspace) = editor_handle
+                    .upgrade()
+                    .and_then(|editor| editor.read(cx).workspace())
+                {
+                    workspace.update(cx, |workspace, cx| {
+                        workspace.show_error(
+                            "Enable the Health Routine in the Routines panel to tag lines."
+                                .to_string(),
+                            cx,
+                        );
+                    });
+                }
                 return;
             }
             if let Some(editor) = editor_handle.upgrade() {
@@ -261,6 +273,13 @@ pub fn open_check_in_on(
         let loaded = load(&fs, &vault, day).await;
         workspace.update_in(cx, |workspace, window, cx| match loaded {
             Ok(loaded) => {
+                // A sheet already open for the day keeps its ticks.
+                let open_for_day = workspace
+                    .active_modal::<HealthCheckInSheet>(cx)
+                    .is_some_and(|sheet| sheet.read(cx).day() == day);
+                if open_for_day {
+                    return;
+                }
                 let project = project.downgrade();
                 workspace.toggle_modal(window, cx, |window, cx| {
                     HealthCheckInSheet::new(
@@ -1292,6 +1311,44 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    async fn opening_the_check_in_again_keeps_the_open_sheet(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-11 21:42");
+        let mut setup = setup(cx, CONFIG, tree()).await;
+        open(&mut setup);
+        setup.cx.simulate_keystrokes("space");
+        let first = sheet(&mut setup).unwrap();
+        open(&mut setup);
+        let second = sheet(&mut setup).expect("still open");
+        assert_eq!(first, second);
+        assert!(
+            second.read_with(&setup.cx, |sheet, _| sheet
+                .ticked_symptoms
+                .contains("headache")),
+            "the tick survives"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_health_tag_works_in_a_note_opened_before_enabling(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-11 21:42");
+        let mut setup = setup(cx, "schema = 1\n", json!({ "notes": { "a.md": "wine\n" } })).await;
+        let path = setup.root.join("notes/a.md");
+        let editor = setup
+            .workspace
+            .update_in(&mut setup.cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, Default::default(), window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        std::fs::write(setup.root.join(".thock/config.toml"), CONFIG).unwrap();
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-t");
+        let text = editor.read_with(&setup.cx, |editor, cx| editor.text(cx));
+        assert_eq!(text, "wine #health\n");
+    }
+
+    #[gpui::test]
     async fn the_health_tag_needs_the_routine(cx: &mut TestAppContext) {
         init_test(cx, false, "2026-12-11 21:42");
         let mut setup = setup(cx, "schema = 1\n", json!({ "notes": { "a.md": "wine\n" } })).await;
@@ -1308,6 +1365,9 @@ pub(crate) mod tests {
         setup.cx.simulate_keystrokes("ctrl-alt-shift-t");
         let text = editor.read_with(&setup.cx, |editor, cx| editor.text(cx));
         assert_eq!(text, "wine\n");
+        setup.workspace.read_with(&setup.cx, |workspace, _| {
+            assert_eq!(workspace.notification_ids().len(), 1, "it says why");
+        });
     }
 
     #[gpui::test]

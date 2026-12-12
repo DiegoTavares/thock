@@ -335,18 +335,24 @@ says so, and edits by hand are overwritten.
   (to compute `Missed:`); exam sidecars (`- Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L
   · [[…]]`); and tag-service lines for `health` and its sub-tags.
 - **Days:** newest first. A day appears when it has any entry, and every day from the Routine's
-  first check-in to yesterday appears at least as `- Check-in: none` (G2). Today appears once it
-  has an entry.
+  first check-in to yesterday appears at least as `- Check-in: none` (G2), at most 366 days back.
+  Today appears once it has an entry. This month's file always exists (header only when empty),
+  so the quick link opens. The day is looked at every minute, so a laptop that slept through
+  04:00 catches up on waking.
 - **`Missed:`** lists medications expected that day (§6.2) and not in `Took:`, after `Took:`. On a
   `Check-in: none` day medication is unknown and `Missed:` is omitted, and so it is on a day whose
-  section has no `Had:` line (the phone's *Nothing unusual*, §11.1), which shows `- Had: not asked`.
+  section has no `Had:` line (the phone's *Nothing unusual*, §11.1, which shows
+  `- Had: not asked`) or no `Took:` line (no medication was offered when it was answered). Set Up
+  Health and the medications seed always give `Since:`, so a medication added today isn't
+  missed on every earlier day.
 - **Every listed day before today without a check-in** reads `- Check-in: none`, also before the
   first check-in when the day has other entries. Links are note paths without `.md`, as reminder
   index links are (`[[daily/20261211_Dec-Fri]]`); the example above shortens them.
 - **Lines per source:** sleep shows deep and rem only; workouts are in start order; vitals show
   rhr, hrv and steps; an exam shows its title without the trailing date and every row with a
   `Flag`. Tagged lines from `templates/` and from the daily note's own `## Health` section are left
-  out.
+  out; a tagged line's reminder token is left out (a copy would be a second reminder), and the
+  same words on one day show once.
 - **Rewrites** are whole-file for a generated file, through the project `Fs`, and only when the
   content changed. Old months stop changing, so sync stays quiet. A month file whose days are all
   gone is rewritten with its header only, never deleted. Only a file named `YYYY-MM.md` is a month;
@@ -388,16 +394,19 @@ says so, and edits by hand are overwritten.
   `shift-tab` from the note returns to the list; `enter` in the note confirms the step and `escape`
   cancels. A key an earlier answer holds that the lists no longer offer (a renamed label) is kept
   on save, after the ticked ones.
-- Bindings: `thock::HealthCheckIn` is `ctrl-alt-shift-y` (`cmd-alt-shift-y` on macOS). With the
-  Routine disabled the action says so instead of opening.
+- Bindings: `thock::HealthCheckIn` is `ctrl-alt-shift-y` (`cmd-alt-shift-y` on macOS);
+  `thock::HealthCheckInYesterday` is palette-only. With the Routine disabled the action says so
+  instead of opening. Opening the check-in for a day whose sheet is already open leaves that
+  sheet as it is.
 
 ### 8.2 Tagging a line
 
 `thock::ToggleHealthTag` appends ` #health` to the current line (before any trailing HTML
 comment), or removes a bare `#health` that is already there. Bound in the editor context on
 macOS and Linux (`ctrl-alt-shift-t`, `cmd-alt-shift-t`), and available only when the Routine is
-enabled. The note's own parse decides whether the line holds the tag; on a line where a tag
-can't count (a heading, a fence, a comment) the action changes nothing.
+enabled (checked on each use, so a note opened before the Routine was enabled works; disabled,
+the action says so). The note's own parse decides whether the line holds the tag; on a line
+where a tag can't count (a heading, a fence, a comment) the action changes nothing.
 
 ### 8.3 Wrap
 

@@ -45,7 +45,8 @@ source: 2026-10-14 blood panel.pdf
 - `date:` is `YYYY-MM-DD`. `kind:` is one lowercase word or hyphenated words: `blood`,
   `urine`, `imaging`, `ecg`, `vision`, … `lab:` is omitted when the report doesn't name one.
   `source:` is the original's file name, exactly.
-- The title is the exam's name and its date.
+- The title is `# <exam name>, YYYY-MM-DD`: the exam's name, a comma, a space, and the same date
+  as `date:` (`# Blood panel, 2026-10-14`). The timeline shows the name without the date.
 - One row per marker, in the report's order, with the marker's name as printed. `Flag` is
   `low` or `high` when the report flags the value or it is outside the range, and empty
   otherwise. Leave `Unit` or `Range` empty when the report has none. Never put a `|` inside
