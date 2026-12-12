@@ -13,7 +13,7 @@ the same client code it uses against the real service.
 | Path | What |
 | --- | --- |
 | `ThockKit/` | Swift package with everything that is not a screen. `swift test` runs on the Mac. |
-| `ThockKit/Sources/ThockKit/SyncCore/` | The shared rules of the API contract §7–§9, ported to Swift: `heading_key`, `line_hash`, `section_hash`, `apply`, `effect_present`, the envelope, path rules. |
+| `ThockKit/Sources/ThockKit/SyncCore/` | The shared rules of the API contract §7–§9, ported to Swift: `heading_key`, `line_hash`, `section_hash`, `apply`, `effect_present`, the envelope, path rules; and the reminder, tag and health grammars (V45, V59). |
 | `ThockKit/Sources/ThockKit/Vault/` | Reading notes for display (cards, planner, journal, receipts) and building the writes the phone may make (V33 §14). |
 | `ThockKit/Sources/ThockKit/Editor/` | The editor's block and inline model: the subset, opaque blocks, round-tripping. |
 | `ThockKit/Sources/ThockKit/Store/` | The SQLite store in the app group: notes, the write queue, rebase, prune, captures. |
