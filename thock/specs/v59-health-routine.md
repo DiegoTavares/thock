@@ -753,8 +753,8 @@ doesn't start before that.
 - [x] Check-in sheet, Today row, App Intent; `replace_section` and `append` fixtures (§11.2)
 - [x] HealthKit capability, authorization, import with cursor and dedup behind a protocol (§11.3)
 - [x] Ask includes the conventions (§11.4)
-- [ ] V33 §14 rows; `script/test` and `script/smoke` pass; TestFlight build uploaded (all but the
-      upload done)
+- [x] V33 §14 rows; `script/test` and `script/smoke` pass; TestFlight build uploaded (build 29,
+      2026-12-11)
 
 ## 14. Follow-ups
 
