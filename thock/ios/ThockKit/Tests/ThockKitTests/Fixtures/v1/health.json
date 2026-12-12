@@ -1009,6 +1009,89 @@
           "- Answered: 2026-12-11T21:42"
         ]
       }
+    },
+    {
+      "name": "a known line repeated after Answered starts a second answer; the later Answered wins",
+      "note": "## Health\n\n- Check-in: headache\n- Had: alcohol\n- Answered: 2026-12-11 21:10\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n",
+      "versions": 2,
+      "entry": {
+        "check_in": "nothing unusual",
+        "had": [],
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:42",
+        "other": []
+      }
+    },
+    {
+      "name": "a second answer that is older loses to the first",
+      "note": "## Health\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n- Asked: desk\n- Check-in: nausea\n- Answered: 2026-12-11 21:10\n",
+      "versions": 2,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:42",
+        "other": [
+          "- Asked: desk"
+        ]
+      }
+    },
+    {
+      "name": "three answers one after another: the latest wins",
+      "note": "## Health\n- Check-in: headache\n- Answered: 2026-12-11 21:10\n- Check-in: nausea\n- Answered: 2026-12-11 22:30\n- Check-in: nothing unusual\n- Answered: 2026-12-11 21:42\n",
+      "versions": 3,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 22:30",
+        "other": []
+      }
+    },
+    {
+      "name": "a repeated line after an unreadable Answered stays in the first answer",
+      "note": "## Health\n- Check-in: headache\n- Answered: tonight\n- Check-in: nausea\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": [
+          "- Answered: tonight",
+          "- Check-in: nausea"
+        ]
+      }
+    },
+    {
+      "name": "Answered must be zero padded with one space",
+      "note": "## Health\n- Answered: 2026-12-1 9:05\n- Answered: 2026-12-11  21:42\n- Answered: 2026-12-11 9:05\n- Answered: 2026-1-11 21:42\n- Answered: 2026-12-11\t21:42\n- Answered: 2026-12-11 24:00\n",
+      "versions": 1,
+      "entry": {
+        "check_in": null,
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": [
+          "- Answered: 2026-12-1 9:05",
+          "- Answered: 2026-12-11  21:42",
+          "- Answered: 2026-12-11 9:05",
+          "- Answered: 2026-1-11 21:42",
+          "- Answered: 2026-12-11\t21:42",
+          "- Answered: 2026-12-11 24:00"
+        ]
+      }
     }
   ],
   "build": [
@@ -1142,6 +1225,29 @@
       ],
       "operation": "replace_section",
       "result": "## Health\n\n- Check-in: headache\n- Had: nothing\n- Answered: 2026-12-11 22:30\n\n# Daily Closure\n",
+      "refused_line": null
+    },
+    {
+      "name": "replacing a section that holds two answers one after another leaves one",
+      "note": "## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:10\n\n- Check-in: nothing unusual\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 22:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 22:30"
+      ],
+      "operation": "replace_section",
+      "result": "## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 22:30\n\n# Daily Closure\n",
       "refused_line": null
     },
     {

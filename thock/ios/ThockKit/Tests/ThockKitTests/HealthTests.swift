@@ -359,6 +359,30 @@ final class HealthTests: XCTestCase {
         XCTAssertEqual(checked, deskCorpusIsHere ? 5 : 0)
     }
 
+    func testAnAnswerBuiltWithoutTheDesksSectionLosesNothingAndWins() throws {
+        guard let hand = try handCase("append/hand-health-check-in-meets-a-section-the-phone-has-not-seen.json"), let handWrite = hand.write else {
+            XCTAssertFalse(deskCorpusIsHere)
+            return
+        }
+        let day = VaultDay(year: 2026, month: 12, day: 11)
+        // The phone's copy has the note but not the desk's answer yet.
+        let phoneCopy = "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n# Daily Closure\n\n## Done\n- x\n"
+        let entry = HealthEntry(checkIn: .nothingUnusual, had: [], answered: LocalMinute("2026-12-11 21:42")!)
+        let planned = try writes.healthCheckIn(entry, day: day, note: phoneCopy).get()
+        assertSameOperation(planned.document, handWrite, "the hand case's write")
+        let applied = SyncCore.apply(existing: hand.before, write: planned.document)
+        XCTAssertEqual(applied.text, hand.after)
+        XCTAssertEqual(Health.sectionVersions(hand.after)?.count, 2)
+        let winner = try XCTUnwrap(Health.parseSection(hand.after))
+        XCTAssertEqual(winner.checkIn, .nothingUnusual, "the later answer wins")
+        XCTAssertEqual(winner.other, [], "the earlier answer is not carried along as the person's lines")
+        // The next answer replaces both.
+        let next = try writes.healthCheckIn(HealthEntry(checkIn: .symptoms(["headache"]), had: [], answered: LocalMinute("2026-12-11 22:00")!), day: day, note: hand.after).get()
+        let replaced = SyncCore.apply(existing: hand.after, write: next.document).text
+        XCTAssertEqual(Health.sectionVersions(replaced)?.count, 1)
+        XCTAssertTrue(replaced.contains("## Health\n\n- Check-in: headache\n- Had: nothing\n- Answered: 2026-12-11 22:00\n\n# Daily Closure"))
+    }
+
     func testTheLogWritesAreTheHandFixtures() throws {
         let store = try VaultStore(url: nil)
         var checked = 0

@@ -26,11 +26,13 @@ public struct LocalMinute: Hashable, Comparable, Sendable, CustomStringConvertib
         self.init(day: VaultDay(date, calendar: calendar), time: ClockTime(clampingHour: parts.hour ?? 0, minute: parts.minute ?? 0))
     }
 
-    /// `YYYY-MM-DD HH:MM` exactly: seconds or a `T` don't read.
+    /// `YYYY-MM-DD HH:MM` exactly, zero padded, one space: seconds, a `T`
+    /// or `9:05` don't read.
     public init?(_ text: String) {
         let bytes = Array(text.utf8)
-        guard bytes.count >= 15, bytes[10] == UInt8(ascii: " "),
+        guard bytes.count == 16, bytes[10] == UInt8(ascii: " "),
               let day = Reminders.parseISODate(bytes[0..<10]),
+              bytes[11...].prefix(2).allSatisfy(Bytes.isDigit),
               let time = Reminders.parseClock(bytes[11...])
         else { return nil }
         self.init(day: day, time: time)
@@ -626,6 +628,14 @@ public enum Health {
                 trimBlankLines(&versions[versions.count - 1].other)
                 versions.append(HealthEntry())
             }
+            // A known line that repeats a field after `Answered:` begins a
+            // second answer: a phone append that couldn't see this section
+            // lands below it.
+            let known = Bytes.string(Bytes.trimEnd(Array(text.utf8)[...]))
+            if !isProtected, versions[versions.count - 1].answered != nil, repeatsKnownLine(versions[versions.count - 1], known) {
+                trimBlankLines(&versions[versions.count - 1].other)
+                versions.append(HealthEntry())
+            }
             if isProtected || !readKnownLine(&versions[versions.count - 1], Bytes.string(Bytes.trimEnd(Array(text.utf8)[...]))) {
                 versions[versions.count - 1].other.append(text)
             }
@@ -634,6 +644,13 @@ public enum Health {
             trimBlankLines(&versions[index].other)
         }
         return versions
+    }
+
+    /// Whether `line` is a known line whose field `entry` already holds.
+    private static func repeatsKnownLine(_ entry: HealthEntry, _ line: String) -> Bool {
+        var empty = HealthEntry()
+        var copy = entry
+        return readKnownLine(&empty, line) && !readKnownLine(&copy, line)
     }
 
     /// Fills one known field of `entry` from `line`; `false` when the line
