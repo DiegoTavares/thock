@@ -117,7 +117,7 @@ impl Cache {
     /// Keeps a note for offline reads, as the wall leaves it; a note behind
     /// the wall is never kept.
     pub fn store_note(&self, path: &str, text: &str) -> std::io::Result<()> {
-        if HealthWall::hides_path(path) {
+        if HealthWall::hides_path(path) || HealthWall::hides_note(text) {
             return Ok(());
         }
         self.write_json(

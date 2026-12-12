@@ -544,8 +544,15 @@ tool:
     the parse recognises at the same or a higher level, else to the end of the note.
   - A line that carries `#health` (or a tag below it) by the note's parse, read alone, or as
     bare text at a tag boundary (inside code too), or that links into a walled path (a reminder
-    mirror line, an index link), is removed with its whole block: its list item with continuation
-    lines and children, or its paragraph.
+    mirror line, an index link, a reference definition; percent-escapes and `..` folded, a link
+    by name alone not resolved), is removed with its whole block: its list item with
+    continuation lines and children (a later paragraph of a loose item takes the item), or its
+    paragraph. A tagged child leaves its untagged parent; `Health.md` tells the person to tag
+    the parent.
+  - A note whose front matter `tags` (or `tag`) names `health` or a tag below it is walled whole:
+    not indexed, and `read` answers as for a missing note, like a walled path.
+  - A reminder whose home line is walled (in a Health section, a walled note, under `health/`)
+    is mirrored into its day with `#health` after its words, so the copy is walled too.
   - Paths compare without case and without invisible characters, and `read` (tool and resource)
     resolves links inside the vault before deciding, so a link into `health/` answers as missing.
     A walled `read` answers with the missing-note sentence.

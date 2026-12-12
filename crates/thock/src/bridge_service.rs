@@ -1862,6 +1862,9 @@ impl ToolHost for DeskHost<'_> {
             .load(&absolute)
             .await
             .map_err(HostError::from)?;
+        if thock_bridge::HealthWall::hides_note(&text) {
+            return Err(missing());
+        }
         Ok(thock_bridge::HealthWall::note(&text))
     }
 
@@ -2746,6 +2749,7 @@ mod tests {
                         "exams": { "lab.md": "---\ndate: 2026-11-01\nkind: blood\n---\n# Ferritin panel\n\n- ferritin low #garden\n" },
                     },
                     "routines": { "health": { "conventions.md": "# Health: how to read\n\nmigraine notes\n" } },
+                    "journal": { "insomnia-diary.md": "---\ntags: [health]\n---\n# Insomnia diary\n\nquinoa at night\n" },
                     "memory": {
                         "index.md": "# What Thock has learned\n\n## People\n- **Ana**, your manager. → people/ana.md\n- Gets insomnia before launches #health\n",
                     },
@@ -2886,6 +2890,8 @@ mod tests {
             "health/medications.md",
             "Health/exams/lab.md",
             "routines/health/conventions.md",
+            // Walled whole by its front matter's tags.
+            "journal/insomnia-diary.md",
             // Through links inside the vault.
             "loop/health/medications.md",
             "h/medications.md",

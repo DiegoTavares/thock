@@ -128,6 +128,47 @@ impl HealthWall {
             .any(|folder| lower.starts_with(folder) || lower == folder.trim_end_matches('/'))
     }
 
+    /// Whether the whole note is behind the wall: its front matter's `tags`
+    /// (or `tag`) names `health` or a tag below it, the way other Markdown
+    /// apps mark a note. Such a note answers as missing, like a walled path.
+    pub fn hides_note(note: &str) -> bool {
+        let mut lines = note.lines().map(str::trim_end);
+        if lines.next() != Some("---") {
+            return false;
+        }
+        let mut in_tags = false;
+        let mut values: Vec<String> = Vec::new();
+        for line in lines {
+            if line == "---" || line == "..." {
+                return values.iter().any(|value| {
+                    let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
+                    thock_sync_core::normalize_tag(value.trim_start_matches('#'))
+                        .is_some_and(|tag| thock_sync_core::tag_matches(&tag, HEALTH_TAG))
+                });
+            }
+            if in_tags && let Some(item) = line.trim_start().strip_prefix("- ") {
+                values.push(item.to_string());
+                continue;
+            }
+            in_tags = false;
+            if line.starts_with([' ', '\t']) {
+                continue;
+            }
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            if matches!(key.trim().to_lowercase().as_str(), "tags" | "tag") {
+                let value = value.trim().trim_start_matches('[').trim_end_matches(']');
+                if value.is_empty() {
+                    in_tags = true;
+                } else {
+                    values.extend(value.split([',', ' ']).map(str::to_string));
+                }
+            }
+        }
+        false
+    }
+
     /// Whether `context` leaves the Routine out.
     pub fn hides_routine(routine_id: &str) -> bool {
         routine_id == HEALTH_ROUTINE_ID
@@ -159,6 +200,9 @@ impl HealthWall {
             .split('\n')
             .map(|line| line.strip_suffix('\r').unwrap_or(line))
             .collect();
+        if Self::hides_note(note) {
+            return (0..lines.len()).collect();
+        }
         let recognised = thock_sync_core::note_headings(note);
         let mut hidden = std::collections::BTreeSet::new();
         for (row, line) in lines.iter().enumerate() {
@@ -293,14 +337,61 @@ fn mentions_health_tag(line: &str) -> bool {
     false
 }
 
-/// Whether the line links (`[[…]]` or `](…)`) to a note behind the wall.
+/// A link target as a vault path: percent-escapes decoded, `.` and `..`
+/// folded (`daily/../health/x` is `health/x`).
+fn normalize_link_target(target: &str) -> String {
+    let bytes = target.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escaped = (bytes[index] == b'%')
+            .then(|| target.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match escaped {
+            Some(byte) => {
+                decoded.push(byte);
+                index += 3;
+            }
+            None => {
+                decoded.push(bytes[index]);
+                index += 1;
+            }
+        }
+    }
+    let decoded = String::from_utf8_lossy(&decoded).replace('\\', "/");
+    let mut segments: Vec<&str> = Vec::new();
+    for segment in decoded.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            segment => segments.push(segment),
+        }
+    }
+    segments.join("/")
+}
+
+/// Whether the line links (`[[…]]`, `](…)`, or a reference definition) to a
+/// note behind the wall. A link by name alone (`[[medications]]`) isn't
+/// resolved here.
 fn links_into_wall(line: &str) -> bool {
     let target_hidden = |target: &str| {
         let target = target.split('|').next().unwrap_or_default();
         let target = target.split('#').next().unwrap_or_default();
         let target = target.trim().trim_start_matches('<').trim_end_matches('>');
-        !target.is_empty() && HealthWall::hides_path(target)
+        !target.is_empty() && HealthWall::hides_path(&normalize_link_target(target))
     };
+    let definition = line.trim_start();
+    if indent(line) <= 3
+        && definition.starts_with('[')
+        && let Some(close) = definition.find("]:")
+        && let Some(target) = definition[close + 2..].split_whitespace().next()
+        && target_hidden(target)
+    {
+        return true;
+    }
     let mut rest = line;
     while let Some(open) = rest.find("[[") {
         let after = &rest[open + 2..];
@@ -383,6 +474,23 @@ fn block_rows(lines: &[&str], row: usize) -> std::ops::Range<usize> {
             break;
         }
         start -= 1;
+    }
+    // An indented paragraph after a blank line is a later paragraph of a
+    // loose list item: the block reaches back to that item's first line.
+    if !is_item_start(lines[start]) && indent(lines[start]) > 0 {
+        let own = indent(lines[start]);
+        let mut index = start;
+        while index > 0 {
+            index -= 1;
+            let line = lines[index];
+            if is_blank(line) || (indent(line) >= own && !is_heading_line(line)) {
+                continue;
+            }
+            if is_item_start(line) && indent(line) < own {
+                start = index;
+            }
+            break;
+        }
     }
     let item = is_item_start(lines[start]);
     let base = indent(lines[start]);
@@ -1327,6 +1435,15 @@ mod tests {
                 "Migraine since noon\nand nausea #health\n\nOther",
                 "\nOther",
             ),
+            // A tag in a later paragraph of a loose item takes the item.
+            (
+                "- Migraine all day\n\n  took meds, slept #health\n- next",
+                "- next",
+            ),
+            (
+                "- one\n- Migraine all day\n\n  more\n\n  took meds #health\n- next",
+                "- one\n- next",
+            ),
             // A tagged child leaves its parent and siblings.
             (
                 "- parent\n  - migraine #health\n  - sibling",
@@ -1344,8 +1461,36 @@ mod tests {
     }
 
     #[test]
+    fn a_note_tagged_health_in_its_front_matter_is_walled_whole() {
+        for note in [
+            "---\ntags: [health, sleep]\n---\n# Migraine diary\n- ok\n",
+            "---\ntitle: x\ntags:\n  - work\n  - Health/sleep\n---\nbody\n",
+            "---\ntag: \"#health\"\n---\nbody\n",
+            "---\ntags: health journal\n---\nbody\n",
+        ] {
+            assert!(HealthWall::hides_note(note), "{note:?}");
+            assert_eq!(HealthWall::note(note), "", "{note:?}");
+        }
+        for note in [
+            "---\ntags: [healthy, work/health]\n---\nbody\n",
+            "---\ntitle: health\n---\nbody\n",
+            "tags: [health]\n",
+            "---\ntags: [health]\nno closing line\n",
+        ] {
+            assert!(!HealthWall::hides_note(note), "{note:?}");
+        }
+    }
+
+    #[test]
     fn a_line_that_links_into_the_wall_is_walled() {
         let cases = [
+            ("- [[daily/../health/medications]]\n- ok", "- ok"),
+            ("- [x](health%2Fmedications.md)\n- ok", "- ok"),
+            ("[meds]: health/medications.md\n- ok", "- ok"),
+            (
+                "- [[medications]] by name is not resolved\n- ok",
+                "- [[medications]] by name is not resolved\n- ok",
+            ),
             (
                 "## Day planner\n- [ ] 09:00 Refill sumatriptan · [[health/medications]] <!--rem:abc-->\n- [ ] 10:00 call",
                 "## Day planner\n- [ ] 10:00 call",

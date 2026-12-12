@@ -65,7 +65,7 @@ impl SearchIndex {
     /// wall is not indexed, and every other note loses its health sections
     /// and lines first, so no word of them is found or snippeted.
     pub fn upsert(&mut self, path: &str, modified: NaiveDate, body: String) {
-        if HealthWall::hides_path(path) {
+        if HealthWall::hides_path(path) || HealthWall::hides_note(&body) {
             self.entries.remove(path);
             return;
         }

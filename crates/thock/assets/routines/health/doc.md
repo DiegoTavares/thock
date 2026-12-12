@@ -42,6 +42,10 @@ glasses of wine at dinner #health". The `thock: toggle health tag` command (`ctr
 drink, medication or mood that you didn't tag, and lists every tag it added in the Daily
 Closure. It never changes your words; it only appends the tag.
 
+A tag covers its line's whole list item or paragraph, and the items nested under it, but not the
+line above it: tag the parent line when the whole entry is about your health. A note whose front
+matter lists `health` among its `tags` is treated as a health note as a whole.
+
 ## Exams
 
 Drop exam results (PDFs, photos) in `health/exams/` and run **Import Exam**. It reads each
