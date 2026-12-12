@@ -1074,6 +1074,43 @@
       }
     },
     {
+      "name": "a known line other than Check-in repeated after Answered is the person's, kept as unknown",
+      "note": "## Health\n\n- Check-in: headache\n- Note: slept badly\n- Answered: 2026-12-11 21:10\n- Note: and a nosebleed around ten\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": null,
+        "took": null,
+        "note": "slept badly",
+        "answered": "2026-12-11 21:10",
+        "other": [
+          "- Note: and a nosebleed around ten"
+        ]
+      }
+    },
+    {
+      "name": "repeated Had and Answered after Answered stay unknown",
+      "note": "## Health\n- Check-in: headache\n- Had: alcohol\n- Answered: 2026-12-11 21:10\n- Had: caffeine\n- Answered: 2026-12-11 22:00\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": [
+          "alcohol"
+        ],
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:10",
+        "other": [
+          "- Had: caffeine",
+          "- Answered: 2026-12-11 22:00"
+        ]
+      }
+    },
+    {
       "name": "Answered must be zero padded with one space",
       "note": "## Health\n- Answered: 2026-12-1 9:05\n- Answered: 2026-12-11  21:42\n- Answered: 2026-12-11 9:05\n- Answered: 2026-1-11 21:42\n- Answered: 2026-12-11\t21:42\n- Answered: 2026-12-11 24:00\n",
       "versions": 1,
@@ -1248,6 +1285,35 @@
       ],
       "operation": "replace_section",
       "result": "## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 22:30\n\n# Daily Closure\n",
+      "refused_line": null
+    },
+    {
+      "name": "a repeated Note under an answered check-in survives the next write",
+      "note": "## Health\n\n- Check-in: headache\n- Note: slept badly\n- Answered: 2026-12-11 21:10\n- Note: and a nosebleed around ten\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": [],
+        "took": null,
+        "note": "slept badly",
+        "answered": "2026-12-11 22:30",
+        "other": [
+          "- Note: and a nosebleed around ten"
+        ]
+      },
+      "lines": [
+        "",
+        "- Check-in: headache",
+        "- Had: nothing",
+        "- Note: slept badly",
+        "- Answered: 2026-12-11 22:30",
+        "",
+        "- Note: and a nosebleed around ten"
+      ],
+      "operation": "replace_section",
+      "result": "## Health\n\n- Check-in: headache\n- Had: nothing\n- Note: slept badly\n- Answered: 2026-12-11 22:30\n\n- Note: and a nosebleed around ten\n",
       "refused_line": null
     },
     {

@@ -251,15 +251,20 @@ The rules as the vectors pin them:
   the same or higher level, trailing blank lines and a closing rule excluded. A `Health` heading at
   another level is the person's own and never the check-in. Its known lines are `- Check-in:`,
   `- Had:`, `- Took:`, `- Note:` and `- Answered:` (unindented, `-`, `*` or `+` as the marker, the
-  key without case), each read once. A repeat, an unreadable `Answered:` (seconds and a `T` are
-  unreadable), an indented line, any line in a fence, and every other line is **unknown**. Unknown
+  key without case), each read once. `Answered:` is exactly `YYYY-MM-DD HH:MM`, zero padded with
+  one space (`2026-12-1 9:05`, two spaces or a tab before the time, seconds and a `T` are
+  unreadable). A repeat (other than the `- Check-in:` below), an unreadable `Answered:`, an
+  indented line, any line in a fence, and every other line is **unknown**. Unknown
   lines form one block, kept as written with the blank lines between them; blank lines before and
   after the block are dropped, and two blank lines that meet because a known line between them
   left the block become one (blank lines inside a fence are kept as they are).
 - Values are folded to keys with the key rule, each once (`Headache, Brain fog, headache` reads as
   `headache, brain-fog`). An empty `Check-in:` is no symptoms.
 - A line ending in ` <!--thock:also-->` (the conflict marker removed before reading) starts a new
-  version of the section, unless the current version is still empty. The version with the latest
+  version of the section, unless the current version is still empty. So does a readable
+  `- Check-in:` line when the current version already has a `Check-in:` and an `Answered:`: a
+  section-creating `append` built without the desk's answer lands below it. Any other repeated
+  known line stays unknown. The version with the latest
   `Answered:` wins, the later one in the file on a tie, and a version with no `Answered:` loses to
   any that has one. Unknown blocks are kept from every version, in file order, joined by a blank
   line; a later version's non-blank lines already kept from an earlier version are dropped.

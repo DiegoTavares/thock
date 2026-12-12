@@ -355,8 +355,8 @@ pub struct HealthEntry {
     pub note: Option<String>,
     pub answered: Option<NaiveDateTime>,
     /// Everything else in the section, as one block of lines as written
-    /// (`- Asked:` lines, a second copy of a known line before any
-    /// `Answered:`, prose, a
+    /// (`- Asked:` lines, a second copy of a known line other than a
+    /// `- Check-in:` after `Answered:`, prose, a
     /// subsection, a fenced block), blank lines inside it included. Kept
     /// below the known lines, after one blank line, on rewrite.
     pub other: Vec<String>,
@@ -458,8 +458,8 @@ fn before_agent_section(document: &Document) -> Option<Anchor> {
 
 /// The note's `## Health` check-in, or `None` when the note has no such
 /// heading. When the section holds more than one answer (sync kept both
-/// sides, `<!--thock:also-->` on the first line of the second, or a known
-/// line repeats after an `Answered:`), the one with the later `Answered:` wins,
+/// sides, `<!--thock:also-->` on the first line of the second, or a
+/// `- Check-in:` line repeats after an `Answered:`), the one with the later `Answered:` wins,
 /// the later one in the file on a tie. Unknown lines are kept from every
 /// version; a later version's lines already kept from an earlier one are
 /// dropped, and the versions' blocks are joined by a blank line.
@@ -507,8 +507,8 @@ fn trim_blank_lines(lines: &mut Vec<String>) {
 }
 
 /// Every version of the note's `## Health` section, in file order: one, or
-/// more when sync kept both sides of a conflict or a known line repeats
-/// after an `Answered:`.
+/// more when sync kept both sides of a conflict or a `- Check-in:` line
+/// repeats after an `Answered:`.
 pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
     let document = Document::split(note);
     let (heading, _) = check_in_heading(&document)?;
@@ -547,12 +547,14 @@ pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
             }
             versions.push(HealthEntry::default());
         }
-        // A known line that repeats a field after `Answered:` begins a second
-        // answer: a phone append that couldn't see this section lands below it.
+        // A repeated `- Check-in:` after `Answered:` begins a second answer: a
+        // phone append that couldn't see this section lands below it. Every
+        // built answer starts with that line; other repeats are the person's.
         if !is_protected
             && let Some(entry) = versions.last()
             && entry.answered.is_some()
-            && repeats_known_line(entry, text.trim_end())
+            && entry.check_in.is_some()
+            && starts_an_answer(text.trim_end())
         {
             if let Some(entry) = versions.last_mut() {
                 trim_blank_lines(&mut entry.other);
@@ -572,9 +574,10 @@ pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
     Some(versions)
 }
 
-/// Whether `line` is a known line whose field `entry` already holds.
-fn repeats_known_line(entry: &HealthEntry, line: &str) -> bool {
-    read_known_line(&mut HealthEntry::default(), line) && !read_known_line(&mut entry.clone(), line)
+/// Whether `line` is a readable `- Check-in:` line.
+fn starts_an_answer(line: &str) -> bool {
+    let mut entry = HealthEntry::default();
+    read_known_line(&mut entry, line) && entry.check_in.is_some()
 }
 
 /// Fills one known field of `entry` from `line`; `false` when the line is

@@ -253,8 +253,9 @@ each answer.
 - If sync keeps two versions of the section (`<!--thock:also-->`, V34 API §8.4), the timeline
   uses the one with the later `Answered:`. The same holds when a phone that hadn't seen the
   desk's answer queued a section-creating `append` and it landed below the existing answer: a
-  known line that repeats a field after an `Answered:` starts a new version (a repeat before any
-  `Answered:` stays an unknown line). The next answer replaces every version.
+  `- Check-in:` line (the line every built answer starts with) repeated after an `Answered:`
+  starts a new version. Any other repeated known line is the person's and stays an unknown line.
+  The next answer replaces every version.
 - The check-in owns only a **level-2** `## Health`. A `Health` heading at another level (a
   `### Health` inside the journal) is the person's prose and is never read or rewritten. When a note
   has only such a heading, the check-in's section is added by a whole-note `append` anchored on the

@@ -158,10 +158,11 @@ The tag grammar from Phase 1 (`tags.json`) is unchanged.
     version). The parser and the timeline then take the later `Answered:`.
   - **(updated)** A section-creating `append` built before the phone saw the desk's answer lands
     at the end of the existing `## Health` on the desk, so the section holds two answers one after
-    the other with no marker. A known line that repeats a field after an `Answered:` starts a new
-    version, exactly as after `kept_both`: the later `Answered:` wins, the later one in the file on
-    a tie, and the next write (a `replace_section`) replaces every version. A repeat before any
-    `Answered:` is still an unknown line.
+    the other with no marker. A readable `- Check-in:` line, when the current version already has
+    a `Check-in:` and an `Answered:`, starts a new version, exactly as after `kept_both`: the later
+    `Answered:` wins, the later one in the file on a tie, and the next write (a
+    `replace_section`) replaces every version. Every other repeated known line (a second
+    `- Note:` the person added below the answer) stays an unknown line and is kept.
 - **The notification's Nothing unusual:** `HealthEntry { check_in: NothingUnusual, had: None,
   took: None, note: None, answered: now, other: <kept> }`. With no `Had:` line, the timeline
   shows `Had: not asked` and leaves out `Missed:`.
