@@ -349,7 +349,8 @@ says so, and edits by hand are overwritten.
   out.
 - **Rewrites** are whole-file for a generated file, through the project `Fs`, and only when the
   content changed. Old months stop changing, so sync stays quiet. A month file whose days are all
-  gone is rewritten with its header only, never deleted.
+  gone is rewritten with its header only, never deleted. Only a file named `YYYY-MM.md` is a month;
+  any other file in `health/timeline/` is the person's and is never touched.
 - **Triggers:** the tag service's change event, plus file events for the sources above, debounced
   like the tag service. Runs only when the Health Routine is enabled.
 - `thock::RebuildHealthTimeline` regenerates every month.
