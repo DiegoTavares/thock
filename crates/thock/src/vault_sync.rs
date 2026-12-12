@@ -2245,8 +2245,12 @@ async fn apply_opened_write(
 }
 
 /// The expanded daily or weekly template for a note the phone asked to
-/// create (`v34` §8.2 rule 1), or `None` when `path` is neither.
+/// create (`v34` §8.2 rule 1), the title line of a health log (V59 §11.3),
+/// or `None` when `path` is none of them.
 async fn template_seed(fs: &Arc<dyn Fs>, vault: &Vault, path: &str) -> Option<String> {
+    if let Some(seed) = thock_sync_core::health_log_seed(path) {
+        return Some(seed);
+    }
     let abs = vault.root.join(path);
     let (kind, date) = note_kind_and_date(vault, &abs)?;
     let template = fs.load(&vault.template_path(kind)).await.ok()?;
@@ -2713,6 +2717,46 @@ mod tests {
             assert!(matches!(service.status(), PhoneSyncState::UpToDate { .. }));
             assert_eq!(service.state.acked_through_seq, 2);
         });
+    }
+
+    /// V59 §11.3: the phone's first health log line of a month creates the
+    /// file with its title; the next lands below it.
+    #[gpui::test]
+    async fn a_health_log_write_creates_its_file_with_the_title(cx: &mut TestAppContext) {
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/vault", serde_json::json!({".thock": {"config.toml": ""}}))
+            .await;
+        let fs: Arc<dyn Fs> = fs;
+        let vault = test_vault();
+        let append = |id: &str, line: &str| {
+            thock_sync_core::Write::new(
+                id,
+                "health/log/2026-12.md",
+                thock_sync_core::Operation::Append {
+                    heading: None,
+                    lines: vec![line.to_string()],
+                    placement: Default::default(),
+                    blank_line_before: false,
+                    create_from_template: true,
+                    after: None,
+                },
+            )
+        };
+        let sleep = "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->";
+        let vitals = "- 2026-12-11 vitals rhr 52 <!--hk:vitals:2026-12-11-->";
+        apply_opened_write(&fs, &vault, &append("c1", sleep), None)
+            .await
+            .unwrap();
+        let path = Path::new("/vault/health/log/2026-12.md");
+        let first = fs.load(path).await.unwrap();
+        assert_eq!(first, format!("# Health log 2026-12\n{sleep}\n"));
+        apply_opened_write(&fs, &vault, &append("c2", vitals), Some(first))
+            .await
+            .unwrap();
+        assert_eq!(
+            fs.load(path).await.unwrap(),
+            format!("# Health log 2026-12\n{sleep}\n{vitals}\n")
+        );
     }
 
     /// V51 §5: a page the phone edited while the desk was closed is never

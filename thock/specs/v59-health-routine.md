@@ -271,7 +271,6 @@ that an append is never taken for a duplicate (V34 API §8.3):
 
 ```markdown
 # Health log 2026-12
-
 - 2026-12-11 sleep 23:10–06:45 asleep 6h52 deep 1h05 rem 1h40 core 4h07 awake 0h43 <!--hk:sleep:2026-12-11-->
 - 2026-12-11 workout cycling 07:30 48min 410kcal <!--hk:5F2C…-->
 - 2026-12-11 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-11-->
@@ -285,6 +284,9 @@ that an append is never taken for a duplicate (V34 API §8.3):
   line for a marker. The phone writes a day's vitals only once the day is over (§11.3), so
   repeats are rare.
 - The grammar (parse and format) lives in `thock-sync-core` (`health.rs`) with fixtures.
+- The lines sit directly under the title: each record is a line-by-line `append`, which keeps no
+  blank line between them (V34 rule 5), and a new file is made from the title line alone
+  (`health_log_seed`).
 
 ### 6.5 Exams
 
@@ -607,7 +609,10 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
 - The write is a `replace_section` of `## Health` in the day's note, or an `append` of the whole
   section when the note has none (creating the note from its template, as `keptAnswer` does).
   Built in `PhoneWrites` from the shared builder's output; both shapes get hand fixtures in
-  `thock-sync-core` and pass on both sides.
+  `thock-sync-core` and pass on both sides: `fixtures/v1/replace_section/hand-health-check-in-*`
+  (a current base, and a stale base ending in `kept_both`) and
+  `fixtures/v1/append/hand-health-check-in-*` (a section added to an existing note, a note made
+  from its template, and the anchored fallback).
 - V33 §14 gains rows for `daily/<day>.md` under `## Health` and `health/log/YYYY-MM.md`.
 - Before 04:00 "today" is the previous day, as on the desk, and a bedtime before 04:00 belongs to
   the evening before (`bedtime_on`): the notification and the Today row use the same rule.
@@ -628,8 +633,11 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
 - **Dedup:** a set of written markers and the cursor are kept in the phone's store; a record whose
   marker was already queued is never written again. The cursor advances only after the writes are
   queued.
-- **Write:** `append` with `heading: null` to `health/log/YYYY-MM.md`, creating the file with its
-  `# Health log YYYY-MM` title when missing. The line format is the shared one (§6.4).
+- **Write:** `append` with `heading: null`, no `blank_line_before`, `create_from_template: true`, to
+  `health/log/YYYY-MM.md`. The desk seeds a missing file with its `# Health log YYYY-MM` title
+  line (`health_log_seed`, used by the write applier as a daily note's template is). A line
+  already there is a no-op. The line format is the shared one (§6.4). Hand fixtures:
+  `fixtures/v1/append/hand-health-log-*.json`.
 - Writes reach disk when the desk next drains the queue (V34 API §10.4); the phone's own copy and
   its Ask see them at once.
 - The HealthKit reads sit behind a protocol so `ThockKit` tests run with a fake store.

@@ -291,6 +291,9 @@ The rules as the vectors pin them:
   included), a marker followed by another comment, or anything else malformed means the line is
   not a record. Formatting writes the fields in that
   order, leaves out absent values, and always uses the en dash.
+- A new log file is made from `health_log_seed(path)`: the line `# Health log YYYY-MM` for
+  `health/log/YYYY-MM.md`, nothing for any other path. The phone's log writes and check-in
+  writes are pinned as `hand-health-*` cases in `append/` and `replace_section/`.
 
 ## Where this corpus is stricter than the contract text
 

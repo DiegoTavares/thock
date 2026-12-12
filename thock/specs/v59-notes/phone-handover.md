@@ -108,6 +108,9 @@ pub fn format_health_log_line(line: &HealthLogLine) -> String;           // with
 pub fn format_duration(minutes: u32) -> String;                          // 412 → "6h52"
 pub fn health_log_title(month: NaiveDate) -> String;                     // "# Health log 2026-12"
 pub fn health_log_path(day: NaiveDate) -> String;                        // "health/log/2026-12.md"
+pub fn health_log_seed(path: &str) -> Option<String>;
+    // (updated) "# Health log 2026-12\n" for health/log/YYYY-MM.md: the seed a log append creates
+    // its file from (the desk's write applier uses it as it uses a daily note's template)
 ```
 
 The tag grammar from Phase 1 (`tags.json`) is unchanged.
@@ -159,11 +162,13 @@ The tag grammar from Phase 1 (`tags.json`) is unchanged.
 - **`Answered:`** is local wall-clock time, `YYYY-MM-DD HH:MM`.
 - **Bedtime (updated):** the notification and the Today row use `bedtime_on(check_in_day, time)`,
   the same rule as the desk.
-- **Health log:** `append` with `heading: null` to `health_log_path(day)`, one line per record from
+- **Health log:** `append` with `heading: null`, `blank_line_before: false`,
+  `create_from_template: true` to `health_log_path(day)`, one line per record from
   `format_health_log_line`, with the marker `<!--hk:sleep:YYYY-MM-DD-->`,
-  `<!--hk:<workout UUID>-->` or `<!--hk:vitals:YYYY-MM-DD-->`. A new file starts with
-  `health_log_title`. Sleep is dated by the wake day. The timeline uses the last line for a
-  marker.
+  `<!--hk:<workout UUID>-->` or `<!--hk:vitals:YYYY-MM-DD-->`. **(updated)** A missing file is made
+  from `health_log_seed(path)` (the title line), so the records sit directly under the title; the
+  phone applies the same seed to its own copy. A line already there is a no-op. Sleep is dated by
+  the wake day. The timeline uses the last line for a marker.
 - **Ask on the phone:** the conventions file is `routines/health/conventions.md`. Its sample day
   is pinned to the timeline's real output by a desk test.
 
@@ -196,3 +201,27 @@ From review round 3:
   `build` vectors pin it.
 - Not verified on any machine yet: the Swift and Go suites. The Phase 1 and Phase 2 work ran on a
   Linux desk without `swift` or Go.
+
+## 4. The phone's write fixtures (§11.2, §11.3)
+
+Hand cases in the existing write-fixture shape (`fixtures/v1/README.md`, "Case files"), so the
+Swift runner already reads them: `before`, `seed`, `write`, `after`, `outcome`,
+`effect_present_before`, `effect_present_after`, then the same write applied to `after` is a
+`noop`.
+
+| File | What it pins |
+| --- | --- |
+| `fixtures/v1/replace_section/hand-health-check-in-replaces-the-section-against-a-current-base.json` | the check-in replacing `## Health` (level 2, ordinal 0) against the current hash → `applied` |
+| `fixtures/v1/replace_section/hand-health-check-in-against-a-stale-base-keeps-both.json` | the same against a stale base → `kept_both`, the new version after V34 rule 8's blank line plus the body's own leading one (two blank lines until the next answer replaces the section); the parser takes the later `Answered:` |
+| `fixtures/v1/append/hand-health-check-in-adds-the-section-to-an-existing-note.json` | `append` with heading `Health` adding the section before `# Daily Closure` → `section_added` |
+| `fixtures/v1/append/hand-health-check-in-creates-the-note-from-its-template.json` | the same on a missing note, from the expanded daily template as `seed` → `created` |
+| `fixtures/v1/append/hand-health-check-in-anchored-fallback-lands-before-the-closure.json` | the whole-note `append` with an `after` anchor, when the note's only Health heading is the person's `### Health` → `applied` |
+| `fixtures/v1/append/hand-health-log-creates-the-file-with-its-title.json` | a log line on a missing file, `seed` = `health_log_seed` → `created` |
+| `fixtures/v1/append/hand-health-log-appends-to-the-existing-file.json` | a second line under the first → `applied` |
+| `fixtures/v1/append/hand-health-log-repeated-line-is-a-noop.json` | a line already in the file → `noop` |
+
+`tests/fixtures.rs::health_write_cases_agree_with_the_builder` checks that the check-in writes are
+exactly what `health_section_operation` builds, that the log seed is `health_log_seed`, and that
+every log line parses. V33 §14 gained the two rows for these writes (`daily/<day>.md` under
+`## Health`, `health/log/YYYY-MM.md`).
+

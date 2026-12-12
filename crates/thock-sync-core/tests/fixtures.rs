@@ -17,7 +17,7 @@ use thock_sync_core::{
     MirrorLine, MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig, ReminderState,
     Schedule, Sleep, Task, Vitals, When, Workout, Write, add_id, apply, attach, bedtime_on,
     check_in_day, close, content_hash, cut_text, decision_class, drop_token, effect_present,
-    format_health_log_line, front_matter_date, group, heading_key, health_key,
+    format_health_log_line, front_matter_date, group, heading_key, health_key, health_log_seed,
     health_section_lines, health_section_operation, health_section_versions, is_automatic,
     is_reminder_path, is_syncable_image_path, is_syncable_path, key_check, line_date, line_hash,
     line_tags, mirror_text, normalize_tag, open, parse_check_in, parse_health_log_line,
@@ -1820,6 +1820,25 @@ fn line_hash_of_empty() -> String {
     hex
 }
 
+/// The daily note the V59 check-in write cases start from.
+const HEALTH_DAY: &str = "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n";
+const HEALTH_SLEEP: &str = "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->";
+const HEALTH_VITALS: &str = "- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->";
+
+fn owned_lines(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|text| text.to_string()).collect()
+}
+
+/// The check-in's heading as a write names it: level 2, `ordinal` among the
+/// headings a write naming `Health` matches.
+fn health_heading(ordinal: usize) -> Heading {
+    Heading {
+        text: "Health".into(),
+        level: 2,
+        ordinal,
+    }
+}
+
 /// Cases whose exact output is stated by hand, from the spec's own examples
 /// and the corners the rules exist for.
 fn hand_cases() -> Vec<Spec> {
@@ -2908,6 +2927,175 @@ fn hand_cases() -> Vec<Spec> {
             false,
             "## A\r\n- [x] x\r\n",
         ),
+        // V59 §11.2: the phone's check-in writes, as health_section_operation
+        // builds them.
+        spec(
+            "replace_section",
+            "health-check-in-replaces-the-section-against-a-current-base",
+            Some(HEALTH_DAY),
+            None,
+            w(
+                "health-rs1",
+                "daily/2026-12-11.md",
+                Operation::ReplaceSection {
+                    heading: health_heading(0),
+                    base_hash: section_hash(HEALTH_DAY, &health_heading(0)).unwrap_or_default(),
+                    lines: owned_lines(&[
+                        "",
+                        "- Check-in: nothing unusual",
+                        "- Had: nothing",
+                        "- Answered: 2026-12-11 22:10",
+                    ]),
+                },
+            ),
+            Outcome::Applied,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 22:10\n\n# Daily Closure\n",
+        ),
+        spec(
+            "replace_section",
+            "health-check-in-against-a-stale-base-keeps-both",
+            Some(HEALTH_DAY),
+            None,
+            w(
+                "health-rs2",
+                "daily/2026-12-11.md",
+                Operation::ReplaceSection {
+                    heading: health_heading(0),
+                    // The phone's copy held an older section.
+                    base_hash: "0000000000000000".into(),
+                    lines: owned_lines(&[
+                        "",
+                        "- Check-in: nothing unusual",
+                        "- Had: nothing",
+                        "- Answered: 2026-12-11 22:10",
+                    ]),
+                },
+            ),
+            Outcome::KeptBoth,
+            false,
+            // V34 rule 8's blank line plus the body's own leading blank line:
+            // two, until the next answer replaces the section whole.
+            "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\n\n- Check-in: nothing unusual <!--thock:also-->\n- Had: nothing\n- Answered: 2026-12-11 22:10\n\n# Daily Closure\n",
+        ),
+        spec(
+            "append",
+            "health-check-in-adds-the-section-to-an-existing-note",
+            Some("# 2026-12-11\n\n## Journal\n\n- Long day.\n\n# Daily Closure\n\n## Done\n- x\n"),
+            None,
+            w(
+                "health-ap1",
+                "daily/2026-12-11.md",
+                append_op(
+                    Some(Heading::new("Health")),
+                    &["", "- Check-in: headache", "- Answered: 2026-12-11 21:42"],
+                    Placement::End,
+                    false,
+                    true,
+                ),
+            ),
+            Outcome::SectionAdded,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Done\n- x\n",
+        ),
+        spec(
+            "append",
+            "health-check-in-creates-the-note-from-its-template",
+            None,
+            Some("# 2026-12-11\n\n## Journal\n\n___\n"),
+            w(
+                "health-ap2",
+                "daily/2026-12-11.md",
+                append_op(
+                    Some(Heading::new("Health")),
+                    &["", "- Check-in: headache", "- Answered: 2026-12-11 21:42"],
+                    Placement::End,
+                    false,
+                    true,
+                ),
+            ),
+            Outcome::Created,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n___\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n",
+        ),
+        spec(
+            "append",
+            "health-check-in-anchored-fallback-lands-before-the-closure",
+            Some("# 2026-12-11\n\n## Journal\n\n### Health\n\nMy own prose.\n\n# Daily Closure\n"),
+            None,
+            w(
+                "health-ap3",
+                "daily/2026-12-11.md",
+                Operation::Append {
+                    heading: None,
+                    lines: owned_lines(&[
+                        "",
+                        "## Health",
+                        "",
+                        "- Check-in: nausea",
+                        "- Answered: 2026-12-11 21:30",
+                    ]),
+                    placement: Placement::End,
+                    blank_line_before: false,
+                    create_from_template: false,
+                    after: Some(Anchor {
+                        line_hash: line_hash("My own prose."),
+                        ordinal: 0,
+                    }),
+                },
+            ),
+            Outcome::Applied,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n### Health\n\nMy own prose.\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n# Daily Closure\n",
+        ),
+        // V59 §11.3: the phone's health log writes. The seed is
+        // health_log_seed(path), which the desk hands to apply().
+        spec(
+            "append",
+            "health-log-creates-the-file-with-its-title",
+            None,
+            Some("# Health log 2026-12\n"),
+            w(
+                "health-log1",
+                "health/log/2026-12.md",
+                append_op(None, &[HEALTH_SLEEP], Placement::End, false, true),
+            ),
+            Outcome::Created,
+            false,
+            "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n",
+        ),
+        spec(
+            "append",
+            "health-log-appends-to-the-existing-file",
+            Some(
+                "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n",
+            ),
+            None,
+            w(
+                "health-log2",
+                "health/log/2026-12.md",
+                append_op(None, &[HEALTH_VITALS], Placement::End, false, true),
+            ),
+            Outcome::Applied,
+            false,
+            "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->\n",
+        ),
+        spec(
+            "append",
+            "health-log-repeated-line-is-a-noop",
+            Some(
+                "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->\n",
+            ),
+            None,
+            w(
+                "health-log3",
+                "health/log/2026-12.md",
+                append_op(None, &[HEALTH_VITALS], Placement::End, false, true),
+            ),
+            Outcome::Noop,
+            true,
+            "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->\n",
+        ),
     ];
     // A move whose source is gone leaves the note alone, so its effect is
     // not there to find afterwards either.
@@ -3627,6 +3815,80 @@ fn health_vectors_match() {
                 parsed,
                 "{formatted:?} reads back"
             );
+        }
+    }
+}
+
+/// The V59 write cases (`hand-health-*`) are what the shared builder and
+/// seed produce, so the phone's port can't drift from them.
+#[test]
+fn health_write_cases_agree_with_the_builder() {
+    let case = |relative: &str| -> serde_json::Value { read_json(relative) };
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+    let lines_of = |value: &serde_json::Value| -> Vec<String> {
+        value["write"]["lines"]
+            .as_array()
+            .map(|lines| lines.iter().filter_map(|line| text(line)).collect())
+            .unwrap_or_default()
+    };
+
+    for (relative, kind) in [
+        (
+            "replace_section/hand-health-check-in-replaces-the-section-against-a-current-base.json",
+            "replace_section",
+        ),
+        (
+            "append/hand-health-check-in-adds-the-section-to-an-existing-note.json",
+            "append",
+        ),
+        (
+            "append/hand-health-check-in-creates-the-note-from-its-template.json",
+            "append",
+        ),
+    ] {
+        let case = case(relative);
+        let before = text(&case["before"]);
+        let operation = health_section_operation(before.as_deref(), lines_of(&case))
+            .unwrap_or_else(|error| panic!("{relative}: {error}"));
+        let written: Write = serde_json::from_value(case["write"].clone()).expect(relative);
+        assert_eq!(operation, written.operation, "{relative}");
+        assert_eq!(operation.kind(), kind, "{relative}");
+    }
+
+    // The anchored fallback: the builder's write, given the section's body.
+    let fallback =
+        case("append/hand-health-check-in-anchored-fallback-lands-before-the-closure.json");
+    let body: Vec<String> = lines_of(&fallback).into_iter().skip(2).collect();
+    let operation =
+        health_section_operation(text(&fallback["before"]).as_deref(), body).expect("placed");
+    let written: Write = serde_json::from_value(fallback["write"].clone()).expect("write");
+    assert_eq!(operation, written.operation);
+
+    // After a stale write, the parser takes the later answer.
+    let stale = case("replace_section/hand-health-check-in-against-a-stale-base-keeps-both.json");
+    let after = text(&stale["after"]).expect("after");
+    let entry = parse_health_section(&after).expect("a section");
+    assert_eq!(entry.check_in, Some(CheckIn::NothingUnusual));
+    assert_eq!(
+        health_section_versions(&after).map(|versions| versions.len()),
+        Some(2)
+    );
+
+    // The log file's seed is the core's rule.
+    let created = case("append/hand-health-log-creates-the-file-with-its-title.json");
+    assert_eq!(
+        text(&created["seed"]),
+        health_log_seed("health/log/2026-12.md")
+    );
+    assert_eq!(health_log_seed("health/log/2026-13.md"), None);
+    assert_eq!(health_log_seed("health/2026-12.md"), None);
+    for relative in [
+        "append/hand-health-log-creates-the-file-with-its-title.json",
+        "append/hand-health-log-appends-to-the-existing-file.json",
+        "append/hand-health-log-repeated-line-is-a-noop.json",
+    ] {
+        for line in lines_of(&case(relative)) {
+            assert!(parse_health_log_line(&line).is_some(), "{relative}: {line}");
         }
     }
 }

@@ -1,0 +1,30 @@
+{
+  "name": "health check in adds the section to an existing note",
+  "before": "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n# Daily Closure\n\n## Done\n- x\n",
+  "seed": null,
+  "write": {
+    "v": 1,
+    "client_id": "hand-health-ap1",
+    "path": "daily/2026-12-11.md",
+    "made_at": "2026-10-02T13:58:02Z",
+    "device_id": "c41a2f8e9b7d1c35",
+    "kind": "append",
+    "heading": {
+      "text": "Health",
+      "level": 2,
+      "ordinal": 0
+    },
+    "lines": [
+      "",
+      "- Check-in: headache",
+      "- Answered: 2026-12-11 21:42"
+    ],
+    "placement": "end",
+    "blank_line_before": false,
+    "create_from_template": true
+  },
+  "after": "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Done\n- x\n",
+  "outcome": "section_added",
+  "effect_present_before": false,
+  "effect_present_after": true
+}

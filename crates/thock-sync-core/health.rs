@@ -977,6 +977,17 @@ pub fn health_log_title(month: NaiveDate) -> String {
     format!("# Health log {}", month.format("%Y-%m"))
 }
 
+/// The seed a health log write creates its file from (V59 §11.3): the
+/// title line of `health/log/YYYY-MM.md`, or `None` for any other path. The
+/// desk hands it to `apply` for an `append` with `create_from_template`, as
+/// it hands a daily note its template.
+pub fn health_log_seed(path: &str) -> Option<String> {
+    let name = path.strip_prefix(HEALTH_LOG_DIR)?.strip_prefix('/')?;
+    let month = name.strip_suffix(".md")?;
+    let day = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d").ok()?;
+    (month.len() == 7).then(|| format!("{}\n", health_log_title(day)))
+}
+
 /// The vault-relative log file for the month of `day`.
 pub fn health_log_path(day: NaiveDate) -> String {
     format!("{HEALTH_LOG_DIR}/{}.md", day.format("%Y-%m"))
