@@ -55,6 +55,13 @@ kind   = "file"
 path   = "health/medications.md"
 source = "medications.md"
 
+# Durable health facts the rituals learn; never in memory/, which agents on
+# other computers read.
+[[scaffold]]
+kind   = "file"
+path   = "health/notes.md"
+source = "notes.md"
+
 [[scaffold]]
 kind    = "file"
 path    = "routines/health/conventions.md"

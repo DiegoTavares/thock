@@ -13,6 +13,9 @@ phone.
   table of markers, values, units, ranges and flags.
 - `health/check-in.md`: the symptoms and exposures the person chose to track.
 - The daily note's `## Health` section is the check-in itself; the timeline already has it.
+- `health/notes.md`: durable facts about the person's health that earlier sessions learned, one
+  dated line each with its source. Read it with the timeline; it is where such facts go instead
+  of `memory/`.
 
 ## How a day reads
 
@@ -37,6 +40,7 @@ phone.
   doesn't ask about exposures or medication: treat both as unknown.
 - `Missed:` lists medications expected that day and not taken. Medication taken as needed is
   never missed.
+- A day with no `Check-in:` line at all is today, not answered yet.
 - `Tagged:` lines are the person's own words from any note, with a link to where they wrote
   them. `Exam:` lines name an exam and its flagged values.
 - Values are keys: `brain-fog` is the symptom the person called "Brain fog".
@@ -49,7 +53,7 @@ phone.
    week before (several short nights, no exercise, a new medication).
 3. Look for **absence**: no workout in N days, a medication missed, sleep shorter than the
    person's usual.
-4. Cite the dates you used, as links to the days (`2026-12-10`, `2026-12-11`).
+4. Cite the dates you used, written as plain dates (2026-12-10, 2026-12-11).
 5. Say when the record is too thin to tell: few check-ins, many `none` days, no sleep data.
    A guess dressed as a finding is worse than "I can't tell from this".
 6. Report patterns in the person's own records. **Never diagnose and never recommend a
@@ -59,5 +63,9 @@ phone.
 ## What never leaves the desk
 
 Never pass health content to `remember`, `note_today`, or any tool that sends text off this
-computer. Health stays in `health/`, in the `## Health` sections and in the tagged lines,
-where the person put it.
+computer. Never write it into `memory/` (agents on other computers read it): a durable health
+fact goes to `health/notes.md`, appended as one dated line with its source. In a review or a
+Daily Closure, a health line appears only under `## Health tags` (or a done task copied with its
+tag), and Week Review's `### Health`. Those two headings stay in English whatever the vault's
+language. Health stays in `health/`, in the `## Health` sections and in the tagged lines, where
+the person put it.

@@ -157,6 +157,7 @@ routines/health/skills/import-exam.md
 routines/health/skills/setup-health.md   onboarding
 health/check-in.md
 health/medications.md
+health/notes.md                      durable health facts the rituals learn (§9.1)
 health/exams/
 health/log/
 health/timeline/
@@ -412,6 +413,10 @@ With the Routine enabled, Wrap Today / Wrap Yesterday gain one step, described i
   `#health/alcohol` ``). The backticks keep the list from being tagged lines itself, so the index
   and the timeline count each line once.
 - If the day has no check-in, say so in `## Suggestions`; don't ask the check-in questions.
+- Never restate a health line elsewhere in the closure; a done task about health is copied into
+  `## Done` with its tag (the timeline shows the words once). `## Health tags` and Week Review's
+  `### Health` stay in English whatever the vault's language, because the wall finds them by name.
+- A key that doesn't start with a letter can't be a tag segment; Wrap uses bare `#health` for it.
 
 Week Review gains a short `### Health` paragraph, last in its review, built from the week's
 timeline sections, under the same "if the Routine exists" condition. (`###`, so it stays inside the
@@ -455,7 +460,10 @@ causes (the day before, the week before) and for **absence** (no workout in N da
 missed); that `Check-in: none` is unknown, never fine; to cite the dates it used; to say when the
 record is too thin to tell; never to diagnose or recommend treatment, and to say plainly when
 something sounds like it needs a clinician; and never to pass health content to `remember`,
-`note_today` or any tool that leaves the desk.
+`note_today` or any tool that leaves the desk, nor to write it into `memory/`, which agents on
+other computers read. When `routines/health/` exists, Reflect and Rebuild Memory never file health
+into `memory/`; a durable health fact goes to `health/notes.md` instead, appended as one dated
+line with its source, and walled by its path.
 
 ### 9.2 Health Check (ritual)
 

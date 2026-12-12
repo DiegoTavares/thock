@@ -41,6 +41,10 @@ way they did in life.
 
 ## The walk
 
+Reflect's ground rules apply to every chunk, **Health stays out of memory**
+included: with the Health Routine, a durable health fact goes to
+`health/notes.md` as a dated line, never to `memory/`.
+
 For each chunk of up to **14 days** of daily notes, oldest first:
 
 1. Read the chunk's daily notes and any weekly note whose week falls in it.

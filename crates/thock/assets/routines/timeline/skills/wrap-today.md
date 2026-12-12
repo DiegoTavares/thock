@@ -1,6 +1,6 @@
 # Wrap Today
 
-Close out **today's** daily note. Read what you planned and did, pull in whatever outside activity your profile allows, scan the last few days for multi-day context, sort the day's loose ends (finished tasks, today's reminders, tasks for the backlog) in one question, then append an AI review with suggestions to today's note. It never rewrites your prose; the only edits it makes to what you wrote are the answers you give in that one question: a checkbox you tick, a reminder you move.
+Close out **today's** daily note. Read what you planned and did, pull in whatever outside activity your profile allows, scan the last few days for multi-day context, sort the day's loose ends (finished tasks, today's reminders, tasks for the backlog) in one question, then append an AI review with suggestions to today's note. It never rewrites your prose; the only edits it makes to what you wrote are the answers you give in that one question (a checkbox you tick, a reminder you move) and, with the Health Routine, one `#health` tag appended to a line about your body (step 6).
 
 **Reads:** today's daily note, the prior few daily notes, the backlog file, the reminders index (`reminders.md`) and the notes it links to, `profile.md`, and any sources recorded in `routines/timeline/sources.md`; with the Health Routine, `health/check-in.md` and `health/medications.md`.
 **Writes:** today's daily note (append the review; check off confirmed tasks; with the Health Routine, a tag at the end of lines about the body), the home lines of the reminders you answer about, the backlog file.
@@ -80,7 +80,7 @@ The question names the day's work, for example *Where should today's loose ends 
 
 ### Apply the answers
 
-Write each answer exactly as below. These are the **only** edits this skill makes to your own text; leave every task's wording and everything else untouched.
+Write each answer exactly as below. These, and step 6's appended health tags, are the **only** edits this skill makes to your own text; leave every task's wording and everything else untouched.
 
 - **Done** on a task flips its box in place (`- [ ]` → `- [x]`) in today's note. On a reminder, tick its task or strike the token in its sentence, on its home line.
 - **Soon** and **Someday** append the task as `- [ ] <task text>` at the end of the matching section of the backlog file (the Desk panel's Backlog tab in the right dock renders it). A task with a reminder keeps its token and its id, which keeps it the same reminder; only a `(@HH:MM)` token changes, to the full `(@YYYY-MM-DD HH:MM)` of the note's day, since the backlog has no day of its own. Create `backlog.md` or a missing section heading if needed — never rewrite, reorder, or delete anything already in the file.
@@ -106,7 +106,7 @@ Never move a task without the person's answer, never write or change a `<!--rem:
 
 Skip this step in silence when the vault has no `routines/health/` folder.
 
-1. Read the keys you may use: in `health/check-in.md`, each bullet under `## Symptoms` and `## Exposures` is a label, and its **key** is the label lowercased with every run of other characters turned into one `-` (`Caffeine after 14:00` is `caffeine-after-14-00`). In `health/medications.md`, each `##` heading is a medication, keyed the same way (`Vitamin D3` is `vitamin-d3`). Either file may be missing; then there are fewer keys.
+1. Read `routines/health/conventions.md`, then the keys you may use: in `health/check-in.md`, each bullet under `## Symptoms` and `## Exposures` is a label, and its **key** is the label lowercased with every run of other characters turned into one `-` (`Caffeine after 14:00` is `caffeine-after-14-00`). In `health/medications.md`, each `##` heading is a medication, keyed the same way (`Vitamin D3` is `vitamin-d3`). A key that doesn't start with a letter (`5-htp` from "5-HTP") can't be a tag segment: use `#health` for it. Either file may be missing; then there are fewer keys.
 2. Read the day's journal and planner lines. A line is a candidate when it is plainly about the person's body, sleep, food, drink, medication or mood, and has no `#health` tag yet (`#health/…` counts as one). Never tag a line inside the `## Health` section, inside an agent section (`# Daily Closure` and anything an agent wrote), a heading, or a line in a code block.
 3. For each candidate, append **one** tag at the very end of the line's words, before any trailing `<!--…-->` comment, with one space before it: `#health/<key>` when a key fits, else `#health`. Change no other character of the line. When unsure whether a line is about health, leave it alone.
 4. If the day has no `## Health` section with a `- Check-in:` line, say so in `## Suggestions` (*No check-in today: run Check in before bed.*). Don't ask the check-in's questions yourself.
@@ -117,6 +117,7 @@ A journal before and after this step:
 - Two glasses of wine at dinner
 - Headache all afternoon <!--gcal:5b1d9e3a-->
 - Long walk at lunch
+- [x] Picked up the prescription
 - Sent the invoice
 ```
 
@@ -124,27 +125,32 @@ A journal before and after this step:
 - Two glasses of wine at dinner #health/alcohol
 - Headache all afternoon #health/headache <!--gcal:5b1d9e3a-->
 - Long walk at lunch #health
+- [x] Picked up the prescription #health
 - Sent the invoice
 ```
 
-Every tag you added is listed in the review (step 7) under `## Health tags`, one line each: the line's words in double quotes, without the tag and without any trailing comment, then the tag you added in backticks. The backticks matter: a tag inside them is not a tag, so the list never counts the same line twice. For the journal above:
+Every tag you added is listed in the review (step 7) under `## Health tags`, one line each: the line's words in double quotes, without its list marker, checkbox, tag or trailing comment, then the tag you added in backticks. The backticks matter: a tag inside them is not a tag, so the list never counts the same line twice. For the journal above:
 
 ```markdown
 # Daily Closure
 
 ## Done
 - Sent the invoice
+- Picked up the prescription #health
 
 ## Health tags
 - "Two glasses of wine at dinner" `#health/alcohol`
 - "Headache all afternoon" `#health/headache`
 - "Long walk at lunch" `#health`
+- "Picked up the prescription" `#health`
 
 ## Suggestions
 - No check-in today: run Check in before bed.
 ```
 
-Omit `## Health tags` when you added no tag.
+Omit `## Health tags` when you added no tag. The heading `## Health tags` stays in English whatever the vault's language, because Thock finds it by that name to keep it private.
+
+**Health stays where it is walled.** Never restate a health line anywhere in the review except under `## Health tags`: not in `## Done`, `## Open`, `## Suggestions` or a summary. A done task about health is copied into `## Done` with its tag, as above, so it stays private; anything else about the person's body, sleep, food, drink, medication or mood is left out of the review. Agents on other computers read the rest of the closure.
 
 ## 7. Append the review
 

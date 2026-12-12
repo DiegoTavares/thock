@@ -61,6 +61,9 @@ last 30 days of the timeline, your medications and your latest exams, and answer
 lines with the evidence and the dates. `routines/health/conventions.md` is how every agent
 in this vault reasons about your health. It is a file you can open and edit.
 
+`health/notes.md` is where your rituals keep durable facts about your health ("headaches tend
+to follow short nights"), one dated line each. Thock never keeps them in `memory/`.
+
 ## Privacy
 
 Your health records stay on your own devices. Agents on this computer and Ask on your phone

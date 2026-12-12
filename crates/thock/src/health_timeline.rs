@@ -422,12 +422,16 @@ impl Day {
 
         let mut tagged: Vec<&TaggedLine> = self.tagged.iter().collect();
         tagged.sort_by(|left, right| left.path.cmp(&right.path).then(left.line.cmp(&right.line)));
+        // Wrap copies a done health task into the Daily Closure with its
+        // tag; the day shows the words once.
+        let mut seen: Vec<&str> = Vec::new();
         for line in tagged {
-            lines.push(format!(
-                "- Tagged: {} · [[{}]]",
-                strip_marker(&line.text),
-                note_link(&line.path)
-            ));
+            let words = strip_marker(&line.text);
+            if seen.contains(&words) {
+                continue;
+            }
+            seen.push(words);
+            lines.push(format!("- Tagged: {words} · [[{}]]", note_link(&line.path)));
         }
         lines
     }
@@ -1350,8 +1354,10 @@ mod tests {
         let mut current: Option<String> = None;
         for line in text[start..].lines() {
             match (&mut current, line.trim_end()) {
-                (None, fence) if fence.starts_with("```") => current = Some(String::new()),
-                (Some(block), "```") => {
+                (None, fence) if fence.trim_start().starts_with("```") => {
+                    current = Some(String::new())
+                }
+                (Some(block), fence) if fence.trim_start() == "```" => {
                     blocks.push(std::mem::take(block));
                     current = None;
                 }
@@ -1407,10 +1413,10 @@ mod tests {
             let comments = thock_sync_core::trailing_comments_start(old);
             let expected = format!("{} #{tag}{}", &old[..comments], &old[comments..]);
             assert_eq!(new, expected);
-            let words = old[..comments].trim_start_matches("- ").to_string();
+            let words = strip_marker(&old[..comments]).to_string();
             added.push((words, format!("#{tag}")));
         }
-        assert_eq!(added.len(), 3);
+        assert_eq!(added.len(), 4);
 
         // The closure lists exactly those, in the shape above, and none of
         // its lines is itself a tagged line or the check-in.
@@ -1431,7 +1437,11 @@ mod tests {
         assert_eq!(listed, added);
         let note = format!("{after}\n{closure}");
         let tagged = thock_sync_core::parse_note_tags(&note, "daily/2026-12-11.md", &daily);
-        assert_eq!(tagged.len(), 3, "only the journal's lines carry tags");
+        assert_eq!(
+            tagged.len(),
+            5,
+            "the journal's four lines, and the done task copied with its tag"
+        );
         assert_eq!(parse_health_section(&note), None);
         let months = render_timeline(
             &Sources {
@@ -1455,7 +1465,7 @@ mod tests {
             months["health/timeline/2026-12.md"]
                 .matches("- Tagged:")
                 .count(),
-            3
+            4
         );
         // Through the bridge, the closure keeps its other sections and loses
         // the list.
@@ -1468,6 +1478,38 @@ mod tests {
         for (words, _) in &added {
             assert!(!walled.contains(words.as_str()), "{walled}");
         }
+        assert!(walled.contains("- Sent the invoice\n"), "{walled}");
+        // Thock finds both headings by their English names.
+        assert!(skill.contains(
+            "The heading `## Health tags` stays in English whatever the vault's language"
+        ));
+        let review = include_str!("../assets/routines/timeline/skills/week-review.md");
+        assert!(
+            review.contains(
+                "the heading `### Health` stays in English whatever the vault's language"
+            )
+        );
+        assert_eq!(
+            thock_bridge::HealthWall::note(
+                "# AI Week Review\n\n### Health\n\nThree migraines.\n\n### Reading\n- a book\n"
+            ),
+            "# AI Week Review\n\n### Reading\n- a book\n"
+        );
+    }
+
+    #[test]
+    fn reflect_keeps_health_where_the_wall_stands() {
+        let reflect = include_str!("../assets/skills/reflect.md");
+        let blocks = fenced_blocks(reflect, "- **Health stays out of memory.**");
+        let line = blocks.first().expect("the rule shows the line it writes");
+        assert!(reflect.contains("`health/notes.md`"));
+        assert!(thock_bridge::HealthWall::hides_path("health/notes.md"));
+        // Filed into memory/ instead, untagged, the same line would cross.
+        assert_eq!(thock_bridge::HealthWall::note(line), *line);
+        let rebuild = include_str!("../assets/skills/rebuild-memory.md");
+        assert!(rebuild.contains("**Health stays out of memory**"));
+        let conventions = include_str!("../assets/routines/health/conventions.md");
+        assert!(conventions.contains("`health/notes.md`"));
     }
 
     #[test]

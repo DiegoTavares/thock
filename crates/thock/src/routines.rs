@@ -113,6 +113,7 @@ pub(crate) const HEALTH_CONVENTIONS: &str =
     include_str!("../assets/routines/health/conventions.md");
 const HEALTH_CHECK_IN_SEED: &str = include_str!("../assets/routines/health/check-in.md");
 const HEALTH_MEDICATIONS_SEED: &str = include_str!("../assets/routines/health/medications.md");
+const HEALTH_NOTES_SEED: &str = include_str!("../assets/routines/health/notes.md");
 const HEALTH_CHECK_SKILL: &str = include_str!("../assets/routines/health/skills/health-check.md");
 pub(crate) const HEALTH_IMPORT_EXAM_SKILL: &str =
     include_str!("../assets/routines/health/skills/import-exam.md");
@@ -1211,6 +1212,7 @@ pub fn catalog() -> Result<Vec<CatalogRoutine>> {
                 ("conventions.md", HEALTH_CONVENTIONS),
                 ("check-in.md", HEALTH_CHECK_IN_SEED),
                 ("medications.md", HEALTH_MEDICATIONS_SEED),
+                ("notes.md", HEALTH_NOTES_SEED),
                 ("skills/health-check.md", HEALTH_CHECK_SKILL),
                 ("skills/import-exam.md", HEALTH_IMPORT_EXAM_SKILL),
                 ("skills/setup-health.md", HEALTH_SETUP_SKILL),
@@ -2611,6 +2613,7 @@ mod tests {
             "routines/health/skills/import-exam.md",
             "routines/health/skills/setup-health.md",
             "health/medications.md",
+            "health/notes.md",
         ] {
             assert!(root.path().join(path).is_file(), "{path} was not written");
         }
@@ -4215,7 +4218,8 @@ open = "weekly/site/index.html"
         for expected in [
             "**Done**, **Tomorrow 09:00**, **Next week**, **Drop**, **Leave**",
             "`tomorrow_at` (09:00 by default)",
-            "These are the **only** edits this skill makes to your own text",
+            "These, and step 6's appended health tags, are the **only** edits this skill makes to \
+             your own text",
         ] {
             assert!(
                 TIMELINE_WRAP_TODAY_SKILL.contains(expected),
