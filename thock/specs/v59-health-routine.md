@@ -498,15 +498,29 @@ tool:
 - The wall is always on, whether or not the Routine is enabled: a disabled Routine leaves its
   files behind, and the Phase 1 `tagged` refusal was already unconditional. There is no setting
   to lower it in V59.
-- As built: a section is any heading whose V26 key is `health` or `health tags`, at any level
-  (Week Review's `### Health` included), through the line before the next heading of the same or
-  a higher level. Lines are decided by the note's own tag parse (`note_tags`). Paths compare
-  without case. A walled `read` answers with the missing-note sentence. `memory/index.md` is
-  walled in `context` and `memory_index` too. The search index walls each note inside
-  `SearchIndex::upsert`, so search, `recent`, snippets and `[[link]]` resolution all see walled
-  text. `remember` and `note_today` refuse through `check_fact`, which the client's dispatch also
-  runs before queueing a write offline. `tagged` also drops a line in a walled note or in a Health
-  section (the note read from disk, plus the index's nearest heading for unsaved text).
+- **The wall fails closed.** It does not trust the Markdown parse the editor and the tag index
+  use: what the parse can't see (a fence, an HTML comment, text taken for front matter) still
+  counts.
+  - A section starts at any line shaped like a heading (indented, quoted, in a list item, setext,
+    inside a fence or a comment) whose text reads `Health` or `Health tags` (V26 key, any level),
+    and at a heading the parse recognises that carries a health tag. It runs to the next heading
+    the parse recognises at the same or a higher level, else to the end of the note.
+  - A line that carries `#health` (or a tag below it) by the note's parse, read alone, or as
+    bare text at a tag boundary (inside code too), or that links into a walled path (a reminder
+    mirror line, an index link), is removed with its whole block: its list item with continuation
+    lines and children, or its paragraph.
+  - Paths compare without case and without invisible characters, and `read` (tool and resource)
+    resolves links inside the vault before deciding, so a link into `health/` answers as missing.
+    A walled `read` answers with the missing-note sentence.
+  - `memory/index.md` is walled in `context` and `memory_index` too. The search index walls each
+    note inside `SearchIndex::upsert`, so search, `recent`, snippets and `[[link]]` resolution all
+    see walled text.
+  - `remember` and `note_today` refuse a health tag and any `<!--` or `-->` (a comment would hide
+    the lines below it) through `check_fact`, which the client's dispatch also runs before queueing
+    a write offline.
+  - `tagged` also drops a line in a walled note (resolving links) or in a walled block of its
+    note, judged against the text the index read (the open buffer when there is one); a note it
+    can't read has its lines left out.
 - **Tests:** one per tool, each with a note holding a `## Health` section, a tagged line in the
   journal, and a file under `health/`, asserting none of the three appears in the output; plus
   a search for a word that appears only in walled text returning nothing.
