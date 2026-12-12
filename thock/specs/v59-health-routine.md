@@ -674,16 +674,16 @@ doesn't start before that.
 - [x] Health tag refusal in the bridge `tagged` tool (§5.4, §10)
 
 **Phase 2: the Routine on the desk**
-- [ ] Routine in the catalog with manifest, docs, three skills, scaffold (§6)
-- [ ] `health.rs` in `thock-sync-core`: check-in definition, medications, `## Health` section,
+- [x] Routine in the catalog with manifest, docs, three skills, scaffold (§6)
+- [x] `health.rs` in `thock-sync-core`: check-in definition, medications, `## Health` section,
       log lines; fixtures for each (§6.1–§6.4)
-- [ ] Health timeline with rebuild action (§7)
-- [ ] Check-in sheet with keystroke tests, including vim motions (§8.1)
-- [ ] `ToggleHealthTag` with keymaps on macOS and Linux (§8.2)
-- [ ] Wrap and Week Review sections; a test parsing what Wrap is told to write (§8.3)
-- [ ] Bedtime prompt and missed-day offer (§8.4)
-- [ ] `conventions.md`, Health Check, Import Exam (with its format test), Set Up Health (§9)
-- [ ] The bridge wall with a test per tool (§10)
+- [x] Health timeline with rebuild action (§7)
+- [x] Check-in sheet with keystroke tests, including vim motions (§8.1)
+- [x] `ToggleHealthTag` with keymaps on macOS and Linux (§8.2)
+- [x] Wrap and Week Review sections; a test parsing what Wrap is told to write (§8.3)
+- [x] Bedtime prompt and missed-day offer (§8.4)
+- [x] `conventions.md`, Health Check, Import Exam (with its format test), Set Up Health (§9)
+- [x] The bridge wall with a test per tool (§10)
 
 **Phase 3: the phone**
 - [ ] Swift ports of the tag and health grammars passing the shared fixtures
