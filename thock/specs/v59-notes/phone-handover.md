@@ -144,8 +144,10 @@ The tag grammar from Phase 1 (`tags.json`) is unchanged.
     `lines`, `placement: end`, `blank_line_before: false`, `create_from_template: true`.
   - When the note has only a `Health` heading at another level, the write is `append` with
     heading `null` of `["", "## Health", …lines]`, carrying an `after` anchor on the last line
-    before `# Daily Closure` (none, so the end of the note, when there is no closure or that
-    line is in a fence or ends a comment).
+    before `# Daily Closure`. There is no anchor, so the section goes at the end of the note, when
+    there is no closure, or when that line is in a fence, closes a comment opened on an earlier
+    line, or is only a comment. A line with words and a trailing comment (`- [ ] call
+    <!--rem:…-->`) is an ordinary anchor.
   - When the placed note can't be read back (an unclosed code fence), both functions return
     `HealthPlacementError::Unreachable(line)`, and the phone should show that reason, as the
     desk does.
@@ -189,6 +191,8 @@ From review round 2 ("Notes for Phase 3"):
 From review round 3:
 
 - The fallback placement goes to the end of the note when the last line before
-  `# Daily Closure` is inside a fence or ends a comment. Two `build` vectors pin it.
+  `# Daily Closure` is inside a fence, closes a comment opened on an earlier line, or is only a
+  comment; a line with words and a trailing comment is an ordinary anchor (round 4). Four
+  `build` vectors pin it.
 - Not verified on any machine yet: the Swift and Go suites. The Phase 1 and Phase 2 work ran on a
   Linux desk without `swift` or Go.

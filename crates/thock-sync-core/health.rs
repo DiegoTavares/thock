@@ -424,10 +424,15 @@ fn before_agent_section(document: &Document) -> Option<Anchor> {
             .get(*index)
             .is_some_and(|line| !line.is_blank())
     })?;
-    let in_comment = document
-        .lines
-        .get(last_content)
-        .is_some_and(|line| line.text.trim_end().ends_with("-->"));
+    // A comment block: a line that closes a comment opened on an earlier
+    // line, or a line that is nothing but a comment. A line with words and
+    // a trailing comment (`- [ ] call <!--rem:…-->`) is an ordinary anchor.
+    let in_comment = document.lines.get(last_content).is_some_and(|line| {
+        let text = line.text.trim_end();
+        let closes_earlier = text.ends_with("-->") && !text.contains("<!--");
+        let only_comment = text[..trailing_comments_start(text)].trim().is_empty();
+        closes_earlier || only_comment
+    });
     if protected.get(last_content).copied().unwrap_or(false) || in_comment {
         return None;
     }

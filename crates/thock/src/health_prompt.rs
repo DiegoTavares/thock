@@ -439,8 +439,17 @@ impl HealthPrompt {
     }
 
     fn decide(&mut self, reading: Reading, today: NaiveDate, cx: &mut Context<Self>) {
+        // An answered prompt that bedtime is about to replace is replaced in
+        // place: putting it away first would queue a dismiss that removes
+        // the new prompt (same notification id) right after it shows.
+        let mut bedtime_shown = false;
         if reading.pending_answered {
-            self.clear_pending(cx);
+            if reading.bedtime {
+                bedtime_shown = self.deliver(Ask::Bedtime(today), cx);
+            }
+            if !bedtime_shown {
+                self.clear_pending(cx);
+            }
         }
         let yesterday = today - Days::days(1);
         if reading.missed_answered {
@@ -450,7 +459,7 @@ impl HealthPrompt {
         if reading.missed && self.deliver(Ask::MissedDay(yesterday), cx) {
             return;
         }
-        if reading.bedtime {
+        if reading.bedtime && !bedtime_shown {
             self.deliver(Ask::Bedtime(today), cx);
         }
     }
@@ -1046,6 +1055,39 @@ mod tests {
         setup.cx.simulate_keystrokes("ctrl-alt-shift-z");
         advance(&mut setup, 5);
         assert_eq!(asking(&mut setup), None);
+    }
+
+    #[gpui::test]
+    async fn a_hand_check_in_for_yesterday_at_bedtime_keeps_the_bedtime_prompt(
+        cx: &mut TestAppContext,
+    ) {
+        start(cx, "2026-12-12 09:00", false);
+        let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 1);
+        assert_eq!(asking(&mut setup), Some(Ask::MissedDay(day("2026-12-11"))));
+        // Yesterday is answered by hand within the minute bedtime comes due,
+        // so one check sees both.
+        cx.update(|cx| {
+            TestClock::install(at("2026-12-12 21:29"), cx);
+        });
+        setup
+            .fs
+            .atomic_write(
+                setup.root.join("daily/2026-12-11.md"),
+                "# Fri\n\n## Health\n\n- Check-in: nothing unusual\n- Answered: 2026-12-12 21:29\n"
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+        advance(&mut setup, 1);
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-12"))));
+        advance(&mut setup, 3);
+        assert_eq!(
+            asking(&mut setup),
+            Some(Ask::Bedtime(day("2026-12-12"))),
+            "nothing dismisses it afterwards"
+        );
     }
 
     #[gpui::test]

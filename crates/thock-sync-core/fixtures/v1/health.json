@@ -1378,6 +1378,52 @@
       "refused_line": null
     },
     {
+      "name": "a multi-line comment last before the Daily Closure: the section goes at the end",
+      "note": "# Fri\n\n### Health\n\n<!-- mine\nstill mine -->\n\n# Daily Closure\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "# Fri\n\n### Health\n\n<!-- mine\nstill mine -->\n\n# Daily Closure\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n",
+      "refused_line": null
+    },
+    {
+      "name": "a task with a trailing comment last before the Daily Closure anchors as usual",
+      "note": "# Fri\n\n### Health\n\n- [ ] call the clinic <!--rem:abcdefabcdef-->\n\n# Daily Closure\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "# Fri\n\n### Health\n\n- [ ] call the clinic <!--rem:abcdefabcdef-->\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n# Daily Closure\n",
+      "refused_line": null
+    },
+    {
       "name": "a level-3 Health and no Daily Closure: the section goes at the end",
       "note": "# Fri\n\n## Journal\n\n### Health\n\nMy own prose.\n",
       "seed": null,

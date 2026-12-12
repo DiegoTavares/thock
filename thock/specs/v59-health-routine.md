@@ -255,7 +255,8 @@ each answer.
   `### Health` inside the journal) is the person's prose and is never read or rewritten. When a note
   has only such a heading, the check-in's section is added by a whole-note `append` anchored on the
   last line before `# Daily Closure` (at the end when there is none, or when that line is inside a
-  fence or ends a comment, which an anchor above would pull into the check-in's section), because a
+  fence, closes a comment opened above it, or is only a comment, which an anchor above would pull
+  into the check-in's section; a line with words and a trailing comment anchors as usual), because a
   write naming `Health` would otherwise land in the person's section.
 - Values are read as keys (`Headache, Brain fog` reads as `headache, brain-fog`).
 - Everything else in the section (`- Asked:` lines, prose, a subsection, a fenced block) is kept
