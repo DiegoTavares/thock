@@ -976,6 +976,25 @@
       }
     },
     {
+      "name": "blank lines around a known line inside the block become one",
+      "note": "## Health\n\nFelt odd.\n\n- Check-in: headache\n\nMore.\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": [
+          "Felt odd.",
+          "",
+          "More."
+        ]
+      }
+    },
+    {
       "name": "Answered with seconds or a T is an unknown line",
       "note": "## Health\n- Answered: 2026-12-11 21:42:10\n- Answered: 2026-12-11T21:42\n",
       "versions": 1,
@@ -1290,7 +1309,7 @@
       "refused_line": null
     },
     {
-      "name": "a level-3 Health in the journal is left alone; the section goes at the end",
+      "name": "a level-3 Health in the journal is left alone; the section goes before the Daily Closure",
       "note": "# Fri\n\n## Journal\n\n### Health\n\nMy own prose.\n\n# Daily Closure\n",
       "seed": null,
       "entry": {
@@ -1309,7 +1328,61 @@
         "- Answered: 2026-12-11 21:30"
       ],
       "operation": "append",
-      "result": "# Fri\n\n## Journal\n\n### Health\n\nMy own prose.\n\n# Daily Closure\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n",
+      "result": "# Fri\n\n## Journal\n\n### Health\n\nMy own prose.\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n# Daily Closure\n",
+      "refused_line": null
+    },
+    {
+      "name": "a level-3 Health and no Daily Closure: the section goes at the end",
+      "note": "# Fri\n\n## Journal\n\n### Health\n\nMy own prose.\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "# Fri\n\n## Journal\n\n### Health\n\nMy own prose.\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n",
+      "refused_line": null
+    },
+    {
+      "name": "prose above the known lines moves below them with one blank line",
+      "note": "## Health\n\nFelt odd.\n\n- Check-in: headache\n\nMore.\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": [
+          "Felt odd.",
+          "",
+          "More."
+        ]
+      },
+      "lines": [
+        "",
+        "- Check-in: headache",
+        "- Answered: 2026-12-11 21:30",
+        "",
+        "Felt odd.",
+        "",
+        "More."
+      ],
+      "operation": "replace_section",
+      "result": "## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:30\n\nFelt odd.\n\nMore.\n",
       "refused_line": null
     },
     {
@@ -1542,6 +1615,43 @@
     },
     {
       "line": "- 2026-12-11 vitals rhr +5",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 sleep 23:00–07:00 asleep 7h00 deep",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 sleep 23:00–07:00 asleep 7h00 asleep 6h30",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": null,
+        "sleep": {
+          "start": "23:00",
+          "end": "07:00",
+          "asleep": 390,
+          "deep": null,
+          "rem": null,
+          "core": null,
+          "awake": null
+        }
+      },
+      "formatted": "- 2026-12-11 sleep 23:00–07:00 asleep 6h30"
+    },
+    {
+      "line": "- 2026-12-11 sleep 23:00–07:00 asleep 80000000h00",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 vitals steps 4294967296",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 workout run 07:00 4294967296min",
       "parsed": null,
       "formatted": null
     },

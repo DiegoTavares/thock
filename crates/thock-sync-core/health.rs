@@ -9,10 +9,11 @@ use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, 
 
 use crate::apply::{CONFLICT_MARKER, apply};
 use crate::markdown::{
-    Document, HeadingLine, heading_key, section_hash, strip_checkbox, strip_list_marker,
+    Document, HeadingLine, heading_key, line_hash, normalize_line, section_hash, strip_checkbox,
+    strip_list_marker,
 };
 use crate::reminder::{parse_clock, parse_iso_date, trailing_comments_start};
-use crate::write::{Heading, Operation, Write};
+use crate::write::{Anchor, Heading, Operation, Write};
 
 /// The heading a check-in owns in the daily note.
 pub const HEALTH_HEADING: &str = "Health";
@@ -403,6 +404,35 @@ fn health_heading_matches(headings: &[HeadingLine]) -> Vec<&HeadingLine> {
         .collect()
 }
 
+/// The line a whole-note `append` lands after to sit where a new `## Health`
+/// heading would (V34 rule 4): the last line with words before the first
+/// level-1 heading that is not the note's first (`# Daily Closure`). `None`
+/// when there is no such heading, so the append goes at the end.
+fn before_agent_section(document: &Document) -> Option<Anchor> {
+    let headings = document.headings();
+    let first_row = headings.first()?.index;
+    let agent = headings
+        .iter()
+        .find(|heading| heading.level == 1 && heading.index != first_row)?;
+    let named = |text: &str| !normalize_line(text).is_empty();
+    let candidates: Vec<(usize, &str)> = document
+        .matchable(&document.whole())
+        .into_iter()
+        .filter(|(index, text)| *index < agent.index && named(text))
+        .collect();
+    let (_, anchor) = *candidates.last()?;
+    let hash = line_hash(anchor);
+    let ordinal = candidates
+        .iter()
+        .filter(|(_, text)| line_hash(text) == hash)
+        .count()
+        - 1;
+    Some(Anchor {
+        line_hash: hash,
+        ordinal,
+    })
+}
+
 /// The note's `## Health` check-in, or `None` when the note has no such
 /// heading. When sync kept two versions of the section (`<!--thock:also-->`
 /// on the first line of the second), the one with the later `Answered:` wins,
@@ -466,8 +496,13 @@ pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
         };
         let is_protected = protected.get(index).copied().unwrap_or(false);
         if line.is_blank() {
+            // Blank lines on both sides of a known line would meet once it
+            // moves out of the block; one is kept.
             if let Some(entry) = versions.last_mut()
-                && !entry.other.is_empty()
+                && entry
+                    .other
+                    .last()
+                    .is_some_and(|last| !last.trim().is_empty() || is_protected)
             {
                 entry.other.push(line.text.clone());
             }
@@ -638,9 +673,10 @@ fn place(
                 lines,
             }
         }
-        _ if document
-            .as_ref()
-            .is_some_and(|document| !health_heading_matches(&document.headings()).is_empty()) =>
+        (_, None)
+            if document.as_ref().is_some_and(|document| {
+                !health_heading_matches(&document.headings()).is_empty()
+            }) =>
         {
             let mut section = vec![String::new(), format!("## {HEALTH_HEADING}")];
             section.extend(lines);
@@ -650,7 +686,7 @@ fn place(
                 placement: Default::default(),
                 blank_line_before: false,
                 create_from_template: false,
-                after: None,
+                after: document.as_ref().and_then(before_agent_section),
             }
         }
         _ => Operation::Append {
@@ -846,7 +882,11 @@ fn parse_duration(token: &str) -> Option<u32> {
     if minutes >= 60 {
         return None;
     }
-    Some(hours.parse::<u32>().ok()? * 60 + minutes)
+    hours
+        .parse::<u32>()
+        .ok()?
+        .checked_mul(60)?
+        .checked_add(minutes)
 }
 
 /// `412` → `6h52`.

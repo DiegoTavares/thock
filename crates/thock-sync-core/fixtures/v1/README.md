@@ -254,7 +254,8 @@ The rules as the vectors pin them:
   key without case), each read once. A repeat, an unreadable `Answered:` (seconds and a `T` are
   unreadable), an indented line, any line in a fence, and every other line is **unknown**. Unknown
   lines form one block, kept as written with the blank lines between them; blank lines before and
-  after the block are dropped.
+  after the block are dropped, and two blank lines that meet because a known line between them
+  left the block become one (blank lines inside a fence are kept as they are).
 - Values are folded to keys with the key rule, each once (`Headache, Brain fog, headache` reads as
   `headache, brain-fog`). An empty `Check-in:` is no symptoms.
 - A line ending in ` <!--thock:also-->` (the conflict marker removed before reading) starts a new
@@ -271,8 +272,10 @@ The rules as the vectors pin them:
   section and before the first level-1 heading that is not the note's first (`# Daily Closure`), or
   at the end of the note; the Daily Closure's own `## Health tags` is a different heading. When the
   note has no level-2 check-in but has a `Health` heading at another level that the write would
-  reach, the write is an `append` with heading `null` of `["", "## Health", …lines]`, at the end of
-  the note. The placed note is read back; when the section isn't found there (it landed inside a
+  reach, the write is an `append` with heading `null` of `["", "## Health", …lines]`. When the note
+  has a level-1 heading after its first (`# Daily Closure`), the append carries an `after` anchor:
+  the last line with words before that heading (its hash, and its ordinal among lines with that
+  hash), so the section lands right before the closure. Otherwise it goes at the end of the note. The placed note is read back; when the section isn't found there (it landed inside a
   code fence that never closes), both functions refuse with the line that fence opens on.
 - A log line is `- YYYY-MM-DD <kind> …` with an optional trailing `<!--hk:<marker>-->` (a non-empty
   marker). `sleep HH:MM–HH:MM` (en dash; `-` also read) then name/duration pairs, `asleep`
@@ -280,8 +283,9 @@ The rules as the vectors pin them:
   `workout <activity> HH:MM <n>min [<n>kcal]` with a lowercase activity. `vitals` then pairs `rhr n`,
   `hrv n`, `steps n`, `active <n>kcal`, numbers as ASCII digits only (no sign, no decimals). An
   unknown sleep or vitals name is skipped with its value, whatever the value looks like; a repeated
-  name keeps the last value; an odd count of tokens, a marker followed by another comment, or
-  anything else malformed means the line is not a record. Formatting writes the fields in that
+  name keeps the last value; an odd count of tokens, a number that doesn't fit in 32 bits (minutes
+  included), a marker followed by another comment, or anything else malformed means the line is
+  not a record. Formatting writes the fields in that
   order, leaves out absent values, and always uses the en dash.
 
 ## Where this corpus is stricter than the contract text

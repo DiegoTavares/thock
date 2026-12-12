@@ -253,8 +253,9 @@ each answer.
   uses the one with the later `Answered:`.
 - The check-in owns only a **level-2** `## Health`. A `Health` heading at another level (a
   `### Health` inside the journal) is the person's prose and is never read or rewritten. When a note
-  has only such a heading, the check-in's section is appended at the end of the note, because a
-  write naming `Health` would otherwise land in the person's section.
+  has only such a heading, the check-in's section is added by a whole-note `append` anchored on the
+  last line before `# Daily Closure` (at the end when there is none), because a write naming
+  `Health` would otherwise land in the person's section.
 - Values are read as keys (`Headache, Brain fog` reads as `headache, brain-fog`).
 - Everything else in the section (`- Asked:` lines, prose, a subsection, a fenced block) is kept
   as one block below the known lines, after one blank line, with its own blank lines as written.
