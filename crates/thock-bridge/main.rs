@@ -55,7 +55,7 @@ impl Home {
     }
 
     fn cache(&self) -> Cache {
-        Cache::new(self.data_dir.join("cache"))
+        Cache::open(self.data_dir.join("cache"))
     }
 
     fn outbox(&self) -> Outbox {
@@ -636,6 +636,15 @@ impl Proxy {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            if let Some(path) = uri.strip_prefix(thock_bridge::NOTE_RESOURCE_PREFIX)
+                && thock_bridge::HealthWall::hides_path(path)
+            {
+                return error_response(
+                    id,
+                    thock_bridge::INVALID_PARAMS,
+                    &format!("{path} is not in the vault"),
+                );
+            }
             let cached = if uri == thock_bridge::INDEX_RESOURCE_URI {
                 self.cache.index()
             } else {
@@ -657,6 +666,13 @@ impl Proxy {
         let answer = match tool {
             Some("context") => from_cache(self.cache.context(), "the vault's context"),
             Some("read") => match arguments.get("path").and_then(Value::as_str) {
+                // Behind the wall a note answers as a missing one would.
+                Some(path) if thock_bridge::HealthWall::hides_path(path) => {
+                    thock_bridge::CallToolResponse::refused(format!(
+                        "{} is not in the vault",
+                        path.trim()
+                    ))
+                }
                 Some(path) => from_cache(self.cache.note(path.trim()), path.trim()),
                 None => thock_bridge::CallToolResponse::error(format!(
                     "a note can only be found by title when the desk at {desk} is reachable"

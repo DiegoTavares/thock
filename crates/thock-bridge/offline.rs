@@ -10,6 +10,8 @@ use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::rules::HealthWall;
+
 /// A cached text with the moment it was fetched.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CachedText {
@@ -30,9 +32,35 @@ pub struct Cache {
     root: PathBuf,
 }
 
+/// The cache's format. Version 2 holds only text the health wall (V59 §10)
+/// let through; an older cache loses what can't be re-walled on open.
+const CACHE_VERSION: &str = "2";
+const VERSION_FILE: &str = "version";
+
 impl Cache {
     pub fn new(root: PathBuf) -> Self {
         Self { root }
+    }
+
+    /// The cache at `root`, brought to the current format: a cache written
+    /// before the health wall drops its cached context and searches, which
+    /// can't be walled again from their rendered text. Notes and the index
+    /// are walled each time they are read, so they stay.
+    pub fn open(root: PathBuf) -> Self {
+        let cache = Self::new(root);
+        let version = fs::read_to_string(cache.root.join(VERSION_FILE)).unwrap_or_default();
+        if version.trim() != CACHE_VERSION && cache.root.is_dir() {
+            remove_if_present(&cache.root.join("context.json"), |path| {
+                fs::remove_file(path)
+            });
+            remove_if_present(&cache.root.join("searches"), |path| {
+                fs::remove_dir_all(path)
+            });
+            if let Err(error) = fs::write(cache.root.join(VERSION_FILE), CACHE_VERSION) {
+                eprintln!("thock-bridge: couldn't mark the cache's version: {error}");
+            }
+        }
+        cache
     }
 
     pub fn root(&self) -> &Path {
@@ -69,7 +97,7 @@ impl Cache {
     }
 
     pub fn context(&self) -> Option<CachedText> {
-        self.read_json("context.json")
+        self.read_json("context.json").map(walled)
     }
 
     pub fn store_index(&self, text: &str) -> std::io::Result<()> {
@@ -77,27 +105,38 @@ impl Cache {
             "index.json",
             &CachedText {
                 as_of: Self::now(),
-                text: text.to_string(),
+                text: HealthWall::note(text),
             },
         )
     }
 
     pub fn index(&self) -> Option<CachedText> {
-        self.read_json("index.json")
+        self.read_json("index.json").map(walled)
     }
 
+    /// Keeps a note for offline reads, as the wall leaves it; a note behind
+    /// the wall is never kept.
     pub fn store_note(&self, path: &str, text: &str) -> std::io::Result<()> {
+        if HealthWall::hides_path(path) {
+            return Ok(());
+        }
         self.write_json(
             &format!("notes/{}.json", crate::sha256_hex(path)),
             &CachedText {
                 as_of: Self::now(),
-                text: text.to_string(),
+                text: HealthWall::note(text),
             },
         )
     }
 
+    /// A kept note, walled again (a copy kept before the wall may hold
+    /// health lines); none for a note behind the wall.
     pub fn note(&self, path: &str) -> Option<CachedText> {
+        if HealthWall::hides_path(path) {
+            return None;
+        }
         self.read_json(&format!("notes/{}.json", crate::sha256_hex(path)))
+            .map(walled)
     }
 
     /// A search's rendered answer, under `SearchQuery::cache_key`.
@@ -118,6 +157,24 @@ impl Cache {
     /// When the context was last refreshed, for `status`.
     pub fn age(&self) -> Option<String> {
         self.context().map(|cached| cached.as_of)
+    }
+}
+
+fn walled(cached: CachedText) -> CachedText {
+    CachedText {
+        as_of: cached.as_of,
+        text: HealthWall::note(&cached.text),
+    }
+}
+
+fn remove_if_present(path: &Path, remove: impl FnOnce(&Path) -> std::io::Result<()>) {
+    match remove(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => eprintln!(
+            "thock-bridge: couldn't clear {} from the cache: {error}",
+            path.display()
+        ),
     }
 }
 
@@ -364,6 +421,52 @@ mod tests {
             offline_suffix("2026-11-04T08:12:03Z", "palloma.local:7557"),
             "\n\n(from cache, as of 2026-11-04 08:12; the desk at palloma.local:7557 is unreachable)"
         );
+    }
+
+    #[test]
+    fn a_cache_from_before_the_wall_keeps_no_health() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("cache");
+        let old = Cache::new(root.clone());
+        // Written raw, as a client before the wall would have.
+        let raw = |text: &str| CachedText {
+            as_of: "2026-11-04T08:12:03Z".into(),
+            text: text.into(),
+        };
+        old.write_json("context.json", &raw("## Routines\n- **Health**\n"))
+            .unwrap();
+        old.write_json("searches/key.json", &raw("- `daily/x.md` — migraine"))
+            .unwrap();
+        old.write_json(
+            &format!("notes/{}.json", crate::sha256_hex("daily/x.md")),
+            &raw("# X\n- slept badly #health\n- ok\n"),
+        )
+        .unwrap();
+        old.write_json(
+            &format!("notes/{}.json", crate::sha256_hex("health/medications.md")),
+            &raw("# Sumatriptan\n"),
+        )
+        .unwrap();
+        old.write_json("index.json", &raw("- Ana\n- migraines #health\n"))
+            .unwrap();
+
+        let cache = Cache::open(root.clone());
+        assert!(cache.context().is_none());
+        assert!(cache.search("key").is_none());
+        assert_eq!(cache.note("daily/x.md").unwrap().text, "# X\n- ok\n");
+        assert!(cache.note("health/medications.md").is_none());
+        assert_eq!(cache.index().unwrap().text, "- Ana\n");
+        // Once opened, a fresh context is kept again.
+        cache.store_context("# Right now").unwrap();
+        let reopened = Cache::open(root);
+        assert_eq!(reopened.context().unwrap().text, "# Right now");
+        // New entries are walled as they are kept.
+        reopened.store_note("health/x.md", "secret").unwrap();
+        assert!(reopened.note("health/x.md").is_none());
+        reopened
+            .store_note("daily/y.md", "a #health\n\nb\n")
+            .unwrap();
+        assert_eq!(reopened.note("daily/y.md").unwrap().text, "\nb\n");
     }
 
     #[test]

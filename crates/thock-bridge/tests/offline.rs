@@ -493,6 +493,20 @@ fn pair_call_go_offline_and_drain_once() {
         "{}",
         miss.first_text()
     );
+    // Behind the health wall a note is missing offline too, never cached.
+    let walled = serve.tool("read", json!({"path": "Health/medications.md"}));
+    assert_eq!(
+        walled.first_text(),
+        "Health/medications.md is not in the vault"
+    );
+    let refused = serve.tool("remember", json!({"fact": "Gets migraines #health"}));
+    assert!(
+        refused
+            .first_text()
+            .contains("health lines stay on the desk"),
+        "{}",
+        refused.first_text()
+    );
     let queued = serve.tool("remember", json!({"fact": "Second fact, queued"}));
     assert!(!queued.is_error);
     assert_eq!(queued.first_text(), thock_bridge::QUEUED_SENTENCE);

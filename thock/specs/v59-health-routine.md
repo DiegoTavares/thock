@@ -494,7 +494,10 @@ tool:
   containing a health tag.
 - **`context`** omits the Health Routine from its Routines list.
 - The search index is built from walled text, so a health word can't be found by keyword even
-  without its line being returned. The offline cache in the client therefore never holds it.
+  without its line being returned. The client's offline cache keeps only walled text: notes and
+  the index are walled when kept and again when served (a copy kept before the wall may hold
+  health lines), a walled path is never kept or served, and the first start after the upgrade
+  drops cached `context` and searches, which can't be walled again from their rendered text.
 - The wall is always on, whether or not the Routine is enabled: a disabled Routine leaves its
   files behind, and the Phase 1 `tagged` refusal was already unconditional. There is no setting
   to lower it in V59.
