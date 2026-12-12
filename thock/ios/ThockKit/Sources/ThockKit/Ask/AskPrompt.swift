@@ -109,6 +109,18 @@ public enum AskPrompt {
                 \(capped(profile, lines: vaultWordsCap, closing: "The rest of `profile.md` is not shown; `read` it if you need it."))
                 """)
         }
+        // The Health Routine's conventions (V59 §11.4), as a desk session
+        // reads them as the Routine's agent doc.
+        if store.exists(Health.routineManifestPath), let conventions = store.content(Health.conventionsPath),
+           !conventions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            parts.append("""
+                ## The Health Routine
+
+                This vault keeps health records. This is `\(Health.conventionsPath)`, how to read them and how to answer about them. Follow it whenever a question touches health, sleep, mood, food, drink, exercise or medication.
+
+                \(capped(conventions, lines: vaultWordsCap, closing: "The rest of the conventions is not shown; `read` the file if you need it."))
+                """)
+        }
         return parts.joined(separator: "\n\n")
     }
 }

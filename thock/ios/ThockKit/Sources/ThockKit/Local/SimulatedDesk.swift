@@ -196,6 +196,9 @@ public actor SimulatedDesk {
     }
 
     private func seed(for path: String) -> String? {
+        if let log = Health.logSeed(path) {
+            return log
+        }
         let config = VaultConfig(config: state.disk[VaultConfig.configPath], inboxConfig: state.disk[VaultConfig.inboxConfigPath], remindersConfig: state.disk[ReminderSettings.path])
         let base = today()
         for offset in -7...7 {
