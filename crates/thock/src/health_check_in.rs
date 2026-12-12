@@ -350,7 +350,6 @@ pub struct HealthCheckInSheet {
     kept_symptoms: Vec<String>,
     kept_exposures: Vec<String>,
     kept_medications: Vec<String>,
-    previous: Option<HealthEntry>,
     error: Option<SharedString>,
     saving: Option<Task<()>>,
 }
@@ -456,7 +455,6 @@ impl HealthCheckInSheet {
             kept_symptoms,
             kept_exposures,
             kept_medications,
-            previous,
             error: None,
             saving: None,
         };
@@ -627,11 +625,8 @@ impl HealthCheckInSheet {
             took: offered_medication.then_some(took),
             note: (!note.is_empty()).then_some(note),
             answered: Some(answered),
-            other: self
-                .previous
-                .as_ref()
-                .map(|entry| entry.other.clone())
-                .unwrap_or_default(),
+            // Taken from the note at save time (`write_section`).
+            other: Vec::new(),
         }
     }
 
@@ -641,14 +636,15 @@ impl HealthCheckInSheet {
         }
         let clock = ReminderClock::global(cx);
         let now = clock.now();
-        let lines = health_section_lines(&self.entry(now, cx));
+        let entry = self.entry(now, cx);
         let fs = self.fs.clone();
         let vault = self.vault.clone();
+        let projects: Vec<Entity<Project>> = self.project.upgrade().into_iter().collect();
         let day = self.day;
         self.error = None;
         cx.notify();
         self.saving = Some(cx.spawn(async move |this, cx| {
-            let written = write_section(&fs, &vault, day, now.time(), lines).await;
+            let written = write_section(&fs, &projects, &vault, day, now.time(), entry, cx).await;
             this.update(cx, |this, cx| {
                 this.saving = None;
                 match written {
@@ -705,24 +701,42 @@ impl HealthCheckInSheet {
 }
 
 /// Creates the day's note from its template when missing, then replaces or
-/// adds its `## Health` section.
+/// adds its `## Health` section, through the note's open buffer when it has
+/// one. The section's unknown lines are taken from the note as it is now, so
+/// a line written there while the sheet was open is kept.
 async fn write_section(
     fs: &Arc<dyn Fs>,
+    projects: &[Entity<Project>],
     vault: &Vault,
     day: NaiveDate,
     time: chrono::NaiveTime,
-    lines: Vec<String>,
+    mut entry: HealthEntry,
+    cx: &mut gpui::AsyncApp,
 ) -> Result<(std::path::PathBuf, EnsureNoteOutcome)> {
     let (path, outcome) = crate::notes::ensure_note(fs, vault, NoteKind::Daily, day, time).await?;
-    let text = fs
-        .load(&path)
-        .await
-        .with_context(|| format!("reading {}", path.display()))?;
-    let updated = place_health_section(Some(&text), None, lines);
-    if updated != text {
-        fs.atomic_write(path.clone(), updated)
-            .await
-            .with_context(|| format!("writing {}", path.display()))?;
+    let mut refused = None;
+    crate::reminder_service::write_text(
+        fs,
+        projects,
+        &path,
+        |text| {
+            let text = text.unwrap_or_default();
+            entry.other = parse_health_section(text)
+                .map(|current| current.other)
+                .unwrap_or_default();
+            match place_health_section(Some(text), None, health_section_lines(&entry)) {
+                Ok(updated) => (updated != text).then_some(updated),
+                Err(error) => {
+                    refused = Some(error);
+                    None
+                }
+            }
+        },
+        cx,
+    )
+    .await?;
+    if let Some(error) = refused {
+        return Err(error.into());
     }
     Ok((path, outcome))
 }
@@ -1082,9 +1096,73 @@ pub(crate) mod tests {
         assert_eq!(
             note(&setup, "2026-12-11").await.as_deref(),
             Some(
-                "# 2026-12-11\n\n## Health\n\n- Check-in: old-symptom\n- Had: alcohol\n- Took: vitamin-d3\n- Note: first try\n- Answered: 2026-12-11 22:30\n- Asked: slow today\n\n## Journal\n\n- x\n"
+                "# 2026-12-11\n\n## Health\n\n- Check-in: old-symptom\n- Had: alcohol\n- Took: vitamin-d3\n- Note: first try\n- Answered: 2026-12-11 22:30\n\n- Asked: slow today\n\n## Journal\n\n- x\n"
             )
         );
+    }
+
+    #[gpui::test]
+    async fn a_line_written_while_the_sheet_is_open_is_kept(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-11 22:30");
+        let mut tree = tree();
+        tree["daily"]["2026-12-11.md"] =
+            json!("# 2026-12-11\n\n## Health\n\n- Check-in: headache\n");
+        let mut setup = setup(cx, CONFIG, tree).await;
+        open(&mut setup);
+        setup
+            .fs
+            .atomic_write(
+                setup.root.join("daily/2026-12-11.md"),
+                "# 2026-12-11\n\n## Health\n\n- Check-in: headache\n- Asked: written meanwhile\n"
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+        setup.cx.run_until_parked();
+        setup.cx.simulate_keystrokes("enter enter");
+        setup.cx.run_until_parked();
+        let text = note(&setup, "2026-12-11").await.unwrap();
+        assert!(
+            text.ends_with("- Answered: 2026-12-11 22:30\n\n- Asked: written meanwhile\n"),
+            "{text}"
+        );
+    }
+
+    #[gpui::test]
+    async fn an_open_note_with_unsaved_edits_is_edited_in_place(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-11 22:30");
+        let mut tree = tree();
+        tree["daily"]["2026-12-11.md"] = json!("# 2026-12-11\n\n## Journal\n\n# Daily Closure\n");
+        let mut setup = setup(cx, CONFIG, tree).await;
+        let path = setup.root.join("daily/2026-12-11.md");
+        let editor = setup
+            .workspace
+            .update_in(&mut setup.cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, Default::default(), window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        editor.update_in(&mut setup.cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |selections| {
+                selections.select_ranges([text::Point::new(3, 0)..text::Point::new(3, 0)])
+            });
+            editor.insert("- unsaved line\n", window, cx);
+        });
+        open(&mut setup);
+        setup.cx.simulate_keystrokes("enter enter");
+        setup.cx.run_until_parked();
+        assert!(sheet(&mut setup).is_none(), "saved");
+        let text = editor.read_with(&setup.cx, |editor, cx| editor.text(cx));
+        assert_eq!(
+            text,
+            "# 2026-12-11\n\n## Journal\n- unsaved line\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Took: nothing\n- Answered: 2026-12-11 22:30\n\n# Daily Closure\n"
+        );
+        let dirty = editor.read_with(&setup.cx, |editor, cx| {
+            editor.buffer().read(cx).is_dirty(cx)
+        });
+        assert!(dirty, "the person's unsaved edit stays theirs to save");
     }
 
     #[gpui::test]

@@ -8,7 +8,9 @@
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday};
 
 use crate::apply::{CONFLICT_MARKER, apply};
-use crate::markdown::{Document, heading_key, section_hash, strip_checkbox, strip_list_marker};
+use crate::markdown::{
+    Document, HeadingLine, heading_key, section_hash, strip_checkbox, strip_list_marker,
+};
 use crate::reminder::{parse_clock, parse_iso_date, trailing_comments_start};
 use crate::write::{Heading, Operation, Write};
 
@@ -331,7 +333,8 @@ pub enum CheckIn {
 
 /// A `## Health` section read (§6.3). `None` on `had`/`took` means the line
 /// is absent (the question wasn't asked, or no medication was active);
-/// an empty list means `nothing`.
+/// an empty list means `nothing`. Values are keys: a hand-written
+/// `Headache` reads as `headache`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HealthEntry {
     pub check_in: Option<CheckIn>,
@@ -339,26 +342,79 @@ pub struct HealthEntry {
     pub took: Option<Vec<String>>,
     pub note: Option<String>,
     pub answered: Option<NaiveDateTime>,
-    /// Every other non-blank line, as written (`- Asked:` lines, a second
-    /// copy of a known line, prose), kept below the known lines on rewrite.
+    /// Everything else in the section, as one block of lines as written
+    /// (`- Asked:` lines, a second copy of a known line, prose, a
+    /// subsection, a fenced block), blank lines inside it included. Kept
+    /// below the known lines, after one blank line, on rewrite.
     pub other: Vec<String>,
+}
+
+/// Why a check-in can't be placed in a note.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HealthPlacementError {
+    /// The section would land where the note's own parse can't see it,
+    /// such as inside a code fence that never closes (opened on this line,
+    /// counting from 1), so every save would add another copy.
+    #[error(
+        "the note has a code block that never closes (line {0}); close it, then check in again"
+    )]
+    Unreachable(usize),
+}
+
+/// The note's check-in heading: the first level-2 heading named `Health`
+/// that a V34 write naming `Health` can reach, with its ordinal among that
+/// write's matches. A `Health` heading at another level is the person's own.
+fn check_in_heading(document: &Document) -> Option<(HeadingLine, usize)> {
+    let headings = document.headings();
+    let matches = health_heading_matches(&headings);
+    matches
+        .iter()
+        .enumerate()
+        .find(|(_, heading)| heading.level == 2)
+        .map(|(ordinal, heading)| ((*heading).clone(), ordinal))
+}
+
+/// The headings a write naming `Health` matches, as `Document::resolve`
+/// finds them: exact text first, else by heading key.
+fn health_heading_matches(headings: &[HeadingLine]) -> Vec<&HeadingLine> {
+    let wanted = HEALTH_HEADING.to_lowercase();
+    let exact: Vec<&HeadingLine> = headings
+        .iter()
+        .filter(|heading| heading.text.trim().to_lowercase() == wanted)
+        .collect();
+    if !exact.is_empty() {
+        return exact;
+    }
+    let key = heading_key(HEALTH_HEADING);
+    headings
+        .iter()
+        .filter(|heading| heading_key(&heading.text) == key)
+        .collect()
 }
 
 /// The note's `## Health` check-in, or `None` when the note has no such
 /// heading. When sync kept two versions of the section (`<!--thock:also-->`
 /// on the first line of the second), the one with the later `Answered:` wins,
 /// the later one in the file on a tie. Unknown lines are kept from every
-/// version, a line already kept from an earlier version once.
+/// version; a later version's lines already kept from an earlier one are
+/// dropped, and the versions' blocks are joined by a blank line.
 pub fn parse_health_section(note: &str) -> Option<HealthEntry> {
     let versions = health_section_versions(note)?;
     let mut best: Option<HealthEntry> = None;
     let mut other: Vec<String> = Vec::new();
     for version in versions {
-        let earlier = other.len();
-        for line in &version.other {
-            if !other[..earlier].contains(line) {
-                other.push(line.clone());
+        let mut added: Vec<String> = version
+            .other
+            .iter()
+            .filter(|line| line.trim().is_empty() || !other.contains(line))
+            .cloned()
+            .collect();
+        trim_blank_lines(&mut added);
+        if !added.is_empty() {
+            if !other.is_empty() {
+                other.push(String::new());
             }
+            other.extend(added);
         }
         let newer = match &best {
             None => true,
@@ -374,11 +430,22 @@ pub fn parse_health_section(note: &str) -> Option<HealthEntry> {
     })
 }
 
+fn trim_blank_lines(lines: &mut Vec<String>) {
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    let leading = lines
+        .iter()
+        .take_while(|line| line.trim().is_empty())
+        .count();
+    lines.drain(..leading);
+}
+
 /// Every version of the note's `## Health` section, in file order: one, or
 /// more when sync kept both sides of a conflict.
 pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
     let document = Document::split(note);
-    let heading = document.resolve(&Heading::new(HEALTH_HEADING))?;
+    let (heading, _) = check_in_heading(&document)?;
     let section = document.section(&heading);
     let protected = document.protected();
     let mut versions = vec![HealthEntry::default()];
@@ -386,27 +453,38 @@ pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
         let Some(line) = document.lines.get(index) else {
             continue;
         };
+        let is_protected = protected.get(index).copied().unwrap_or(false);
         if line.is_blank() {
+            if let Some(entry) = versions.last_mut()
+                && !entry.other.is_empty()
+            {
+                entry.other.push(line.text.clone());
+            }
             continue;
         }
-        let text = line.text.trim_end();
-        let (text, conflicted) = match text.strip_suffix(CONFLICT_MARKER) {
-            Some(rest) => (rest.trim_end(), true),
-            None => (text, false),
+        let (text, conflicted) = match line.text.trim_end().strip_suffix(CONFLICT_MARKER) {
+            Some(rest) if !is_protected => (rest.trim_end().to_string(), true),
+            _ => (line.text.clone(), false),
         };
         if conflicted
             && versions
                 .last()
                 .is_some_and(|entry| *entry != HealthEntry::default())
         {
+            if let Some(entry) = versions.last_mut() {
+                trim_blank_lines(&mut entry.other);
+            }
             versions.push(HealthEntry::default());
         }
         let Some(entry) = versions.last_mut() else {
             continue;
         };
-        if protected.get(index).copied().unwrap_or(false) || !read_known_line(entry, text) {
-            entry.other.push(text.to_string());
+        if is_protected || !read_known_line(entry, text.trim_end()) {
+            entry.other.push(text);
         }
+    }
+    for version in &mut versions {
+        trim_blank_lines(&mut version.other);
     }
     Some(versions)
 }
@@ -414,7 +492,10 @@ pub fn health_section_versions(note: &str) -> Option<Vec<HealthEntry>> {
 /// Fills one known field of `entry` from `line`; `false` when the line is
 /// not a known field or the field is already set.
 fn read_known_line(entry: &mut HealthEntry, line: &str) -> bool {
-    let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) else {
+    let Some(rest) = ["- ", "* ", "+ "]
+        .iter()
+        .find_map(|marker| line.strip_prefix(marker))
+    else {
         return false;
     };
     let Some((name, value)) = rest.split_once(':') else {
@@ -443,21 +524,23 @@ fn read_known_line(entry: &mut HealthEntry, line: &str) -> bool {
     true
 }
 
+/// The comma-separated values folded to keys, each once, in order.
 fn read_keys(value: &str) -> Vec<String> {
     if value.eq_ignore_ascii_case(NOTHING) {
         return Vec::new();
     }
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|key| !key.is_empty())
-        .map(str::to_string)
-        .collect()
+    let mut keys: Vec<String> = Vec::new();
+    for key in value.split(',').map(health_key) {
+        if !key.is_empty() && !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    keys
 }
 
 /// The body of a `## Health` section for `entry`, starting with the blank
-/// line under the heading: the known lines in their fixed order, then the
-/// unknown ones as written.
+/// line under the heading: the known lines in their fixed order, then, after
+/// one blank line, the unknown block as written.
 pub fn health_section_lines(entry: &HealthEntry) -> Vec<String> {
     let mut lines = vec![String::new()];
     if let Some(check_in) = &entry.check_in {
@@ -486,40 +569,94 @@ pub fn health_section_lines(entry: &HealthEntry) -> Vec<String> {
     if let Some(answered) = entry.answered {
         lines.push(format!("- Answered: {}", answered.format(ANSWERED_FORMAT)));
     }
-    lines.extend(entry.other.iter().cloned());
+    let mut other = entry.other.clone();
+    trim_blank_lines(&mut other);
+    if !other.is_empty() {
+        if lines.len() > 1 {
+            lines.push(String::new());
+        }
+        lines.extend(other);
+    }
     lines
 }
 
 /// The write that puts `lines` in the note as its `## Health` section: a
-/// `replace_section` against the current section when there is one, else an
-/// `append` that adds the heading after the last level-2 section and before
-/// any later level-1 section (`# Daily Closure`), creating the note from its
-/// template when it is missing. The phone queues this write; the desk
-/// applies it with [`place_health_section`].
-pub fn health_section_operation(note: Option<&str>, lines: Vec<String>) -> Operation {
-    let heading = Heading::new(HEALTH_HEADING);
-    match note.and_then(|note| section_hash(note, &heading)) {
-        Some(base_hash) => Operation::ReplaceSection {
-            heading,
-            base_hash,
-            lines,
-        },
-        None => Operation::Append {
-            heading: Some(heading),
+/// `replace_section` against the current level-2 section when there is one;
+/// else an `append` that adds the heading after the last level-2 section
+/// and before any later level-1 section (`# Daily Closure`), creating the
+/// note from its template when it is missing; else, when the note has a
+/// `Health` heading at another level that a write naming `Health` would
+/// reach, an `append` of the whole section at the end of the note. The phone
+/// queues this write; the desk applies it with [`place_health_section`].
+/// Refused when the placed section couldn't be read back.
+pub fn health_section_operation(
+    note: Option<&str>,
+    lines: Vec<String>,
+) -> Result<Operation, HealthPlacementError> {
+    Ok(place(note, None, lines)?.0)
+}
+
+/// `note` (`None` when missing, then built from `seed`) with its `## Health`
+/// section replaced by, or added as, `lines`.
+pub fn place_health_section(
+    note: Option<&str>,
+    seed: Option<&str>,
+    lines: Vec<String>,
+) -> Result<String, HealthPlacementError> {
+    Ok(place(note, seed, lines)?.1)
+}
+
+fn place(
+    note: Option<&str>,
+    seed: Option<&str>,
+    lines: Vec<String>,
+) -> Result<(Operation, String), HealthPlacementError> {
+    let document = note.map(Document::split);
+    let found = document.as_ref().and_then(check_in_heading);
+    let operation = match (note, found) {
+        (Some(note), Some((_, ordinal))) => {
+            let heading = Heading {
+                text: HEALTH_HEADING.to_string(),
+                level: 2,
+                ordinal,
+            };
+            let base_hash = section_hash(note, &heading).unwrap_or_default();
+            Operation::ReplaceSection {
+                heading,
+                base_hash,
+                lines,
+            }
+        }
+        _ if document
+            .as_ref()
+            .is_some_and(|document| !health_heading_matches(&document.headings()).is_empty()) =>
+        {
+            let mut section = vec![String::new(), format!("## {HEALTH_HEADING}")];
+            section.extend(lines);
+            Operation::Append {
+                heading: None,
+                lines: section,
+                placement: Default::default(),
+                blank_line_before: false,
+                create_from_template: false,
+                after: None,
+            }
+        }
+        _ => Operation::Append {
+            heading: Some(Heading::new(HEALTH_HEADING)),
             lines,
             placement: Default::default(),
             blank_line_before: false,
             create_from_template: true,
             after: None,
         },
+    };
+    let text = apply(note, &Write::new("", "", operation.clone()), seed).text;
+    if check_in_heading(&Document::split(&text)).is_none() {
+        let opener = Document::split(&text).open_fence_at_end().unwrap_or(0);
+        return Err(HealthPlacementError::Unreachable(opener + 1));
     }
-}
-
-/// `note` (`None` when missing, then built from `seed`) with its `## Health`
-/// section replaced by, or added as, `lines`.
-pub fn place_health_section(note: Option<&str>, seed: Option<&str>, lines: Vec<String>) -> String {
-    let operation = health_section_operation(note, lines);
-    apply(note, &Write::new("", "", operation), seed).text
+    Ok((operation, text))
 }
 
 /// One line of `health/log/YYYY-MM.md` (§6.4).
@@ -620,7 +757,7 @@ fn parse_sleep(tokens: &[&str]) -> Option<Sleep> {
         let [name, value] = pair else {
             return None;
         };
-        let minutes = parse_duration(value)?;
+        // An unknown name is skipped with its value, whatever its shape.
         let slot = match *name {
             "asleep" => &mut asleep,
             "deep" => &mut sleep.deep,
@@ -629,7 +766,7 @@ fn parse_sleep(tokens: &[&str]) -> Option<Sleep> {
             "awake" => &mut sleep.awake,
             _ => continue,
         };
-        *slot = Some(minutes);
+        *slot = Some(parse_duration(value)?);
     }
     sleep.asleep = asleep?;
     Some(sleep)
@@ -662,9 +799,9 @@ fn parse_vitals(tokens: &[&str]) -> Option<Vitals> {
             return None;
         };
         match *name {
-            "rhr" => vitals.resting_heart_rate = Some(value.parse().ok()?),
-            "hrv" => vitals.heart_rate_variability = Some(value.parse().ok()?),
-            "steps" => vitals.steps = Some(value.parse().ok()?),
+            "rhr" => vitals.resting_heart_rate = Some(parse_with_unit(value, "")?),
+            "hrv" => vitals.heart_rate_variability = Some(parse_with_unit(value, "")?),
+            "steps" => vitals.steps = Some(parse_with_unit(value, "")?),
             "active" => vitals.active_kcal = Some(parse_with_unit(value, "kcal")?),
             _ => {}
         }
@@ -672,6 +809,8 @@ fn parse_vitals(tokens: &[&str]) -> Option<Vitals> {
     Some(vitals)
 }
 
+/// ASCII digits followed by `unit` (empty for a bare number): no sign, no
+/// decimals.
 fn parse_with_unit(token: &str, unit: &str) -> Option<u32> {
     let digits = token.strip_suffix(unit)?;
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -803,7 +942,7 @@ mod tests {
             answered: NaiveDateTime::parse_from_str("2026-12-11 21:42", ANSWERED_FORMAT).ok(),
             other: vec!["- Asked: why".into()],
         };
-        let note = place_health_section(None, None, health_section_lines(&entry));
+        let note = place_health_section(None, None, health_section_lines(&entry)).unwrap();
         let mut expected = entry;
         expected.note = Some("slept badly".into());
         assert_eq!(parse_health_section(&note), Some(expected));

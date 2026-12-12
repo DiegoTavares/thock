@@ -19,8 +19,8 @@ pub use dates::{format_date, parse_date};
 pub use envelope::{Context, SealError, content_hash, key_check, open, seal, seal_with_nonce};
 pub use health::{
     Bedtime, CHECK_IN_PATH, CheckIn, CheckInDefinition, CheckInItem, DAY_ROLLOVER_HOUR,
-    HEALTH_HEADING, HEALTH_LOG_DIR, HealthEntry, HealthLogLine, HealthRecord, MEDICATIONS_PATH,
-    Medication, Schedule, Sleep, Vitals, Workout, check_in_day, format_duration,
+    HEALTH_HEADING, HEALTH_LOG_DIR, HealthEntry, HealthLogLine, HealthPlacementError, HealthRecord,
+    MEDICATIONS_PATH, Medication, Schedule, Sleep, Vitals, Workout, check_in_day, format_duration,
     format_health_log_line, health_key, health_log_path, health_log_title, health_section_lines,
     health_section_operation, health_section_versions, parse_check_in, parse_health_log_line,
     parse_health_section, parse_medications, place_health_section,

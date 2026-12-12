@@ -13,18 +13,18 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use thock_sync_core::{
     Anchor, Applied, Bedtime, CheckIn, CheckInItem, Context, DailyNotes, DecisionClass, Due, Group,
-    Heading, HealthEntry, HealthLogLine, HealthRecord, Medication, MirrorLine, MirrorMark,
-    Operation, Outcome, Place, Placement, ReminderConfig, ReminderState, Schedule, Sleep, Task,
-    Vitals, When, Workout, Write, add_id, apply, attach, check_in_day, close, content_hash,
-    cut_text, decision_class, drop_token, effect_present, format_health_log_line,
-    front_matter_date, group, heading_key, health_key, health_section_lines,
-    health_section_operation, health_section_versions, is_automatic, is_reminder_path,
-    is_syncable_image_path, is_syncable_path, key_check, line_date, line_hash, line_tags,
-    mirror_text, normalize_tag, open, parse_check_in, parse_health_log_line, parse_health_section,
-    parse_line, parse_medications, parse_note, parse_note_tags, parse_triage_log_line, parse_write,
-    place_health_section, place_token, reminder_text, reopen, rewrite, seal_with_nonce,
-    section_hash, snoozed_due, strip_reminder, tag_matches, trailing_comments_start,
-    trailing_metadata_start,
+    Heading, HealthEntry, HealthLogLine, HealthPlacementError, HealthRecord, Medication,
+    MirrorLine, MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig, ReminderState,
+    Schedule, Sleep, Task, Vitals, When, Workout, Write, add_id, apply, attach, check_in_day,
+    close, content_hash, cut_text, decision_class, drop_token, effect_present,
+    format_health_log_line, front_matter_date, group, heading_key, health_key,
+    health_section_lines, health_section_operation, health_section_versions, is_automatic,
+    is_reminder_path, is_syncable_image_path, is_syncable_path, key_check, line_date, line_hash,
+    line_tags, mirror_text, normalize_tag, open, parse_check_in, parse_health_log_line,
+    parse_health_section, parse_line, parse_medications, parse_note, parse_note_tags,
+    parse_triage_log_line, parse_write, place_health_section, place_token, reminder_text, reopen,
+    rewrite, seal_with_nonce, section_hash, snoozed_due, strip_reminder, tag_matches,
+    trailing_comments_start, trailing_metadata_start,
 };
 
 fn fixtures_root() -> PathBuf {
@@ -3343,8 +3343,13 @@ struct HealthBuildVector {
     seed: Option<String>,
     entry: HealthEntryVector,
     lines: Vec<String>,
+    /// `replace_section`, `append`, or `refused` when the section couldn't
+    /// be read back where it would land.
     operation: String,
-    result: String,
+    /// The note after placing; for a refusal, the line the open fence
+    /// starts on, counting from 1.
+    result: Option<String>,
+    refused_line: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3551,9 +3556,18 @@ fn health_vectors_match() {
         let lines = health_section_lines(&entry);
         assert_eq!(lines, vector.lines, "{}", vector.name);
         let operation = health_section_operation(vector.note.as_deref(), lines.clone());
-        assert_eq!(operation.kind(), vector.operation, "{}", vector.name);
-        let result = place_health_section(vector.note.as_deref(), vector.seed.as_deref(), lines);
-        assert_eq!(result, vector.result, "{}", vector.name);
+        let placed = place_health_section(vector.note.as_deref(), vector.seed.as_deref(), lines);
+        if vector.operation == "refused" {
+            let expected =
+                HealthPlacementError::Unreachable(vector.refused_line.unwrap_or_default());
+            assert_eq!(operation, Err(expected.clone()), "{}", vector.name);
+            assert_eq!(placed, Err(expected), "{}", vector.name);
+            continue;
+        }
+        let kind = operation.map(|operation| operation.kind());
+        assert_eq!(kind, Ok(vector.operation.as_str()), "{}", vector.name);
+        let result = placed.unwrap_or_else(|error| panic!("{}: {error}", vector.name));
+        assert_eq!(Some(&result), vector.result.as_ref(), "{}", vector.name);
         let mut read_back = entry.clone();
         if let Some(CheckIn::Symptoms(keys)) = &read_back.check_in
             && keys.is_empty()
@@ -3570,7 +3584,8 @@ fn health_vectors_match() {
             "{}: the built section reads back as its entry",
             vector.name
         );
-        let again = place_health_section(Some(&result), None, health_section_lines(&entry));
+        let again = place_health_section(Some(&result), None, health_section_lines(&entry))
+            .unwrap_or_else(|error| panic!("{}: {error}", vector.name));
         assert_eq!(
             again, result,
             "{}: placing it again changes nothing",

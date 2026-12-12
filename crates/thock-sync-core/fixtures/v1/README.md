@@ -211,8 +211,10 @@ rollover    [{now, day}]                           check_in_day(now)
 sections    [{name, note, versions, entry}]        health_section_versions(note) count (0 when the
                                                    note has no ## Health) and parse_health_section(note)
 build       [{name, note, seed, entry, lines,      health_section_lines(entry) = lines;
-              operation, result}]                  health_section_operation(note, lines).kind = operation;
-                                                   place_health_section(note, seed, lines) = result
+              operation, result, refused_line}]    health_section_operation(note, lines).kind = operation;
+                                                   place_health_section(note, seed, lines) = result;
+                                                   operation "refused": both return
+                                                   Unreachable(refused_line) and result is null
 log_lines   [{line, parsed, formatted}]            parse_health_log_line(line), null when not a record;
                                                    format_health_log_line(parsed), which reads back
 ```
@@ -241,30 +243,41 @@ The rules as the vectors pin them:
 - Active on a day: `since <= day <= until`, each bound only when present. Expected: active and the
   schedule includes the weekday; `as needed` is never expected.
 - `check_in_day` is the previous calendar day before 04:00.
-- The `## Health` section is the one a write names with heading `Health` (§7.2's resolution: exact
-  text, then heading key), from its heading to the next heading of the same or higher level, trailing
-  blank lines and a closing rule excluded. Its known lines are `- Check-in:`, `- Had:`, `- Took:`,
-  `- Note:` and `- Answered:` (`*` also accepted as the marker, the key without case), each read
-  once; a repeat, an unreadable `Answered:`, any line in a fence and every other non-blank line is
-  an unknown line, kept as written (trailing whitespace trimmed).
+- The `## Health` section is the first **level-2** heading among those a write naming `Health`
+  matches (§7.2's resolution: exact text, then heading key), from its heading to the next heading of
+  the same or higher level, trailing blank lines and a closing rule excluded. A `Health` heading at
+  another level is the person's own and never the check-in. Its known lines are `- Check-in:`,
+  `- Had:`, `- Took:`, `- Note:` and `- Answered:` (unindented, `-`, `*` or `+` as the marker, the
+  key without case), each read once. A repeat, an unreadable `Answered:` (seconds and a `T` are
+  unreadable), an indented line, any line in a fence, and every other line is **unknown**. Unknown
+  lines form one block, kept as written with the blank lines between them; blank lines before and
+  after the block are dropped.
+- Values are folded to keys with the key rule, each once (`Headache, Brain fog, headache` reads as
+  `headache, brain-fog`). An empty `Check-in:` is no symptoms.
 - A line ending in ` <!--thock:also-->` (the conflict marker removed before reading) starts a new
   version of the section, unless the current version is still empty. The version with the latest
   `Answered:` wins, the later one in the file on a tie, and a version with no `Answered:` loses to
-  any that has one. Unknown lines are kept from every version, in file order, a line already kept
-  from an earlier version once.
+  any that has one. Unknown blocks are kept from every version, in file order, joined by a blank
+  line; a later version's non-blank lines already kept from an earlier version are dropped.
 - Built lines: a blank line, then `- Check-in:` (`nothing unusual` when no symptom is ticked), `- Had:`
   and `- Took:` when not null (`nothing` when empty), `- Note:` with its whitespace collapsed to
-  single spaces when not empty, `- Answered:`, then the unknown lines.
+  single spaces when not empty, `- Answered:`, then one blank line and the unknown block.
 - Placing the section is the V34 write the phone sends: `replace_section` against the current
   section's hash when the note has a `## Health`, else `append` with heading `Health`,
   `create_from_template`, no `blank_line_before`. So a new section lands after the last level-2
   section and before the first level-1 heading that is not the note's first (`# Daily Closure`), or
-  at the end of the note; the Daily Closure's own `## Health tags` is a different heading.
+  at the end of the note; the Daily Closure's own `## Health tags` is a different heading. When the
+  note has no level-2 check-in but has a `Health` heading at another level that the write would
+  reach, the write is an `append` with heading `null` of `["", "## Health", …lines]`, at the end of
+  the note. The placed note is read back; when the section isn't found there (it landed inside a
+  code fence that never closes), both functions refuse with the line that fence opens on.
 - A log line is `- YYYY-MM-DD <kind> …` with an optional trailing `<!--hk:<marker>-->` (a non-empty
   marker). `sleep HH:MM–HH:MM` (en dash; `-` also read) then name/duration pairs, `asleep`
   required, `deep`, `rem`, `core`, `awake` optional, durations `<hours>h<two-digit minutes>`.
   `workout <activity> HH:MM <n>min [<n>kcal]` with a lowercase activity. `vitals` then pairs `rhr n`,
-  `hrv n`, `steps n`, `active <n>kcal`. An unknown sleep or vitals name is skipped with its value;
+  `hrv n`, `steps n`, `active <n>kcal`, numbers as ASCII digits only (no sign, no decimals). An
+  unknown sleep or vitals name is skipped with its value, whatever the value looks like; a repeated
+  name keeps the last value; an odd count of tokens, a marker followed by another comment, or
   anything else malformed means the line is not a record. Formatting writes the fields in that
   order, leaves out absent values, and always uses the en dash.
 

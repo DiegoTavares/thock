@@ -250,6 +250,15 @@ each answer.
   `thock-sync-core` (`health.rs`) with fixtures.
 - If sync keeps two versions of the section (`<!--thock:also-->`, V34 API §8.4), the timeline
   uses the one with the later `Answered:`.
+- The check-in owns only a **level-2** `## Health`. A `Health` heading at another level (a
+  `### Health` inside the journal) is the person's prose and is never read or rewritten. When a note
+  has only such a heading, the check-in's section is appended at the end of the note, because a
+  write naming `Health` would otherwise land in the person's section.
+- Values are read as keys (`Headache, Brain fog` reads as `headache, brain-fog`).
+- Everything else in the section (`- Asked:` lines, prose, a subsection, a fenced block) is kept
+  as one block below the known lines, after one blank line, with its own blank lines as written.
+- A check-in that would land where the note's parse can't see it (inside a code block that never
+  closes) is refused with that reason, so a save never adds a second copy.
 
 ### 6.4 `health/log/YYYY-MM.md`
 
@@ -370,6 +379,9 @@ says so, and edits by hand are overwritten.
   bedtime can pass midnight.
 - Saving writes the `## Health` section (§6.3). A failed write is shown in the sheet and keeps it
   open; nothing fails silently.
+- Saving writes through the note's open buffer when it has one (one undoable change; a note with
+  unsaved edits stays unsaved), and takes the section's unknown lines from the note as it is at
+  save time.
 - The note sits below the list on both steps. `tab` moves between the list and the note, and
   `shift-tab` from the note returns to the list; `enter` in the note confirms the step and `escape`
   cancels. A key an earlier answer holds that the lists no longer offer (a renamed label) is kept
@@ -571,7 +583,8 @@ text. The Ask system prompt includes the conventions file when the Routine exist
   written. No migration.
 - **Two symptoms with the same key:** the second is dropped from the sheet.
 - **The daily note has a hand-written `## Health`:** it is the check-in's section; unknown lines
-  in it are preserved by the desk and phone builders below the known ones (`Asked:` lines too).
+  in it are preserved by the desk and phone builders as one block below the known ones (`Asked:`
+  lines too), paragraphs and blank lines as written (§6.3).
 - **Check-in after midnight:** see the 04:00 rule (§8.1).
 - **Time zone change:** records keep the local wall-clock time they were written with.
 - **Phone answers for a day whose note the desk has not created:** the append creates it from the

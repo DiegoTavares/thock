@@ -1569,8 +1569,10 @@ mod tests {
                 answered: Some(at("2026-12-11 22:00")),
                 ..entry
             }),
-        );
-        assert!(rewritten.ends_with(&format!("- Answered: 2026-12-11 22:00\n{asked}\n")));
+        )
+        .unwrap();
+        // The unknown block sits one blank line below the known lines.
+        assert!(rewritten.ends_with(&format!("- Answered: 2026-12-11 22:00\n\n{asked}\n")));
     }
 
     #[test]

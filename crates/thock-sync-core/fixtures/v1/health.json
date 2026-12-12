@@ -789,6 +789,7 @@
         "answered": "2026-12-11 22:10",
         "other": [
           "- Asked: desk",
+          "",
           "- Asked: phone"
         ]
       }
@@ -852,6 +853,116 @@
         "answered": "2026-12-11 21:42",
         "other": []
       }
+    },
+    {
+      "name": "a Health heading at another level is the person's, not the check-in",
+      "note": "## Journal\n\n### Health\n\n- Check-in: headache\n",
+      "versions": 0,
+      "entry": null
+    },
+    {
+      "name": "the level-2 section wins over an earlier level-3 one",
+      "note": "## Journal\n### Health\nprose\n## Health\n- Check-in: nausea\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": []
+      }
+    },
+    {
+      "name": "paragraphs and a fence keep their blank lines",
+      "note": "## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\nFelt fine, long prose.\n\nSecond paragraph.\n\n```\na\n\nb\n```\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:42",
+        "other": [
+          "Felt fine, long prose.",
+          "",
+          "Second paragraph.",
+          "",
+          "```",
+          "a",
+          "",
+          "b",
+          "```"
+        ]
+      }
+    },
+    {
+      "name": "hand-written values fold to keys, each once",
+      "note": "## Health\n- Check-in: Headache, Brain fog, headache\n- Had: Late meal!\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "headache",
+          "brain-fog"
+        ],
+        "had": [
+          "late-meal"
+        ],
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": []
+      }
+    },
+    {
+      "name": "+ is a known bullet; an indented line is not a known line",
+      "note": "## Health\n+ Check-in: nausea\n  - Had: alcohol\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": [
+          "  - Had: alcohol"
+        ]
+      }
+    },
+    {
+      "name": "an empty Check-in reads as no symptoms",
+      "note": "## Health\n- Check-in:\n",
+      "versions": 1,
+      "entry": {
+        "check_in": [],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": []
+      }
+    },
+    {
+      "name": "Answered with seconds or a T is an unknown line",
+      "note": "## Health\n- Answered: 2026-12-11 21:42:10\n- Answered: 2026-12-11T21:42\n",
+      "versions": 1,
+      "entry": {
+        "check_in": null,
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": null,
+        "other": [
+          "- Answered: 2026-12-11 21:42:10",
+          "- Answered: 2026-12-11T21:42"
+        ]
+      }
     }
   ],
   "build": [
@@ -884,7 +995,8 @@
         "- Answered: 2026-12-11 21:42"
       ],
       "operation": "append",
-      "result": "# 2026-12-11 Fri\n\n## Day planner\n\n- [ ] 09:00 Deep work\n\n## Journal\n\n- Long day.\n\n___\n\n## Health\n\n- Check-in: headache, brain-fog\n- Had: alcohol, late-meal\n- Took: vitamin-d3\n- Note: woke at 4 and couldn't get back to sleep\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Summary\n\n- Busy.\n"
+      "result": "# 2026-12-11 Fri\n\n## Day planner\n\n- [ ] 09:00 Deep work\n\n## Journal\n\n- Long day.\n\n___\n\n## Health\n\n- Check-in: headache, brain-fog\n- Had: alcohol, late-meal\n- Took: vitamin-d3\n- Note: woke at 4 and couldn't get back to sleep\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Summary\n\n- Busy.\n",
+      "refused_line": null
     },
     {
       "name": "nothing unusual, nothing had, no medication active, no note",
@@ -905,7 +1017,8 @@
         "- Answered: 2026-12-11 21:35"
       ],
       "operation": "append",
-      "result": "# 2026-12-11 Fri\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:35\n"
+      "result": "# 2026-12-11 Fri\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:35\n",
+      "refused_line": null
     },
     {
       "name": "no symptom ticked is nothing unusual; the note is one line",
@@ -930,7 +1043,8 @@
         "- Answered: 2026-12-11 23:59"
       ],
       "operation": "append",
-      "result": "## Journal\n\n## Health\n\n- Check-in: nothing unusual\n- Had: alcohol\n- Took: nothing\n- Note: woke at 4 and stayed up\n- Answered: 2026-12-11 23:59\n"
+      "result": "## Journal\n\n## Health\n\n- Check-in: nothing unusual\n- Had: alcohol\n- Took: nothing\n- Note: woke at 4 and stayed up\n- Answered: 2026-12-11 23:59\n",
+      "refused_line": null
     },
     {
       "name": "replacing an answer keeps unknown lines below the known ones and the section in place",
@@ -953,10 +1067,12 @@
         "- Check-in: nothing unusual",
         "- Had: alcohol",
         "- Answered: 2026-12-11 22:05",
+        "",
         "- Asked: slow today"
       ],
       "operation": "replace_section",
-      "result": "# Fri\n\n## Health\n\n- Check-in: nothing unusual\n- Had: alcohol\n- Answered: 2026-12-11 22:05\n- Asked: slow today\n\n## Journal\n\n- x\n"
+      "result": "# Fri\n\n## Health\n\n- Check-in: nothing unusual\n- Had: alcohol\n- Answered: 2026-12-11 22:05\n\n- Asked: slow today\n\n## Journal\n\n- x\n",
+      "refused_line": null
     },
     {
       "name": "replacing a conflicted section leaves one version",
@@ -979,7 +1095,8 @@
         "- Answered: 2026-12-11 22:30"
       ],
       "operation": "replace_section",
-      "result": "## Health\n\n- Check-in: headache\n- Had: nothing\n- Answered: 2026-12-11 22:30\n\n# Daily Closure\n"
+      "result": "## Health\n\n- Check-in: headache\n- Had: nothing\n- Answered: 2026-12-11 22:30\n\n# Daily Closure\n",
+      "refused_line": null
     },
     {
       "name": "a missing note is made from its template",
@@ -1000,7 +1117,8 @@
         "- Answered: 2026-12-11 21:30"
       ],
       "operation": "append",
-      "result": "# 2026-12-11 Fri\n\n## Journal\n\n___\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:30\n"
+      "result": "# 2026-12-11 Fri\n\n## Journal\n\n___\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:30\n",
+      "refused_line": null
     },
     {
       "name": "a missing note with no template is just the section",
@@ -1022,7 +1140,8 @@
         "- Answered: 2026-12-11 21:30"
       ],
       "operation": "append",
-      "result": "## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n"
+      "result": "## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n",
+      "refused_line": null
     },
     {
       "name": "a note with no trailing newline",
@@ -1044,7 +1163,8 @@
         "- Answered: 2026-12-11 21:30"
       ],
       "operation": "append",
-      "result": "# Fri\n\n## Journal\n- x\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30"
+      "result": "# Fri\n\n## Journal\n- x\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30",
+      "refused_line": null
     },
     {
       "name": "CRLF note keeps CRLF",
@@ -1066,7 +1186,8 @@
         "- Answered: 2026-12-11 21:30"
       ],
       "operation": "append",
-      "result": "# Fri\r\n\r\n## Journal\r\n- x\r\n\r\n## Health\r\n\r\n- Check-in: nausea\r\n- Answered: 2026-12-11 21:30\r\n"
+      "result": "# Fri\r\n\r\n## Journal\r\n- x\r\n\r\n## Health\r\n\r\n- Check-in: nausea\r\n- Answered: 2026-12-11 21:30\r\n",
+      "refused_line": null
     },
     {
       "name": "only the Daily Closure's own Health tags exists: a new section goes before the closure",
@@ -1088,7 +1209,127 @@
         "- Answered: 2026-12-11 21:30"
       ],
       "operation": "append",
-      "result": "# Fri\n\n## Journal\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n# Daily Closure\n\n## Health tags\n\n- > Wine #health/alcohol\n"
+      "result": "# Fri\n\n## Journal\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n# Daily Closure\n\n## Health tags\n\n- > Wine #health/alcohol\n",
+      "refused_line": null
+    },
+    {
+      "name": "a section with paragraphs, a fence and a subsection keeps them as a block",
+      "note": "# Fri\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\nFelt fine.\n\nSecond paragraph.\n\n```\na\n\nb\n```\n\n### My own notes\n\nmore\n\n## Journal\n",
+      "seed": null,
+      "entry": {
+        "check_in": "nothing unusual",
+        "had": [],
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 22:00",
+        "other": [
+          "Felt fine.",
+          "",
+          "Second paragraph.",
+          "",
+          "```",
+          "a",
+          "",
+          "b",
+          "```",
+          "",
+          "### My own notes",
+          "",
+          "more"
+        ]
+      },
+      "lines": [
+        "",
+        "- Check-in: nothing unusual",
+        "- Had: nothing",
+        "- Answered: 2026-12-11 22:00",
+        "",
+        "Felt fine.",
+        "",
+        "Second paragraph.",
+        "",
+        "```",
+        "a",
+        "",
+        "b",
+        "```",
+        "",
+        "### My own notes",
+        "",
+        "more"
+      ],
+      "operation": "replace_section",
+      "result": "# Fri\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 22:00\n\nFelt fine.\n\nSecond paragraph.\n\n```\na\n\nb\n```\n\n### My own notes\n\nmore\n\n## Journal\n",
+      "refused_line": null
+    },
+    {
+      "name": "a level-3 Health in the journal is left alone; the section goes at the end",
+      "note": "# Fri\n\n## Journal\n\n### Health\n\nMy own prose.\n\n# Daily Closure\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "# Fri\n\n## Journal\n\n### Health\n\nMy own prose.\n\n# Daily Closure\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n",
+      "refused_line": null
+    },
+    {
+      "name": "with the Daily Closure as the note's first heading, the section goes at the end",
+      "note": "# Daily Closure\n\n## Done\n- x\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "append",
+      "result": "# Daily Closure\n\n## Done\n- x\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n",
+      "refused_line": null
+    },
+    {
+      "name": "a code block that never closes refuses the placement",
+      "note": "# Fri\n\n## Journal\n\n- pasted:\n```sh\nls\n",
+      "seed": null,
+      "entry": {
+        "check_in": [
+          "nausea"
+        ],
+        "had": null,
+        "took": null,
+        "note": null,
+        "answered": "2026-12-11 21:30",
+        "other": []
+      },
+      "lines": [
+        "",
+        "- Check-in: nausea",
+        "- Answered: 2026-12-11 21:30"
+      ],
+      "operation": "refused",
+      "result": null,
+      "refused_line": 6
     }
   ],
   "log_lines": [
@@ -1240,6 +1481,62 @@
         }
       },
       "formatted": "- 2026-12-11 workout yoga 06:00 20min"
+    },
+    {
+      "line": "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 score 85",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": null,
+        "sleep": {
+          "start": "23:10",
+          "end": "06:45",
+          "asleep": 412,
+          "deep": null,
+          "rem": null,
+          "core": null,
+          "awake": null
+        }
+      },
+      "formatted": "- 2026-12-11 sleep 23:10–06:45 asleep 6h52"
+    },
+    {
+      "line": "- 2026-12-11 vitals rhr 50 rhr 52",
+      "parsed": {
+        "date": "2026-12-11",
+        "marker": null,
+        "vitals": {
+          "rhr": 52,
+          "hrv": null,
+          "steps": null,
+          "active_kcal": null
+        }
+      },
+      "formatted": "- 2026-12-11 vitals rhr 52"
+    },
+    {
+      "line": "- 2026-12-11 vitals rhr +5",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 vitals hrv 52.5",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 vitals rhr 50 steps",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 vitals rhr 50 <!--hk:a--> <!--x-->",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-11 workout cycling 07:30 +48min",
+      "parsed": null,
+      "formatted": null
     },
     {
       "line": "# Health log 2026-12",
