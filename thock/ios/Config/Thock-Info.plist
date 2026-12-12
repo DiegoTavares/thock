@@ -6,6 +6,8 @@
 	<false/>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Thock adds your sleep, workouts, resting heart rate, heart rate variability, steps and active energy to your notes, so your check-ins can be read beside them. It never writes to Health.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>Thock never writes to Health. It only reads your sleep, workouts and daily figures into your notes.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
