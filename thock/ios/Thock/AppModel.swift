@@ -1827,7 +1827,12 @@ final class AppModel {
         guard let world else { return }
         do {
             try await world.desk.edit { disk in
-                disk[Health.routineManifestPath] = disk[Health.routineManifestPath] ?? "id = \"health\"\nname = \"Health\"\n"
+                // Turning a Routine on is a registry entry (V7); the files follow.
+                let config = disk[VaultConfig.configPath] ?? "schema = 1\n"
+                if !VaultConfig(config: config).isRoutineEnabled(Health.routineID) {
+                    disk[VaultConfig.configPath] = config + "\n[[routines.installed]]\nid = \"health\"\nenabled = true\nversion = 1\n"
+                }
+                disk["routines/health/routine.toml"] = disk["routines/health/routine.toml"] ?? "id = \"health\"\nname = \"Health\"\n"
                 disk[Health.checkInPath] = disk[Health.checkInPath] ?? "# Check-in\n\nBedtime: 21:30\n\n## Symptoms\n\n- Headache\n- Brain fog\n\n## Exposures\n\n- Alcohol\n- Late meal\n"
                 disk[Health.medicationsPath] = disk[Health.medicationsPath] ?? "# Medications\n\n## Vitamin D3\n\n- Dose: 2000 IU\n- Schedule: daily\n- Since: 2026-11-02\n"
             }

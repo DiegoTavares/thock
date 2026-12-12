@@ -590,8 +590,11 @@ Sync is end-to-end encrypted; the server sees paths (`health/log/2026-12.md`), n
 - One repeating local notification (`UNCalendarNotificationTrigger`, `repeats: true`) at
   `Bedtime` from the synced `health/check-in.md`, identifier `health:check-in`, category
   `thock.health` with actions **Nothing unusual** (background) and **Something…** (foreground).
-  Rescheduled when the file changes; removed when the Routine is absent from the phone's copy of
-  the vault (no `routines/health/routine.toml`) or `Bedtime: off`.
+  Rescheduled when the file changes; removed when the Routine is off in the phone's copy of
+  the vault or `Bedtime: off`. The Routine is on when the vault's registry in `.thock/config.toml`
+  lists it enabled (`[[routines.installed]]` with `id = "health"`), the desk's `health_enabled`
+  rule; a Routine deactivated at the desk leaves its files behind, so they say nothing. Everything
+  on the phone in §11 checks this.
 - `ReminderSchedule.limit` drops from 64 to 63 while the health notification is scheduled.
 - Permission is asked the first time the Routine is seen on the phone with a bedtime, with the
   same wording pattern as reminders, never at first launch.
@@ -663,7 +666,7 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
 ### 11.4 Ask on the phone
 
 No change to code paths: `health/timeline/*.md` and `routines/health/conventions.md` sync as
-text. The Ask system prompt includes the conventions file when the Routine exists.
+text. The Ask system prompt includes the conventions file when the Routine is on (§11.1).
 
 ## 12. Edge cases
 

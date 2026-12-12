@@ -331,9 +331,8 @@ public enum Health {
     public static let checkInPath = "health/check-in.md"
     public static let medicationsPath = "health/medications.md"
     public static let logDir = "health/log"
-    /// The Routine's folder; the Routine is on the phone when its manifest
-    /// is in the phone's copy of the vault.
-    public static let routineManifestPath = "routines/health/routine.toml"
+    /// The Routine's id in the vault's registry (`[[routines.installed]]`).
+    public static let routineID = "health"
     public static let conventionsPath = "routines/health/conventions.md"
     /// Before this hour a check-in belongs to the previous day (§8.1).
     public static let dayRolloverHour = 4

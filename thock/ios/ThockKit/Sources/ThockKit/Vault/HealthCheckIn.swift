@@ -162,9 +162,10 @@ extension VaultSession {
     static let healthStepTwoKey = "health.step2"
     static func healthMissedKey(_ day: VaultDay) -> String { "health.missed.\(day.iso)" }
 
-    /// Whether the Health Routine is in the phone's copy of the vault.
+    /// Whether the Health Routine is enabled: the registry in
+    /// `.thock/config.toml`, as the desk's `health_enabled` reads it.
     public var hasHealthRoutine: Bool {
-        store.exists(Health.routineManifestPath)
+        config.isRoutineEnabled(Health.routineID)
     }
 
     /// `health/check-in.md` read, or `nil` without the Routine. A missing

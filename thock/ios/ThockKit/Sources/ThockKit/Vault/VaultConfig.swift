@@ -20,25 +20,39 @@ enum MiniTOML {
     static func parse(_ text: String) -> [String: Value] {
         var values: [String: Value] = [:]
         var table = ""
-        var skipping = false
+        // An array of tables (`[[routines.installed]]`): its name, and the
+        // entries read so far, each a table of its own keys.
+        var arrayName: String?
+        var arrays: [String: [[String: Value]]] = [:]
+        var arrayOrder: [String] = []
         for rawLine in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.isEmpty || line.hasPrefix("#") { continue }
-            if line.hasPrefix("[[") {
-                // Arrays of tables (the Routine registry) are the desk's business.
-                skipping = true
+            if line.hasPrefix("[["), let close = line.range(of: "]]") {
+                let name = line[line.index(line.startIndex, offsetBy: 2)..<close.lowerBound].trimmingCharacters(in: .whitespaces)
+                if arrays[name] == nil { arrayOrder.append(name) }
+                arrays[name, default: []].append([:])
+                arrayName = name
                 continue
             }
             if line.hasPrefix("["), let close = line.firstIndex(of: "]") {
                 table = line[line.index(after: line.startIndex)..<close].trimmingCharacters(in: .whitespaces)
-                skipping = false
+                arrayName = nil
                 continue
             }
-            guard !skipping, let equals = line.firstIndex(of: "=") else { continue }
+            guard let equals = line.firstIndex(of: "=") else { continue }
             let key = line[..<equals].trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
             var scanner = Scanner(Array(line[line.index(after: equals)...]))
             guard let value = scanner.value() else { continue }
-            values[table.isEmpty ? key : table + "." + key] = value
+            if let arrayName, var entries = arrays[arrayName], !entries.isEmpty {
+                entries[entries.count - 1][key] = value
+                arrays[arrayName] = entries
+            } else {
+                values[table.isEmpty ? key : table + "." + key] = value
+            }
+        }
+        for name in arrayOrder {
+            values[name] = .array((arrays[name] ?? []).map(Value.table))
         }
         return values
     }
@@ -207,6 +221,12 @@ public struct ReminderSettings: Equatable, Sendable {
     }
 }
 
+/// One entry of the vault's Routine registry.
+public struct InstalledRoutine: Equatable, Sendable {
+    public var id: String
+    public var enabled: Bool
+}
+
 /// What the phone reads from `.thock/config.toml`, `.thock/inbox.toml` and
 /// `.thock/reminders.toml`. It never writes any of them (V33 §14).
 public struct VaultConfig: Equatable, Sendable {
@@ -246,8 +266,19 @@ public struct VaultConfig: Equatable, Sendable {
     /// The cap on `memory/index.md` in the agent's context (V28 decision 3).
     public var memoryIndexLines = 120
     public var reminders = ReminderSettings()
+    /// The Routine registry (`[[routines.installed]]`, then the pre-V7
+    /// `[[areas.installed]]` for ids not already listed): id and whether it
+    /// is enabled, which defaults to true as on the desk.
+    public var installedRoutines: [InstalledRoutine] = []
 
     public init() {}
+
+    /// Whether the registry lists the Routine as enabled: the desk's rule
+    /// (`health_enabled`). A Routine deactivated at the desk leaves its
+    /// files behind, so its folder says nothing.
+    public func isRoutineEnabled(_ id: String) -> Bool {
+        installedRoutines.contains { $0.id == id && $0.enabled }
+    }
 
     public func isAgentHeading(_ text: String) -> Bool {
         let key = SyncCore.headingKey(Inline.plainText(text))
@@ -298,6 +329,16 @@ public struct VaultConfig: Equatable, Sendable {
             if !cleaned.isEmpty { plannerHeadings = cleaned }
         default:
             break
+        }
+
+        for key in ["routines.installed", "areas.installed"] {
+            guard case .array(let entries)? = values[key] else { continue }
+            for case .table(let entry) in entries {
+                guard let id = entry["id"]?.string, !installedRoutines.contains(where: { $0.id == id }) else { continue }
+                var enabled = true
+                if case .bool(let flag)? = entry["enabled"] { enabled = flag }
+                installedRoutines.append(InstalledRoutine(id: id, enabled: enabled))
+            }
         }
 
         languageName = text("language.name")

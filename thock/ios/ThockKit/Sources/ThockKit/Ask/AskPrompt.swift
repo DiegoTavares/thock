@@ -111,7 +111,7 @@ public enum AskPrompt {
         }
         // The Health Routine's conventions (V59 §11.4), as a desk session
         // reads them as the Routine's agent doc.
-        if store.exists(Health.routineManifestPath), let conventions = store.content(Health.conventionsPath),
+        if session.hasHealthRoutine, let conventions = store.content(Health.conventionsPath),
            !conventions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             parts.append("""
                 ## The Health Routine

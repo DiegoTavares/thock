@@ -52,12 +52,46 @@ final class HealthTests: XCTestCase {
         store.setMeta("device_id", "c41a9e0d7b2f4a61")
         var notes = notes
         if routine {
-            notes[Health.routineManifestPath] = notes[Health.routineManifestPath] ?? "id = \"health\"\n"
+            notes[VaultConfig.configPath] = (notes[VaultConfig.configPath] ?? "schema = 1\n") + "\n[[routines.installed]]\nid = \"health\"\nenabled = true\nversion = 1\n"
         }
         for (index, note) in notes.sorted(by: { $0.key < $1.key }).enumerated() {
             try store.applySnapshot(path: note.key, version: index + 1, content: note.value, contentHash: "hash", blobID: "blob")
         }
         return VaultSession(store: store, calendar: calendar)
+    }
+
+    // MARK: Whether the Routine is on
+
+    func testTheRoutineIsOnByTheRegistryNotByItsFiles() throws {
+        let manifest = ["routines/health/routine.toml": "id = \"health\"\n", Health.checkInPath: checkIn, Health.conventionsPath: "Start with the timeline.\n"]
+        let deactivated = """
+            schema = 1
+
+            [[routines.installed]]
+            id      = "timeline"
+            enabled = true
+
+            [[routines.installed]]
+            id      = "health"
+            enabled = false
+            version = 1
+            """
+        var notes = manifest
+        notes[VaultConfig.configPath] = deactivated
+        let off = try vault(notes, routine: false)
+        XCTAssertFalse(off.hasHealthRoutine, "\"Deactivate, Keep All Files\" leaves the manifest behind")
+        XCTAssertNil(off.healthAlert())
+        XCTAssertNil(off.checkInOffer(now: at("2026-12-11 23:00")))
+        XCTAssertFalse(AskPrompt.system(session: off).contains("Start with the timeline."))
+        XCTAssertFalse(try vault(manifest, routine: false).hasHealthRoutine, "no registry entry")
+
+        notes[VaultConfig.configPath] = deactivated.replacingOccurrences(of: "enabled = false\n", with: "")
+        XCTAssertTrue(try vault(notes, routine: false).hasHealthRoutine, "enabled defaults to true, as on the desk")
+        XCTAssertTrue(try vault([VaultConfig.configPath: "[[areas.installed]]\nid = \"health\"\n"], routine: false).hasHealthRoutine, "the pre-V7 registry key")
+        let both = "[[routines.installed]]\nid = \"health\"\nenabled = false\n\n[[areas.installed]]\nid = \"health\"\nenabled = true\n\n[daily]\ndir = \"days\"\n"
+        let config = VaultConfig(config: both)
+        XCTAssertFalse(config.isRoutineEnabled("health"), "routines.installed wins over areas.installed")
+        XCTAssertEqual(config.daily.dir, "days", "a table after the registry still reads")
     }
 
     // MARK: The bedtime notification
