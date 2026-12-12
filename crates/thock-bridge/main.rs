@@ -24,6 +24,8 @@ const USAGE: &str = "thock-bridge — your other agents share the vault's memory
   thock-bridge connect <claude|codex|gemini> [--dry-run] [--yes] [--import]
                                                 install the skill and register the server
   thock-bridge status                           desk reachability, cache age, outbox, mirror
+  thock-bridge tagged <tag> [--since D] [--until D] [--limit N]
+                                                lines tagged #tag in the vault, newest first
   thock-bridge mirror                           one mirror pass of the harness memory folders
   thock-bridge update [--yes]                   refresh the installed skill from the desk
 ";
@@ -53,7 +55,7 @@ impl Home {
     }
 
     fn cache(&self) -> Cache {
-        Cache::new(self.data_dir.join("cache"))
+        Cache::open(self.data_dir.join("cache"))
     }
 
     fn outbox(&self) -> Outbox {
@@ -145,6 +147,7 @@ fn main() {
         Some("serve") => serve(&args[1..]),
         Some("connect") => connect(&args[1..]),
         Some("status") => status(),
+        Some("tagged") => tagged(&args[1..]),
         Some("mirror") => mirror_command(),
         Some("update") => update(),
         Some("--version") | Some("-V") => {
@@ -633,6 +636,15 @@ impl Proxy {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            if let Some(path) = uri.strip_prefix(thock_bridge::NOTE_RESOURCE_PREFIX)
+                && thock_bridge::HealthWall::hides_path(path)
+            {
+                return error_response(
+                    id,
+                    thock_bridge::INVALID_PARAMS,
+                    &format!("{path} is not in the vault"),
+                );
+            }
             let cached = if uri == thock_bridge::INDEX_RESOURCE_URI {
                 self.cache.index()
             } else {
@@ -654,6 +666,13 @@ impl Proxy {
         let answer = match tool {
             Some("context") => from_cache(self.cache.context(), "the vault's context"),
             Some("read") => match arguments.get("path").and_then(Value::as_str) {
+                // Behind the wall a note answers as a missing one would.
+                Some(path) if thock_bridge::HealthWall::hides_path(path) => {
+                    thock_bridge::CallToolResponse::refused(format!(
+                        "{} is not in the vault",
+                        path.trim()
+                    ))
+                }
                 Some(path) => from_cache(self.cache.note(path.trim()), path.trim()),
                 None => thock_bridge::CallToolResponse::error(format!(
                     "a note can only be found by title when the desk at {desk} is reachable"
@@ -666,6 +685,12 @@ impl Proxy {
             Some("recent") => thock_bridge::CallToolResponse::error(format!(
                 "recent needs the desk, and the desk at {desk} is unreachable ({reason})"
             )),
+            Some("tagged") => match thock_bridge::validate_tool_arguments("tagged", arguments) {
+                Err(refusal) => thock_bridge::CallToolResponse::refused(refusal.message()),
+                Ok(()) => thock_bridge::CallToolResponse::error(format!(
+                    "tagged needs the desk, and the desk at {desk} is unreachable ({reason})"
+                )),
+            },
             Some(name @ ("remember" | "note_today")) => {
                 // A line the desk would refuse anyway never enters the queue,
                 // so one bad call can't hold the rest back (M3).
@@ -972,6 +997,96 @@ fn status() -> Result<(), String> {
         home.agents_dir().display()
     );
     Ok(())
+}
+
+// --- tagged ---
+
+/// The harness a one-shot command calls as, for the desk's records.
+const CLI_HARNESS: &str = "terminal";
+
+/// `thock-bridge tagged`: the `tagged` tool from a shell, through the same
+/// `/mcp` endpoint and the same refusals as an agent's call (V59 §5.4).
+fn tagged(args: &[String]) -> Result<(), String> {
+    let arguments = tagged_arguments(args)?;
+    let home = Home::resolve();
+    let config = home.load_config().ok_or(
+        "not paired with a desk yet; run `thock-bridge pair <host:port> <code>`".to_string(),
+    )?;
+    let request = JsonRpcRequest::new(
+        json!(1),
+        "tools/call",
+        json!({"name": "tagged", "arguments": arguments}),
+    );
+    let body = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
+    let http = desk_request(
+        &config,
+        "POST",
+        "/mcp",
+        body,
+        vec![(HARNESS_HEADER.to_string(), CLI_HARNESS.to_string())],
+    );
+    let response = thock_bridge::request(&http, TIMEOUT)
+        .map_err(|error| format!("the desk at {} is unreachable ({error})", config.desk))?;
+    if response.status == 401 {
+        return Err("the desk no longer knows this machine; pair again from the desk".into());
+    }
+    if !response.is_success() {
+        return Err(format!("the desk answered {}", response.status));
+    }
+    let response = JsonRpcResponse::parse(&response.text())
+        .map_err(|error| format!("the desk's answer wasn't readable: {error}"))?;
+    if let Some(error) = response.error {
+        return Err(error.message);
+    }
+    let result = response
+        .tool_result()
+        .ok_or("the desk's answer held no tool result".to_string())?;
+    if result.is_error {
+        return Err(result.first_text().to_string());
+    }
+    println!("{}", result.first_text());
+    Ok(())
+}
+
+/// `<tag> [--since D] [--until D] [--limit N]` as the tool's arguments.
+fn tagged_arguments(args: &[String]) -> Result<Value, String> {
+    let mut arguments = serde_json::Map::new();
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        match arg {
+            "--since" | "--until" | "--limit" => {
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| format!("{arg} needs a value\n{USAGE}"))?;
+                let value = if arg == "--limit" {
+                    json!(
+                        value
+                            .parse::<u64>()
+                            .map_err(|_| format!("--limit needs a number, not {value}"))?
+                    )
+                } else {
+                    json!(value)
+                };
+                arguments.insert(arg.trim_start_matches('-').to_string(), value);
+                index += 2;
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unknown option {other}\n{USAGE}"));
+            }
+            tag => {
+                if arguments.contains_key("tag") {
+                    return Err("one tag at a time".into());
+                }
+                arguments.insert("tag".into(), json!(tag));
+                index += 1;
+            }
+        }
+    }
+    if !arguments.contains_key("tag") {
+        return Err(format!("tagged needs a tag\n{USAGE}"));
+    }
+    Ok(Value::Object(arguments))
 }
 
 // --- connect / update ---

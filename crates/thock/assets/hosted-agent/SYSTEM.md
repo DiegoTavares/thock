@@ -50,6 +50,9 @@ just did it.
 - `sort` puts several items to the person at once, each with its own row of
   choices, and returns every answer in one go. Use it when a ritual asks where
   each of several things goes, instead of one `ask` per item.
+- `tagged` lists the lines the person marked with a `#tag` anywhere in the vault,
+  newest first, each with its day and where it is (`health` finds
+  `#health/alcohol` too). Use it instead of searching for a tag.
 
 Work through a task in one go. Don't end your turn by announcing what you are about
 to do, and don't narrate between steps either: work silently and say it once, when

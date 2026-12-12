@@ -14,7 +14,7 @@ use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AppContext as _, AsyncApp, Context, Entity, EntityId, Global, Task};
 use project::Project;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io::BufReader;
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _};
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ use std::time::Duration;
 use thock_bridge::{
     BridgeConfig, CallMeta, ClientIdentity, HostError, JsonRpcRequest, PairRequest, PairResponse,
     PairedClient, PendingCode, ReadTarget, RecentNote, Route, SearchHit, SearchIndex, SearchQuery,
-    ToolHost, WriteOutcome,
+    TagQuery, TaggedHit, ToolHost, WriteOutcome,
 };
 use thock_sync_core::{Outcome, Write, apply};
 use util::ResultExt as _;
@@ -1593,7 +1593,25 @@ async fn resolves_inside(fs: &Arc<dyn Fs>, root: &Path, path: &Path) -> bool {
     }
 }
 
-/// The six tools over the project `Fs` (§11).
+/// Whether `path` resolves, through any link inside the vault, to a note
+/// behind the health wall (V59 §10). A path that doesn't resolve is
+/// missing anyway.
+async fn resolves_behind_wall(fs: &Arc<dyn Fs>, root: &Path, path: &Path) -> bool {
+    let canonical_root = fs
+        .canonicalize(root)
+        .await
+        .unwrap_or_else(|_| root.to_path_buf());
+    let Ok(canonical) = fs.canonicalize(path).await else {
+        return false;
+    };
+    canonical
+        .strip_prefix(&canonical_root)
+        .ok()
+        .and_then(Path::to_str)
+        .is_some_and(|relative| thock_bridge::HealthWall::hides_path(&relative.replace('\\', "/")))
+}
+
+/// The tools over the project `Fs` (§11) and the tag index (V59 §5.4).
 struct DeskHost<'a> {
     context: &'a RequestContext,
     identity: ClientIdentity,
@@ -1766,7 +1784,7 @@ impl ToolHost for DeskHost<'_> {
         let base = self
             .cx
             .background_spawn(async move {
-                crate::hosted_agent::gather_vault_context(&fs, Some(&vault), today).await
+                crate::hosted_agent::gather_bridge_vault_context(&fs, &vault, today).await
             })
             .await
             .unwrap_or_default();
@@ -1784,6 +1802,7 @@ impl ToolHost for DeskHost<'_> {
         Ok(
             crate::memory::read_index_capped(&self.context.fs, self.root(), lines)
                 .await
+                .map(|index| thock_bridge::HealthWall::note(&index))
                 .unwrap_or_else(|| {
                     "Nothing yet: no session has learned anything about them.".into()
                 }),
@@ -1826,17 +1845,27 @@ impl ToolHost for DeskHost<'_> {
                 }
             }
         };
-        let absolute = self.note_path(&relative).await?;
-        if !self.context.fs.is_file(&absolute).await {
-            return Err(HostError::Refused(format!(
-                "{relative} is not in the vault"
-            )));
+        let missing = || HostError::Refused(format!("{relative} is not in the vault"));
+        // Behind the wall a note answers as a missing one would (V59 §10).
+        if thock_bridge::HealthWall::hides_path(&relative) {
+            return Err(missing());
         }
-        self.context
+        let absolute = self.note_path(&relative).await?;
+        if !self.context.fs.is_file(&absolute).await
+            || resolves_behind_wall(&self.context.fs, self.root(), &absolute).await
+        {
+            return Err(missing());
+        }
+        let text = self
+            .context
             .fs
             .load(&absolute)
             .await
-            .map_err(HostError::from)
+            .map_err(HostError::from)?;
+        if thock_bridge::HealthWall::hides_note(&text) {
+            return Err(missing());
+        }
+        Ok(thock_bridge::HealthWall::note(&text))
     }
 
     async fn recent(
@@ -1954,6 +1983,88 @@ impl ToolHost for DeskHost<'_> {
         };
         self.record_seen(meta, outcome).await;
         Ok(outcome)
+    }
+
+    async fn tagged(&mut self, query: &TagQuery) -> Result<Vec<TaggedHit>, HostError> {
+        let project = self.context.project.clone();
+        let service = self
+            .cx
+            .update(|cx| crate::tag_service::service_for_project(&project, cx))
+            .ok_or_else(|| HostError::Transient("the vault's tag index isn't running".into()))?;
+        service
+            .update(&mut self.cx, |service, cx| service.when_loaded(cx))
+            .await;
+        let lines = service.read_with(&self.cx, |service, _| {
+            service.query(&query.tag, query.since, query.until, None)
+        });
+        // A line found by another tag may carry a health tag too, sit in a
+        // note behind the wall, or sit in a Health section. The index's own
+        // tags and the whole note decide, never the line's text read alone.
+        let mut hidden_rows: HashMap<String, Option<BTreeSet<usize>>> = HashMap::new();
+        let mut kept = Vec::new();
+        for line in lines {
+            if kept.len() == query.limit {
+                break;
+            }
+            // The nearest heading comes from the index's own reading, which
+            // may be of unsaved text the disk doesn't have yet.
+            let under_health = line.heading.as_deref().is_some_and(|heading| {
+                matches!(
+                    thock_sync_core::heading_key(heading).as_str(),
+                    "health" | "health tags"
+                )
+            });
+            if under_health
+                || thock_bridge::HealthWall::hides_path(&line.path)
+                || thock_bridge::HealthWall::hides_tags(&line.tags)
+                || resolves_behind_wall(
+                    &self.context.fs,
+                    self.root(),
+                    &self.root().join(&line.path),
+                )
+                .await
+            {
+                continue;
+            }
+            if !hidden_rows.contains_key(&line.path) {
+                // The index reads open notes from their buffers, so the rows
+                // are judged against the same text; a note that can't be read
+                // now has its lines left out rather than failing the call.
+                let absolute = self.root().join(&line.path);
+                let project = self.context.project.clone();
+                let buffer_text = self.cx.update(|cx| {
+                    let project = project.read(cx);
+                    project
+                        .project_path_for_absolute_path(&absolute, cx)
+                        .and_then(|path| project.get_open_buffer(&path, cx))
+                        .map(|buffer| buffer.read(cx).text())
+                });
+                let text = match buffer_text {
+                    Some(text) => Some(text),
+                    None => self.context.fs.load(&absolute).await.ok(),
+                };
+                let rows = text.map(|text| thock_bridge::HealthWall::hidden_rows(&text));
+                hidden_rows.insert(line.path.clone(), rows);
+            }
+            let row = line.line.saturating_sub(1);
+            let walled = match hidden_rows.get(&line.path) {
+                Some(Some(rows)) => rows.contains(&row),
+                Some(None) | None => true,
+            };
+            if walled {
+                continue;
+            }
+            kept.push(line);
+        }
+        Ok(kept
+            .into_iter()
+            .map(|line| TaggedHit {
+                path: line.path,
+                line: line.line,
+                date: line.date,
+                text: line.text,
+            })
+            .collect())
     }
 }
 
@@ -2089,8 +2200,17 @@ mod tests {
 
     struct Desk {
         service: Entity<BridgeService>,
+        project: Entity<Project>,
         fs: Arc<FakeFs>,
         port: u16,
+    }
+
+    /// Lets the vault's tag index finish its batches (V59 §5.3).
+    fn settle_tags(cx: &mut TestAppContext) {
+        for _ in 0..6 {
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.run_until_parked();
+        }
     }
 
     /// The desk answers from a real thread, so the deterministic scheduler
@@ -2100,6 +2220,10 @@ mod tests {
     }
 
     async fn serve_bound(cx: &mut TestAppContext, enabled: bool, bind: &str) -> Desk {
+        serve_vault(cx, vault(enabled), enabled, bind).await
+    }
+
+    async fn serve_vault(cx: &mut TestAppContext, vault: Vault, enabled: bool, bind: &str) -> Desk {
         init_test(cx);
         cx.executor().allow_parking();
         let fs = FakeFs::new(cx.executor());
@@ -2110,7 +2234,8 @@ mod tests {
         fs.insert_tree("/vault", tree).await;
         let project = Project::test(fs.clone(), [Path::new("/vault")], cx).await;
         cx.run_until_parked();
-        let service = cx.update(|cx| BridgeService::attach_for_test(vault(enabled), &project, cx));
+        cx.update(|cx| crate::tag_service::TagService::attach(vault.clone(), &project, cx));
+        let service = cx.update(|cx| BridgeService::attach_for_test(vault, &project, cx));
         service.update(cx, |service, _| {
             service.set_now_for_test(Arc::new(test_now))
         });
@@ -2122,7 +2247,12 @@ mod tests {
                 0
             }
         };
-        Desk { service, fs, port }
+        Desk {
+            service,
+            project,
+            fs,
+            port,
+        }
     }
 
     /// A blocking round trip on another thread, pumping the foreground
@@ -2528,6 +2658,424 @@ mod tests {
             "{}",
             hits.first_text()
         );
+    }
+
+    #[gpui::test]
+    async fn tagged_reads_the_tag_index_and_never_returns_health(cx: &mut TestAppContext) {
+        let desk = serve(cx, true).await;
+        desk.fs
+            .insert_tree(
+                "/vault/projects",
+                json!({"garden.md": "# Garden\n\n- aphids on the roses #garden/pests\n- 2026-10-02 planted beans #garden\n- watered after the run #garden #health/sleep\n- slept badly #health\n- item\n  # aside #garden #health/sleep\n<!-- a\n` --> #garden #health `\n"}),
+            )
+            .await;
+        settle_tags(cx);
+        // The index sees the indented `# aside` line and the line that closes
+        // a comment as tagged #garden and #health/sleep, so the guard must
+        // drop them by the index's tags, not by reading their text again.
+        let indexed = cx.update(|cx| {
+            crate::tag_service::service_for_project(&desk.project, cx)
+                .unwrap()
+                .read(cx)
+                .query("garden", None, None, None)
+                .len()
+        });
+        assert_eq!(indexed, 5);
+        let token = pair(cx, &desk, "robin").await;
+
+        let found = call_tool(cx, &desk, &token, "tagged", json!({"tag": "garden"}), None);
+        assert!(!found.is_error, "{}", found.first_text());
+        assert_eq!(
+            found.first_text(),
+            "- 2026-11-04 `projects/garden.md:3` - aphids on the roses #garden/pests\n\
+             - 2026-10-02 `projects/garden.md:4` - 2026-10-02 planted beans #garden"
+        );
+        let limited = call_tool(
+            cx,
+            &desk,
+            &token,
+            "tagged",
+            json!({"tag": "garden", "until": "2026-10-31", "limit": 1}),
+            None,
+        );
+        assert_eq!(
+            limited.first_text(),
+            "- 2026-10-02 `projects/garden.md:4` - 2026-10-02 planted beans #garden"
+        );
+
+        for tag in ["health", "#Health/Sleep"] {
+            let refused = call_tool(cx, &desk, &token, "tagged", json!({"tag": tag}), None);
+            assert!(refused.is_refusal(), "{tag}: {}", refused.first_text());
+            assert!(!refused.first_text().contains("slept badly"));
+        }
+        let context = call_tool(cx, &desk, &token, "context", json!({}), None);
+        assert!(
+            context.first_text().contains("`tagged` lists"),
+            "{}",
+            context.first_text()
+        );
+    }
+
+    /// Words that appear only behind the health wall (V59 §10).
+    const WALLED_WORDS: [&str; 6] = [
+        "zinfandel",
+        "migraine",
+        "quinoa",
+        "sumatriptan",
+        "ferritin",
+        "insomnia",
+    ];
+
+    /// A desk on a vault with the Health Routine: a note holding a `## Health`
+    /// section, a tagged journal line and the Daily Closure's `## Health
+    /// tags`, files under `health/`, and a memory line tagged `#health`.
+    async fn walled_desk(cx: &mut TestAppContext) -> (Desk, String) {
+        let mut vault = vault(true);
+        vault.config.routines.installed.push(InstalledRoutine::new(
+            crate::routines::HEALTH_ROUTINE_ID.to_string(),
+            true,
+            1,
+        ));
+        let desk = serve_vault(cx, vault, true, "127.0.0.1").await;
+        desk.fs
+            .insert_tree(
+                "/vault",
+                json!({
+                    "daily": {
+                        "2026-11-04.md": "# Wednesday\n\n## Day planner\n\n- [ ] 09:00 Refill sumatriptan · [[health/medications]] <!--rem:abc123def456-->\n\n## Journal\n\n- Met Ana about pricing #garden\n- Two glasses of zinfandel #health/alcohol\n\n## Health\n\n- Check-in: migraine\n- Note: quinoa salad\n- Asked: sumatriptan question #garden\n\n### Later\n\n- insomnia again\n\n# Daily Closure\n\n## Done\n- Pricing call\n\n## Health tags\n- \"Two glasses of zinfandel\" `#health/alcohol`\n",
+                    },
+                    "health": {
+                        "medications.md": "# Medications\n\n## Sumatriptan\n\n- Dose: 50 mg\n",
+                        "exams": { "lab.md": "---\ndate: 2026-11-01\nkind: blood\n---\n# Ferritin panel\n\n- ferritin low #garden\n" },
+                    },
+                    "routines": { "health": { "conventions.md": "# Health: how to read\n\nmigraine notes\n" } },
+                    "journal": { "insomnia-diary.md": "---\ntags: [health]\n---\n# Insomnia diary\n\nquinoa at night\n" },
+                    "memory": {
+                        "index.md": "# What Thock has learned\n\n## People\n- **Ana**, your manager. → people/ana.md\n- Gets insomnia before launches #health\n",
+                    },
+                }),
+            )
+            .await;
+        desk.fs
+            .insert_symlink("/vault/loop", PathBuf::from("/vault"))
+            .await;
+        desk.fs
+            .insert_symlink("/vault/h", PathBuf::from("/vault/health"))
+            .await;
+        desk.fs.create_dir(Path::new("/vault/notes")).await.unwrap();
+        desk.fs
+            .insert_symlink(
+                "/vault/notes/meds.md",
+                PathBuf::from("/vault/health/medications.md"),
+            )
+            .await;
+        settle_tags(cx);
+        let token = pair(cx, &desk, "robin").await;
+        (desk, token)
+    }
+
+    /// `resources/read`, as a harness reads the index and notes: the text,
+    /// or the error's message.
+    fn read_resource(cx: &mut TestAppContext, desk: &Desk, token: &str, uri: &str) -> String {
+        let request = JsonRpcRequest::new(json!(1), "resources/read", json!({"uri": uri}));
+        let auth = format!("Bearer {token}");
+        let (status, body) = roundtrip(
+            cx,
+            desk.port,
+            "POST",
+            "/mcp",
+            &[
+                ("Authorization", auth.as_str()),
+                ("Content-Type", "application/json"),
+                (thock_bridge::HARNESS_HEADER, "claude-code"),
+            ],
+            &serde_json::to_string(&request).unwrap(),
+        );
+        assert_eq!(status, 200, "{body}");
+        let response = thock_bridge::JsonRpcResponse::parse(&body).unwrap();
+        match (response.result, response.error) {
+            (Some(result), _) => result["contents"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+            (None, Some(error)) => error.message,
+            (None, None) => panic!("an empty response: {body}"),
+        }
+    }
+
+    fn assert_walled(tool: &str, text: &str) {
+        for word in WALLED_WORDS {
+            assert!(
+                !text.to_lowercase().contains(word),
+                "{tool} returned {word:?}:\n{text}"
+            );
+        }
+        assert!(
+            !text.contains("health/"),
+            "{tool} named a walled path:\n{text}"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_wall_keeps_health_out_of_context(cx: &mut TestAppContext) {
+        let (desk, token) = walled_desk(cx).await;
+        let context = call_tool(cx, &desk, &token, "context", json!({}), None);
+        let text = context.first_text();
+        assert_walled("context", &text);
+        assert!(text.contains("**Ana**"), "{text}");
+        assert!(!text.contains("**Health**"), "{text}");
+        assert!(text.contains("**Agents**"), "{text}");
+    }
+
+    #[gpui::test]
+    async fn the_wall_keeps_health_out_of_search(cx: &mut TestAppContext) {
+        let (desk, token) = walled_desk(cx).await;
+        let found = call_tool(
+            cx,
+            &desk,
+            &token,
+            "search",
+            json!({"query": "pricing"}),
+            None,
+        );
+        assert!(
+            found.first_text().contains("daily/2026-11-04.md"),
+            "{}",
+            found.first_text()
+        );
+        assert_walled("search", &found.first_text());
+        // A word that appears only behind the wall finds nothing at all.
+        for word in WALLED_WORDS {
+            let found = call_tool(cx, &desk, &token, "search", json!({"query": word}), None);
+            assert!(
+                !found.first_text().contains(".md"),
+                "{word}: {}",
+                found.first_text()
+            );
+        }
+        let found = call_tool(cx, &desk, &token, "search", json!({"query": "dose"}), None);
+        assert_walled("search", &found.first_text());
+        assert!(
+            !found.first_text().contains(".md"),
+            "{}",
+            found.first_text()
+        );
+    }
+
+    #[gpui::test]
+    async fn the_wall_keeps_health_out_of_read(cx: &mut TestAppContext) {
+        let (desk, token) = walled_desk(cx).await;
+        let note = call_tool(
+            cx,
+            &desk,
+            &token,
+            "read",
+            json!({"path": "daily/2026-11-04.md"}),
+            None,
+        );
+        let text = note.first_text();
+        assert_walled("read", &text);
+        assert!(text.contains("- Met Ana about pricing #garden\n"), "{text}");
+        assert!(text.contains("## Done\n- Pricing call\n"), "{text}");
+        assert!(!text.contains("## Health"), "{text}");
+        let missing = call_tool(
+            cx,
+            &desk,
+            &token,
+            "read",
+            json!({"path": "notes/none.md"}),
+            None,
+        );
+        for path in [
+            "health/medications.md",
+            "Health/exams/lab.md",
+            "routines/health/conventions.md",
+            // Walled whole by its front matter's tags.
+            "journal/insomnia-diary.md",
+            // Through links inside the vault.
+            "loop/health/medications.md",
+            "h/medications.md",
+            "notes/meds.md",
+        ] {
+            let refused = call_tool(cx, &desk, &token, "read", json!({"path": path}), None);
+            assert!(refused.is_error || refused.is_refusal(), "{path}");
+            assert_eq!(
+                refused.first_text().replace(path, "PATH"),
+                missing.first_text().replace("notes/none.md", "PATH"),
+                "{path} answers as a missing note"
+            );
+        }
+        for link in ["[[Ferritin panel]]", "[[medications]]", "[[conventions]]"] {
+            let refused = call_tool(cx, &desk, &token, "read", json!({"link": link}), None);
+            assert!(
+                refused.first_text().contains("no note is titled or named"),
+                "{link}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn the_wall_keeps_health_out_of_the_resources(cx: &mut TestAppContext) {
+        let (desk, token) = walled_desk(cx).await;
+        let index = read_resource(cx, &desk, &token, "thock://memory/index");
+        assert!(index.contains("**Ana**"), "{index}");
+        assert_walled("the index resource", &index);
+        let note = read_resource(cx, &desk, &token, "thock://note/daily/2026-11-04.md");
+        assert!(note.contains("Met Ana about pricing"), "{note}");
+        assert_walled("a note resource", &note);
+        for uri in [
+            "thock://note/health/medications.md",
+            "thock://note/loop/health/medications.md",
+        ] {
+            let refused = read_resource(cx, &desk, &token, uri);
+            assert!(refused.contains("is not in the vault"), "{uri}: {refused}");
+        }
+    }
+
+    #[gpui::test]
+    async fn the_wall_keeps_health_out_of_recent(cx: &mut TestAppContext) {
+        let (desk, token) = walled_desk(cx).await;
+        let recent = call_tool(cx, &desk, &token, "recent", json!({"days": 30}), None);
+        let text = recent.first_text();
+        assert!(text.contains("daily/2026-11-04.md"), "{text}");
+        assert_walled("recent", &text);
+        let folder = call_tool(
+            cx,
+            &desk,
+            &token,
+            "recent",
+            json!({"days": 30, "folder": "health"}),
+            None,
+        );
+        assert!(
+            !folder.first_text().contains(".md"),
+            "{}",
+            folder.first_text()
+        );
+    }
+
+    #[gpui::test]
+    async fn the_wall_refuses_health_in_remember_and_note_today(cx: &mut TestAppContext) {
+        let (desk, token) = walled_desk(cx).await;
+        let remembered = call_tool(
+            cx,
+            &desk,
+            &token,
+            "remember",
+            json!({"fact": "Gets migraines after zinfandel #health"}),
+            None,
+        );
+        assert!(remembered.is_refusal() || remembered.is_error);
+        assert!(
+            remembered
+                .first_text()
+                .contains("health lines stay on the desk")
+        );
+        let noted = call_tool(
+            cx,
+            &desk,
+            &token,
+            "note_today",
+            json!({"lines": ["Ran 5k", "Slept six hours #health/sleep"]}),
+            None,
+        );
+        assert!(noted.is_refusal() || noted.is_error);
+        assert!(noted.first_text().contains("health lines stay on the desk"));
+        let inbox = desk
+            .fs
+            .load(Path::new("/vault/memory/inbox.md"))
+            .await
+            .unwrap();
+        assert_walled("remember", &inbox);
+        let today = desk
+            .fs
+            .load(Path::new("/vault/daily/2026-11-04.md"))
+            .await
+            .unwrap();
+        assert!(
+            !today.contains("Ran 5k"),
+            "nothing of a refused call is written"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_wall_keeps_health_out_of_tagged(cx: &mut TestAppContext) {
+        let (desk, token) = walled_desk(cx).await;
+        let indexed = cx.update(|cx| {
+            crate::tag_service::service_for_project(&desk.project, cx)
+                .unwrap()
+                .read(cx)
+                .query("garden", None, None, None)
+                .into_iter()
+                .map(|line| format!("{}:{}", line.path, line.line))
+                .collect::<Vec<_>>()
+        });
+        // The index itself sees the walled lines, one through a link.
+        for expected in [
+            "daily/2026-11-04.md:9",
+            "daily/2026-11-04.md:16",
+            "health/exams/lab.md:7",
+        ] {
+            assert!(indexed.contains(&expected.to_string()), "{indexed:?}");
+        }
+        let found = call_tool(cx, &desk, &token, "tagged", json!({"tag": "garden"}), None);
+        assert_eq!(
+            found.first_text(),
+            "- 2026-11-04 `daily/2026-11-04.md:9` - Met Ana about pricing #garden"
+        );
+        let refused = call_tool(cx, &desk, &token, "tagged", json!({"tag": "health"}), None);
+        assert!(refused.is_refusal());
+        assert_walled("tagged", &refused.first_text());
+    }
+
+    #[gpui::test]
+    async fn tagged_judges_an_open_note_by_its_unsaved_text(cx: &mut TestAppContext) {
+        let (desk, token) = walled_desk(cx).await;
+        desk.fs
+            .insert_tree(
+                "/vault/notes",
+                json!({"unsaved.md": "# U\n\n- ok #garden\n"}),
+            )
+            .await;
+        settle_tags(cx);
+        let buffer = desk
+            .project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/vault/notes/unsaved.md", cx)
+            })
+            .await
+            .unwrap();
+        buffer.update(cx, |buffer, cx| {
+            let end = buffer.len();
+            buffer.edit(
+                [(end..end, "\n## Health\n\n### Later\n\n- private #garden\n")],
+                None,
+                cx,
+            );
+        });
+        // A file event puts the note in the index's next batch, which reads
+        // the dirty buffer, not the disk.
+        desk.fs
+            .atomic_write(
+                PathBuf::from("/vault/notes/unsaved.md"),
+                "# U\n\n- ok #garden\n".to_string(),
+            )
+            .await
+            .unwrap();
+        settle_tags(cx);
+        let indexed = cx.update(|cx| {
+            crate::tag_service::service_for_project(&desk.project, cx)
+                .unwrap()
+                .read(cx)
+                .query("garden", None, None, None)
+                .into_iter()
+                .any(|line| line.text.contains("private"))
+        });
+        assert!(indexed, "the index reads the unsaved line");
+        let found = call_tool(cx, &desk, &token, "tagged", json!({"tag": "garden"}), None);
+        let text = found.first_text();
+        assert!(text.contains("- ok #garden"), "{text}");
+        assert!(!text.contains("private"), "{text}");
     }
 
     #[gpui::test]

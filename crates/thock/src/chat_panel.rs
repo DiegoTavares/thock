@@ -637,6 +637,57 @@ fn sort_call_id(request: &ToolCall) -> Option<acp::ToolCallId> {
     (!id.is_empty()).then(|| acp::ToolCallId::from(id.to_string()))
 }
 
+/// The `select` title the `tagged` tool raises, `tagged:<toolCallId>`: the
+/// chat answers it from the tag index without showing it (V59 §5.4).
+const TAGGED_REQUEST_PREFIX: &str = "tagged:";
+
+/// The model's own `tagged` tool call, whose arguments are the query. The
+/// lines it gets back are the tool's result, so it shows nothing.
+fn is_tagged_call(tool_call: &ToolCall) -> bool {
+    tool_call.raw_input.as_ref().is_some_and(|input| {
+        input.get("tag").is_some_and(serde_json::Value::is_string)
+            && input.get("question").is_none()
+    })
+}
+
+/// The `tagged` call a `pi-ui-*` request holds the turn for. The title
+/// alone is not enough: only a request naming a real `tagged` call in the
+/// thread is answered silently, so a question the model happens to title
+/// `tagged:…` still reaches the person.
+fn tagged_call_id(thread: &AcpThread, request: &ToolCall) -> Option<acp::ToolCallId> {
+    if !is_ask_request(&request.id) {
+        return None;
+    }
+    let title = request.raw_input.as_ref()?.get("title")?.as_str()?;
+    let id = title.strip_prefix(TAGGED_REQUEST_PREFIX)?;
+    if id.is_empty() {
+        return None;
+    }
+    let id = acp::ToolCallId::from(id.to_string());
+    let (_, call) = thread.tool_call(&id)?;
+    is_tagged_call(call).then_some(id)
+}
+
+/// Picks the `tagged` request's one option, so the tool reads its answers
+/// file (or finds none and says the index didn't answer).
+fn release_tagged_request(
+    thread: &mut AcpThread,
+    request_id: &acp::ToolCallId,
+    cx: &mut Context<AcpThread>,
+) {
+    let outcome = thread.tool_call(request_id).and_then(|(_, request)| {
+        let ToolCallStatus::WaitingForConfirmation { options, .. } = &request.status else {
+            return None;
+        };
+        ask_options(options)
+            .first()
+            .map(|option| SelectedPermissionOutcome::new(option.option_id.clone(), option.kind))
+    });
+    if let Some(outcome) = outcome {
+        thread.authorize_tool_call(request_id.clone(), outcome, cx);
+    }
+}
+
 /// The answers file the `sort` tool reads for a call, inside the session's
 /// answers folder. The id comes from the model's provider, so anything but
 /// `[A-Za-z0-9_-]` becomes `_`, exactly as `ask.ts` names it; that also keeps
@@ -812,6 +863,9 @@ fn entry_shape(entry: &AgentThreadEntry, thread: &AcpThread) -> EntryShape {
                 EntryShape::Hidden
             }
         }
+        AgentThreadEntry::ToolCall(tool_call) if tagged_call_id(thread, tool_call).is_some() => {
+            EntryShape::Hidden
+        }
         AgentThreadEntry::ToolCall(tool_call) if is_ask_request(&tool_call.id) => {
             EntryShape::Question {
                 answered: !matches!(
@@ -821,7 +875,7 @@ fn entry_shape(entry: &AgentThreadEntry, thread: &AcpThread) -> EntryShape {
             }
         }
         AgentThreadEntry::ToolCall(tool_call)
-            if is_ask_call(tool_call) || is_sort_call(tool_call) =>
+            if is_ask_call(tool_call) || is_sort_call(tool_call) || is_tagged_call(tool_call) =>
         {
             EntryShape::Hidden
         }
@@ -2831,7 +2885,13 @@ impl ChatPanel {
     ) {
         match event {
             AcpThreadEvent::ToolAuthorizationRequested(id) => {
-                if is_ask_request(id) {
+                let tagged = thread
+                    .read(cx)
+                    .tool_call(id)
+                    .and_then(|(_, request)| tagged_call_id(thread.read(cx), request));
+                if let Some(call_id) = tagged {
+                    self.answer_tagged(thread, id, call_id, cx);
+                } else if is_ask_request(id) {
                     self.prepare_ask(thread, id, window, cx);
                 } else {
                     self.authorize_tool_call(thread, id, cx);
@@ -2972,6 +3032,66 @@ impl ChatPanel {
         self.selected = Some(ItemKey::Entry(entry_index));
         self.ask_choices.insert(id.clone(), 0);
         self.question_arrived(window, cx);
+    }
+
+    /// The `tagged` tool's request (V59 §5.4): the lines come from the
+    /// vault's tag index, are written where the tool reads them, and only
+    /// then is the request's one option picked. A desk agent is not behind
+    /// the bridge's wall, so every tag answers here, `health` included.
+    fn answer_tagged(
+        &mut self,
+        thread: &Entity<AcpThread>,
+        request_id: &acp::ToolCallId,
+        call_id: acp::ToolCallId,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = &self.session else {
+            // Nowhere to put the lines; picking the option still lets the
+            // tool tell the agent the index didn't answer, instead of
+            // leaving the turn waiting.
+            thread.update(cx, |thread, cx| {
+                release_tagged_request(thread, &request_id, cx)
+            });
+            return;
+        };
+        let path = sort_answers_file(&session.answers_dir, &call_id);
+        let answers_dir = session.answers_dir.clone();
+        let query = thread
+            .read(cx)
+            .tool_call(&call_id)
+            .and_then(|(_, call)| call.raw_input.clone())
+            .map(|input| crate::tag_service::AgentQuery::from_arguments(&input))
+            .unwrap_or_else(|| Err("the tagged call's arguments didn't arrive".into()));
+        let service = crate::tag_service::service_for_project(&self.project, cx);
+        let fs = self.project.read(cx).fs().clone();
+        let thread = thread.downgrade();
+        let request_id = request_id.clone();
+        cx.spawn(async move |_, cx| {
+            let answer = match (query, service) {
+                (Err(error), _) => error,
+                (Ok(_), None) => "This workspace isn't a Thock vault, so it has no tags.".into(),
+                (Ok(query), Some(service)) => {
+                    service
+                        .update(cx, |service, cx| service.when_loaded(cx))
+                        .await;
+                    service.read_with(cx, |service, _| query.answer(service))
+                }
+            };
+            let written = async {
+                fs.create_dir(&answers_dir).await?;
+                fs.atomic_write(path, answer).await
+            }
+            .await;
+            if let Err(error) = written {
+                // The tool finds no file and tells the agent the index didn't
+                // answer, so the turn goes on without the lines.
+                log::error!("Thock: couldn't hand the tagged lines to the agent: {error:#}");
+            }
+            thread.update(cx, |thread, cx| {
+                release_tagged_request(thread, &request_id, cx)
+            })
+        })
+        .detach_and_log_err(cx);
     }
 
     /// Decision 16: no approval prompts. Whatever the harness asks, the
@@ -3630,6 +3750,11 @@ impl ChatPanel {
                 let (_, elicitation) = thread.elicitation(id)?;
                 matches!(elicitation.status, ElicitationStatus::Pending { .. })
                     .then(|| PendingQuestion::Elicitation(id.clone()))
+            }
+            AgentThreadEntry::ToolCall(tool_call)
+                if tagged_call_id(thread, tool_call).is_some() =>
+            {
+                None
             }
             AgentThreadEntry::ToolCall(tool_call) if is_ask_request(&tool_call.id) => matches!(
                 tool_call.status,
@@ -7210,6 +7335,90 @@ mod tests {
         setup.cx.simulate_keystrokes("shift-g");
         assert_eq!(selected_row(&setup), "▸ Pay rent · Drop");
         assert!(generating(&setup), "setting rows sends nothing");
+    }
+
+    #[gpui::test]
+    async fn a_tagged_call_is_answered_from_the_tag_index_without_a_question(
+        cx: &mut TestAppContext,
+    ) {
+        let mut setup = setup(cx).await;
+        setup
+            .fs
+            .insert_tree(
+                setup.root.join("notes"),
+                json!({ "body.md": "# Body\n\nslept badly #health/sleep\nwine at dinner #health\n" }),
+            )
+            .await;
+        let vault = crate::vault::Vault {
+            root: setup.root.clone(),
+            config: crate::vault::VaultConfig::default(),
+        };
+        setup.cx.update(|_, cx| {
+            crate::tag_service::TagService::attach(vault, &setup.project, cx);
+        });
+        for _ in 0..6 {
+            setup.cx.executor().advance_clock(Duration::from_secs(2));
+            setup.cx.run_until_parked();
+        }
+
+        let connection = Rc::new(StubAgentConnection::new().with_permission_requests(
+            HashMap::from_iter([(acp::ToolCallId::from("pi-ui-1"), choices(&["Read"]))]),
+        ));
+        let title = "tagged:call_1".to_string();
+        let updates = vec![
+            says("Looking at your health notes."),
+            acp::SessionUpdate::ToolCall(
+                acp::ToolCall::new("call_1", "tagged")
+                    .kind(acp::ToolKind::Other)
+                    .status(acp::ToolCallStatus::InProgress)
+                    .raw_input(json!({ "tag": "health", "limit": 1 })),
+            ),
+            acp::SessionUpdate::ToolCall(
+                acp::ToolCall::new("pi-ui-1", title.clone())
+                    .kind(acp::ToolKind::Other)
+                    .status(acp::ToolCallStatus::Pending)
+                    .raw_input(json!({ "method": "select", "title": title, "options": ["Read"] })),
+            ),
+        ];
+        start_wrap_today(&mut setup, connection, None, updates).await;
+        setup.cx.run_until_parked();
+
+        let line = setup.fs.load(&answers_file(&setup)).await.unwrap();
+        assert!(
+            line.starts_with("- ")
+                && line.contains("`notes/body.md:3` (under \"Body\") slept badly #health/sleep"),
+            "{line}"
+        );
+        assert!(!line.contains('\n'), "the limit held: {line}");
+        assert!(!generating(&setup), "Read was picked and the turn ran on");
+        assert_eq!(
+            visible(&setup),
+            "You started Wrap Today\nLooking at your health notes."
+        );
+    }
+
+    #[gpui::test]
+    async fn a_question_titled_tagged_without_its_call_is_still_asked(cx: &mut TestAppContext) {
+        let mut setup = setup(cx).await;
+        let connection = Rc::new(StubAgentConnection::new().with_permission_requests(
+            HashMap::from_iter([(acp::ToolCallId::from("pi-ui-1"), choices(&["Yes", "No"]))]),
+        ));
+        let title = "tagged:call_9".to_string();
+        let updates = vec![
+            says("One question."),
+            acp::SessionUpdate::ToolCall(
+                acp::ToolCall::new("pi-ui-1", title.clone())
+                    .kind(acp::ToolKind::Other)
+                    .status(acp::ToolCallStatus::Pending)
+                    .raw_input(
+                        json!({ "method": "select", "title": title, "options": ["Yes", "No"] }),
+                    ),
+            ),
+        ];
+        start_wrap_today(&mut setup, connection, None, updates).await;
+        setup.cx.run_until_parked();
+        assert!(generating(&setup), "nobody answered for the person");
+        assert_eq!(visible_chips(&setup), ["Yes", "No"]);
     }
 
     #[gpui::test]

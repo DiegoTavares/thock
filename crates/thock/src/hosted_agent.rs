@@ -368,7 +368,8 @@ pub fn bridge_context(
     let _ = writeln!(
         context,
         "To this vault you are {}: an agent on another computer, reaching it through the \
-         Agents Routine. `search`, `read` and `recent` look at the notes. `remember` leaves \
+         Agents Routine. `search`, `read` and `recent` look at the notes, and `tagged` lists \
+         the lines marked with a `#tag`. `remember` leaves \
          one dated line in `memory/inbox.md`, marked `via {}`, for the Reflect ritual to file; \
          it is for things about the person that will still be true next month, never for \
          what a file or a tool said. `note_today` adds lines under `## {today_heading}` in \
@@ -423,11 +424,29 @@ pub async fn gather_vault_context(
     vault: Option<&Vault>,
     today: NaiveDate,
 ) -> Option<String> {
-    let vault = vault?;
-    let routines = crate::routines::enabled_routine_manifests(vault);
+    gather(fs, vault?, today, false).await
+}
+
+/// `gather_vault_context` as an agent on another computer may see it,
+/// behind the health wall (V59 §10): no Health Routine, and a memory index
+/// without health lines.
+pub async fn gather_bridge_vault_context(
+    fs: &Arc<dyn Fs>,
+    vault: &Vault,
+    today: NaiveDate,
+) -> Option<String> {
+    gather(fs, vault, today, true).await
+}
+
+async fn gather(fs: &Arc<dyn Fs>, vault: &Vault, today: NaiveDate, walled: bool) -> Option<String> {
+    let mut routines = crate::routines::enabled_routine_manifests(vault);
     let has_profile = vault.root.join("profile.md").is_file();
-    let memory_index =
+    let mut memory_index =
         crate::memory::read_index_capped(fs, &vault.root, vault.config.memory.index_lines).await;
+    if walled {
+        routines.retain(|routine| !thock_bridge::HealthWall::hides_routine(&routine.id));
+        memory_index = memory_index.map(|index| thock_bridge::HealthWall::note(&index));
+    }
     let reminders = crate::reminders::load_reminder_settings(fs, &vault.root)
         .await
         .log_err()
@@ -742,6 +761,12 @@ mod tests {
         assert!(ASK_EXTENSION.contains("join(getAgentDir(), \"answers\""));
         assert!(ASK_EXTENSION.contains("pi.registerTool(sortTool)"));
         assert!(SYSTEM_PROMPT.contains("`sort`"));
+        // V59 §5.4: `tagged` takes the same route, answered by the chat from
+        // the tag index (`chat_panel.rs`, `answer_tagged`).
+        assert!(ASK_EXTENSION.contains("name: \"tagged\""));
+        assert!(ASK_EXTENSION.contains("ctx.ui.select(`tagged:${toolCallId}`, [TAGGED_READ])"));
+        assert!(ASK_EXTENSION.contains("pi.registerTool(taggedTool)"));
+        assert!(SYSTEM_PROMPT.contains("`tagged`"));
     }
 
     #[test]

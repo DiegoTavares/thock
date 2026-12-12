@@ -13,7 +13,7 @@ the same client code it uses against the real service.
 | Path | What |
 | --- | --- |
 | `ThockKit/` | Swift package with everything that is not a screen. `swift test` runs on the Mac. |
-| `ThockKit/Sources/ThockKit/SyncCore/` | The shared rules of the API contract §7–§9, ported to Swift: `heading_key`, `line_hash`, `section_hash`, `apply`, `effect_present`, the envelope, path rules. |
+| `ThockKit/Sources/ThockKit/SyncCore/` | The shared rules of the API contract §7–§9, ported to Swift: `heading_key`, `line_hash`, `section_hash`, `apply`, `effect_present`, the envelope, path rules; and the reminder, tag and health grammars (V45, V59). |
 | `ThockKit/Sources/ThockKit/Vault/` | Reading notes for display (cards, planner, journal, receipts) and building the writes the phone may make (V33 §14). |
 | `ThockKit/Sources/ThockKit/Editor/` | The editor's block and inline model: the subset, opaque blocks, round-tripping. |
 | `ThockKit/Sources/ThockKit/Store/` | The SQLite store in the app group: notes, the write queue, rebase, prune, captures. |
@@ -67,12 +67,12 @@ tapping:
 
 | Argument | Effect |
 | --- | --- |
-| `-thock-open <idea\|journal\|clip\|ask\|receipts\|you\|dock\|calendar\|backlog>` | open that sheet, or the backlog canvas |
+| `-thock-open <idea\|journal\|clip\|ask\|checkin\|receipts\|you\|dock\|calendar\|backlog>` | open that sheet, or the backlog canvas |
 | `-thock-day <offset>` | show another day (`-1` is yesterday) |
 | `-thock-looks <dark\|light\|system>` | set the appearance |
 | `-thock-gate` | ask for Face ID in the practice notebook too |
 | `-thock-type "<keys>"` | type into the first editor (`\n` return, `\b` backspace, `{B}` `{I}` `{List}` `{Task}` `{Pick}`), and write the Markdown it would save to the app's `tmp/editor-dump.md` |
-| `-thock-script "<steps>"` | run steps separated by `;`: `capture:<inbox\|today\|backlog>:<text>`, `journal:<text>`, `tick:<label prefix>`, `soon:<label prefix>`, `backlog-move:<label prefix>:<soon\|someday\|today\|top>`, `backlog-tick:<label prefix>`, `backlog-remove:<label prefix>`, `inbox-<today\|backlog\|archive>:<title prefix>`, `capture-photo:<inbox\|today\|backlog>:<text>` (a capture with a drawn picture), `asked:<question>:<answer>` (a finished turn in the Ask thread), `asleep`, `awake`, `triage`, `plan`, `lapse`, `renew` |
+| `-thock-script "<steps>"` | run steps separated by `;`: `capture:<inbox\|today\|backlog>:<text>`, `journal:<text>`, `tick:<label prefix>`, `soon:<label prefix>`, `backlog-move:<label prefix>:<soon\|someday\|today\|top>`, `backlog-tick:<label prefix>`, `backlog-remove:<label prefix>`, `inbox-<today\|backlog\|archive>:<title prefix>`, `capture-photo:<inbox\|today\|backlog>:<text>` (a capture with a drawn picture), `asked:<question>:<answer>` (a finished turn in the Ask thread), `health-routine` (the desk turns the Health Routine on), `checkin-nothing` (the bedtime notification's *Nothing unusual*), `checkin:<symptom keys>:<exposure keys>` (the check-in sheet saved), `asleep`, `awake`, `triage`, `plan`, `lapse`, `renew` |
 | `-thock-watch-script "<steps>"` | send what the watch would, through the watch link's decoder, each request twice with one id: `capture:<today\|inbox\|backlog\|reminder>:<text>` (a reminder rings tomorrow at `tomorrow_at`), `tick:<label prefix>` |
 
 ## Testing
@@ -85,7 +85,7 @@ thock/ios/script/smoke    # the app on a simulator (~45 s cold, ~11 s with THOCK
 | Layer | Covers |
 | --- | --- |
 | `script/test` (`swift test` in `ThockKit/`) | The contract fixtures, hashes and envelope vectors; pairing links, path rules, envelope tampering; the store's queue, rebase, prune and captures; the editor's block and inline round-trips; the phone's writes; sync against the in-process server and over loopback HTTP. |
-| `script/smoke` | Builds the `Thock` scheme for an available iPhone simulator, installs it fresh and launches it with `-thock-practice -thock-script …`: a today capture, an inbox capture and a journal entry must reach the phone's store and the practice desk; then the backlog's moves (to Someday, a tick, to today) must land in `backlog.md` and today's note on both. Then the inbox swipes (to today, archive) must move the notes to `archives/inbox/` with their triage-log lines on both. Then the watch's requests (`-thock-watch-script`), each sent twice, must land once on both. Then a capture with a picture must keep the bytes in the phone's `blobs`, link them from the note on both, and be acked. The `ThockWatch` scheme is built for a generic watchOS simulator in the same run. Then `-thock-open idea -thock-type …` must save the expected Markdown. |
+| `script/smoke` | Builds the `Thock` scheme for an available iPhone simulator, installs it fresh and launches it with `-thock-practice -thock-script …`: a today capture, an inbox capture and a journal entry must reach the phone's store and the practice desk; then the backlog's moves (to Someday, a tick, to today) must land in `backlog.md` and today's note on both. Then the inbox swipes (to today, archive) must move the notes to `archives/inbox/` with their triage-log lines on both. Then, with the Health Routine turned on at the practice desk, the notification's *Nothing unusual* and then the check-in sheet's answer must write and replace today's `## Health` on both. Then the watch's requests (`-thock-watch-script`), each sent twice, must land once on both. Then a capture with a picture must keep the bytes in the phone's `blobs`, link them from the note on both, and be acked. The `ThockWatch` scheme is built for a generic watchOS simulator in the same run. Then `-thock-open idea -thock-type …` must save the expected Markdown. |
 
 `script/smoke` picks a booted iPhone, else the one on the newest iOS runtime; `THOCK_SIMULATOR=<udid or
 name>` chooses. It needs Xcode and a simulator runtime but no signing identity: simulator builds sign to

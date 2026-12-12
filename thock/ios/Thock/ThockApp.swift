@@ -135,5 +135,6 @@ struct ThockShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: NewIdeaIntent(), phrases: ["New idea in \(.applicationName)", "Capture in \(.applicationName)"], shortTitle: "New Idea", systemImageName: "plus")
         AppShortcut(intent: JournalIntent(), phrases: ["Journal in \(.applicationName)"], shortTitle: "Journal", systemImageName: "text.alignleft")
+        AppShortcut(intent: HealthCheckInIntent(), phrases: ["Check in with \(.applicationName)", "Health check-in in \(.applicationName)"], shortTitle: "Check In", systemImageName: "heart.text.square")
     }
 }

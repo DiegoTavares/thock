@@ -385,19 +385,19 @@ fn read_line(line: &str, day: Option<NaiveDate>, in_comment: bool) -> ReadLine {
     }
 }
 
-struct InlineScan {
+pub(crate) struct InlineScan {
     /// Code spans and HTML comments, where a token is text.
-    excluded: Vec<Range<usize>>,
+    pub(crate) excluded: Vec<Range<usize>>,
     /// The last reminder id among the line's comments.
     id: Option<String>,
-    comment_open: bool,
+    pub(crate) comment_open: bool,
     /// Where an HTML comment this line opens and never closes starts.
     unclosed_comment: Option<usize>,
 }
 
 /// One pass over a line, left to right: a code span or an HTML comment,
 /// whichever opens first, hides what it holds (CommonMark's precedence).
-fn scan_inline(line: &str, in_comment: bool) -> InlineScan {
+pub(crate) fn scan_inline(line: &str, in_comment: bool) -> InlineScan {
     let mut excluded = Vec::new();
     let mut id = None;
     let mut cursor = 0;
@@ -474,7 +474,7 @@ fn scan_inline(line: &str, in_comment: bool) -> InlineScan {
 /// Where the line's own text ends: before an HTML comment it opens and never
 /// closes. Anything written after that point would land inside the comment,
 /// and its `-->` would close the comment early and uncover the lines below.
-fn writable_end(line: &str) -> usize {
+pub(crate) fn writable_end(line: &str) -> usize {
     scan_inline(line, false)
         .unclosed_comment
         .unwrap_or(line.len())
@@ -570,7 +570,7 @@ fn parse_when(text: &str) -> Option<When> {
 }
 
 /// `YYYY-MM-DD`, a real calendar date.
-fn parse_iso_date(text: &str) -> Option<NaiveDate> {
+pub(crate) fn parse_iso_date(text: &str) -> Option<NaiveDate> {
     let bytes = text.as_bytes();
     if bytes.len() != 10
         || bytes[4] != b'-'
@@ -590,7 +590,7 @@ fn parse_iso_date(text: &str) -> Option<NaiveDate> {
 }
 
 /// `H:MM` or `HH:MM`, 00:00 to 23:59.
-fn parse_clock(text: &str) -> Option<NaiveTime> {
+pub(crate) fn parse_clock(text: &str) -> Option<NaiveTime> {
     let (hours, minutes) = text.split_once(':')?;
     if !(1..=2).contains(&hours.len())
         || minutes.len() != 2

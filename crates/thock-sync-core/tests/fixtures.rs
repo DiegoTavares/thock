@@ -12,14 +12,19 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use thock_sync_core::{
-    Anchor, Applied, Context, DailyNotes, DecisionClass, Due, Group, Heading, MirrorLine,
-    MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig, ReminderState, Task, When,
-    Write, add_id, apply, attach, close, content_hash, cut_text, decision_class, drop_token,
-    effect_present, group, heading_key, is_automatic, is_reminder_path, is_syncable_image_path,
-    is_syncable_path, key_check, line_hash, mirror_text, open, parse_line, parse_note,
-    parse_triage_log_line, parse_write, place_token, reminder_text, reopen, rewrite,
-    seal_with_nonce, section_hash, snoozed_due, strip_reminder, trailing_comments_start,
-    trailing_metadata_start,
+    Anchor, Applied, Bedtime, CheckIn, CheckInItem, Context, DailyNotes, DecisionClass, Due, Group,
+    Heading, HealthEntry, HealthLogLine, HealthPlacementError, HealthRecord, Medication,
+    MirrorLine, MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig, ReminderState,
+    Schedule, Sleep, Task, Vitals, When, Workout, Write, add_id, apply, attach, bedtime_on,
+    check_in_day, close, content_hash, cut_text, decision_class, drop_token, effect_present,
+    format_health_log_line, front_matter_date, group, heading_key, health_key, health_log_seed,
+    health_section_lines, health_section_operation, health_section_versions, is_automatic,
+    is_reminder_path, is_syncable_image_path, is_syncable_path, key_check, line_date, line_hash,
+    line_tags, mirror_text, normalize_tag, open, parse_check_in, parse_health_log_line,
+    parse_health_section, parse_line, parse_medications, parse_note, parse_note_tags,
+    parse_triage_log_line, parse_write, place_health_section, place_token, reminder_text, reopen,
+    rewrite, seal_with_nonce, section_hash, snoozed_due, strip_reminder, tag_matches,
+    trailing_comments_start, trailing_metadata_start,
 };
 
 fn fixtures_root() -> PathBuf {
@@ -1815,6 +1820,25 @@ fn line_hash_of_empty() -> String {
     hex
 }
 
+/// The daily note the V59 check-in write cases start from.
+const HEALTH_DAY: &str = "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n";
+const HEALTH_SLEEP: &str = "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->";
+const HEALTH_VITALS: &str = "- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->";
+
+fn owned_lines(texts: &[&str]) -> Vec<String> {
+    texts.iter().map(|text| text.to_string()).collect()
+}
+
+/// The check-in's heading as a write names it: level 2, `ordinal` among the
+/// headings a write naming `Health` matches.
+fn health_heading(ordinal: usize) -> Heading {
+    Heading {
+        text: "Health".into(),
+        level: 2,
+        ordinal,
+    }
+}
+
 /// Cases whose exact output is stated by hand, from the spec's own examples
 /// and the corners the rules exist for.
 fn hand_cases() -> Vec<Spec> {
@@ -2903,6 +2927,205 @@ fn hand_cases() -> Vec<Spec> {
             false,
             "## A\r\n- [x] x\r\n",
         ),
+        // V59 §11.2: the phone's check-in writes, as health_section_operation
+        // builds them.
+        spec(
+            "replace_section",
+            "health-check-in-replaces-the-section-against-a-current-base",
+            Some(HEALTH_DAY),
+            None,
+            w(
+                "health-rs1",
+                "daily/2026-12-11.md",
+                Operation::ReplaceSection {
+                    heading: health_heading(0),
+                    base_hash: section_hash(HEALTH_DAY, &health_heading(0)).unwrap_or_default(),
+                    lines: owned_lines(&[
+                        "",
+                        "- Check-in: nothing unusual",
+                        "- Had: nothing",
+                        "- Answered: 2026-12-11 22:10",
+                    ]),
+                },
+            ),
+            Outcome::Applied,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 22:10\n\n# Daily Closure\n",
+        ),
+        spec(
+            "replace_section",
+            "health-check-in-against-a-stale-base-keeps-both",
+            Some(HEALTH_DAY),
+            None,
+            w(
+                "health-rs2",
+                "daily/2026-12-11.md",
+                Operation::ReplaceSection {
+                    heading: health_heading(0),
+                    // The phone's copy held an older section.
+                    base_hash: "0000000000000000".into(),
+                    lines: owned_lines(&[
+                        "",
+                        "- Check-in: nothing unusual",
+                        "- Had: nothing",
+                        "- Answered: 2026-12-11 22:10",
+                    ]),
+                },
+            ),
+            Outcome::KeptBoth,
+            false,
+            // V34 rule 8's blank line plus the body's own leading blank line:
+            // two, until the next answer replaces the section whole.
+            "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\n\n- Check-in: nothing unusual <!--thock:also-->\n- Had: nothing\n- Answered: 2026-12-11 22:10\n\n# Daily Closure\n",
+        ),
+        spec(
+            "append",
+            "health-check-in-adds-the-section-to-an-existing-note",
+            Some("# 2026-12-11\n\n## Journal\n\n- Long day.\n\n# Daily Closure\n\n## Done\n- x\n"),
+            None,
+            w(
+                "health-ap1",
+                "daily/2026-12-11.md",
+                append_op(
+                    Some(Heading::new("Health")),
+                    &["", "- Check-in: headache", "- Answered: 2026-12-11 21:42"],
+                    Placement::End,
+                    false,
+                    true,
+                ),
+            ),
+            Outcome::SectionAdded,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Done\n- x\n",
+        ),
+        spec(
+            "append",
+            "health-check-in-creates-the-note-from-its-template",
+            None,
+            Some("# 2026-12-11\n\n## Journal\n\n___\n"),
+            w(
+                "health-ap2",
+                "daily/2026-12-11.md",
+                append_op(
+                    Some(Heading::new("Health")),
+                    &["", "- Check-in: headache", "- Answered: 2026-12-11 21:42"],
+                    Placement::End,
+                    false,
+                    true,
+                ),
+            ),
+            Outcome::Created,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n___\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n",
+        ),
+        spec(
+            "append",
+            "health-check-in-anchored-fallback-lands-before-the-closure",
+            Some("# 2026-12-11\n\n## Journal\n\n### Health\n\nMy own prose.\n\n# Daily Closure\n"),
+            None,
+            w(
+                "health-ap3",
+                "daily/2026-12-11.md",
+                Operation::Append {
+                    heading: None,
+                    lines: owned_lines(&[
+                        "",
+                        "## Health",
+                        "",
+                        "- Check-in: nausea",
+                        "- Answered: 2026-12-11 21:30",
+                    ]),
+                    placement: Placement::End,
+                    blank_line_before: false,
+                    create_from_template: false,
+                    after: Some(Anchor {
+                        line_hash: line_hash("My own prose."),
+                        ordinal: 0,
+                    }),
+                },
+            ),
+            Outcome::Applied,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n### Health\n\nMy own prose.\n\n## Health\n\n- Check-in: nausea\n- Answered: 2026-12-11 21:30\n\n# Daily Closure\n",
+        ),
+        // A phone that hadn't seen the desk's answer built a section-creating
+        // append; on the desk it lands at the end of the existing section, and
+        // the parse reads two answers.
+        spec(
+            "append",
+            "health-check-in-meets-a-section-the-phone-has-not-seen",
+            Some(
+                "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Had: alcohol\n- Answered: 2026-12-11 21:10\n\n# Daily Closure\n\n## Done\n- x\n",
+            ),
+            None,
+            w(
+                "health-ap4",
+                "daily/2026-12-11.md",
+                append_op(
+                    Some(Heading::new("Health")),
+                    &[
+                        "",
+                        "- Check-in: nothing unusual",
+                        "- Had: nothing",
+                        "- Answered: 2026-12-11 21:42",
+                    ],
+                    Placement::End,
+                    false,
+                    true,
+                ),
+            ),
+            Outcome::Applied,
+            false,
+            "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Had: alcohol\n- Answered: 2026-12-11 21:10\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Done\n- x\n",
+        ),
+        // V59 §11.3: the phone's health log writes. The seed is
+        // health_log_seed(path), which the desk hands to apply().
+        spec(
+            "append",
+            "health-log-creates-the-file-with-its-title",
+            None,
+            Some("# Health log 2026-12\n"),
+            w(
+                "health-log1",
+                "health/log/2026-12.md",
+                append_op(None, &[HEALTH_SLEEP], Placement::End, false, true),
+            ),
+            Outcome::Created,
+            false,
+            "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n",
+        ),
+        spec(
+            "append",
+            "health-log-appends-to-the-existing-file",
+            Some(
+                "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n",
+            ),
+            None,
+            w(
+                "health-log2",
+                "health/log/2026-12.md",
+                append_op(None, &[HEALTH_VITALS], Placement::End, false, true),
+            ),
+            Outcome::Applied,
+            false,
+            "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->\n",
+        ),
+        spec(
+            "append",
+            "health-log-repeated-line-is-a-noop",
+            Some(
+                "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->\n",
+            ),
+            None,
+            w(
+                "health-log3",
+                "health/log/2026-12.md",
+                append_op(None, &[HEALTH_VITALS], Placement::End, false, true),
+            ),
+            Outcome::Noop,
+            true,
+            "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->\n",
+        ),
     ];
     // A move whose source is gone leaves the note alone, so its effect is
     // not there to find afterwards either.
@@ -3107,4 +3330,618 @@ fn generate_fixtures() {
         key_check: key_check(&key),
     });
     fs::write(root.join("envelope.json"), pretty(&envelopes)).expect("write envelopes");
+}
+
+// ---------------------------------------------------------------------------
+// Tag vectors (V59 §5.1): `tags.json`, hand-written.
+
+#[derive(Debug, Deserialize)]
+struct TagVectors {
+    lines: Vec<LineTagsVector>,
+    notes: Vec<TagNoteVector>,
+    queries: Vec<TagQueryVector>,
+    matches: Vec<TagMatchVector>,
+    line_dates: Vec<LineDateVector>,
+    front_matter_dates: Vec<FrontMatterDateVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LineTagsVector {
+    line: String,
+    tags: Vec<ExpectedLineTag>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExpectedLineTag {
+    tag: String,
+    source: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct TagNoteVector {
+    name: String,
+    path: String,
+    daily: DailyVector,
+    note: String,
+    lines: Vec<ExpectedTaggedLine>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ExpectedTaggedLine {
+    line: usize,
+    tags: Vec<String>,
+    heading: Option<String>,
+    text: String,
+    date: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TagQueryVector {
+    query: String,
+    normalized: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TagMatchVector {
+    tag: String,
+    query: String,
+    matches: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct LineDateVector {
+    line: String,
+    date: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct FrontMatterDateVector {
+    note: String,
+    date: Option<String>,
+}
+
+#[test]
+fn tag_vectors_match() {
+    let vectors: TagVectors = read_json("tags.json");
+    assert!(vectors.lines.len() >= 50);
+    for vector in &vectors.lines {
+        let found: Vec<(String, String)> = line_tags(&vector.line)
+            .into_iter()
+            .map(|found| (found.tag, vector.line[found.range].to_string()))
+            .collect();
+        let expected: Vec<(String, String)> = vector
+            .tags
+            .iter()
+            .map(|expected| (expected.tag.clone(), expected.source.clone()))
+            .collect();
+        assert_eq!(found, expected, "{:?}", vector.line);
+    }
+
+    for case in &vectors.notes {
+        let label = &case.name;
+        let found = parse_note_tags(&case.note, &case.path, &case.daily.notes());
+        assert_eq!(found.len(), case.lines.len(), "{label}: {found:?}");
+        for (found, expected) in found.iter().zip(&case.lines) {
+            assert_eq!(found.line, expected.line, "{label}: line");
+            assert_eq!(found.tags, expected.tags, "{label}: tags");
+            assert_eq!(found.heading, expected.heading, "{label}: heading");
+            assert_eq!(found.text, expected.text, "{label}: text");
+            assert_eq!(
+                found.date,
+                expected.date.as_deref().map(vector_date),
+                "{label}: date"
+            );
+        }
+    }
+
+    for vector in &vectors.queries {
+        assert_eq!(
+            normalize_tag(&vector.query),
+            vector.normalized,
+            "{:?}",
+            vector.query
+        );
+    }
+    for vector in &vectors.matches {
+        assert_eq!(
+            tag_matches(&vector.tag, &vector.query),
+            vector.matches,
+            "{vector:?}"
+        );
+    }
+    for vector in &vectors.line_dates {
+        assert_eq!(
+            line_date(&vector.line),
+            vector.date.as_deref().map(vector_date),
+            "{vector:?}"
+        );
+    }
+    for vector in &vectors.front_matter_dates {
+        assert_eq!(
+            front_matter_date(&vector.note),
+            vector.date.as_deref().map(vector_date),
+            "{vector:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Health vectors (V59 §6.1–§6.4): `health.json`, hand-written.
+
+#[derive(Debug, Deserialize)]
+struct HealthVectors {
+    keys: Vec<(String, String)>,
+    check_in: Vec<CheckInVector>,
+    medications: Vec<MedicationsVector>,
+    expected: Vec<ExpectedVector>,
+    rollover: Vec<RolloverVector>,
+    bedtime: Vec<BedtimeVector>,
+    sections: Vec<HealthSectionVector>,
+    build: Vec<HealthBuildVector>,
+    log_lines: Vec<HealthLogVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CheckInVector {
+    name: String,
+    text: String,
+    bedtime: String,
+    symptoms: Vec<(String, String)>,
+    exposures: Vec<(String, String)>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MedicationsVector {
+    name: String,
+    text: String,
+    medications: Vec<MedicationVector>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+struct MedicationVector {
+    name: String,
+    key: String,
+    dose: Option<String>,
+    schedule: ScheduleVector,
+    since: Option<String>,
+    until: Option<String>,
+    other: Vec<(String, String)>,
+}
+
+#[derive(Debug, Deserialize, PartialEq)]
+#[serde(untagged)]
+enum ScheduleVector {
+    Named(String),
+    Days(Vec<String>),
+}
+
+#[derive(Debug, Deserialize)]
+struct ExpectedVector {
+    name: String,
+    text: String,
+    day: String,
+    active: Vec<String>,
+    expected: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RolloverVector {
+    now: String,
+    day: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BedtimeVector {
+    day: String,
+    bedtime: String,
+    due: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthSectionVector {
+    name: String,
+    note: String,
+    versions: usize,
+    entry: Option<HealthEntryVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthEntryVector {
+    check_in: Option<CheckInValue>,
+    had: Option<Vec<String>>,
+    took: Option<Vec<String>>,
+    note: Option<String>,
+    answered: Option<String>,
+    other: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum CheckInValue {
+    NothingUnusual(String),
+    Symptoms(Vec<String>),
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthBuildVector {
+    name: String,
+    note: Option<String>,
+    seed: Option<String>,
+    entry: HealthEntryVector,
+    lines: Vec<String>,
+    /// `replace_section`, `append`, or `refused` when the section couldn't
+    /// be read back where it would land.
+    operation: String,
+    /// The note after placing; for a refusal, the line the open fence
+    /// starts on, counting from 1.
+    result: Option<String>,
+    refused_line: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthLogVector {
+    line: String,
+    parsed: Option<HealthLogParsed>,
+    formatted: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct HealthLogParsed {
+    date: String,
+    marker: Option<String>,
+    sleep: Option<SleepVector>,
+    workout: Option<WorkoutVector>,
+    vitals: Option<VitalsVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SleepVector {
+    start: String,
+    end: String,
+    asleep: u32,
+    deep: Option<u32>,
+    rem: Option<u32>,
+    core: Option<u32>,
+    awake: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkoutVector {
+    activity: String,
+    start: String,
+    minutes: u32,
+    energy_kcal: Option<u32>,
+}
+
+#[derive(Debug, Deserialize)]
+struct VitalsVector {
+    rhr: Option<u32>,
+    hrv: Option<u32>,
+    steps: Option<u32>,
+    active_kcal: Option<u32>,
+}
+
+fn vector_minute(text: &str) -> NaiveDateTime {
+    NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M")
+        .unwrap_or_else(|_| panic!("date and time {text:?}"))
+}
+
+fn health_entry(vector: &HealthEntryVector) -> HealthEntry {
+    HealthEntry {
+        check_in: vector.check_in.as_ref().map(|value| match value {
+            CheckInValue::NothingUnusual(text) => {
+                assert_eq!(text, "nothing unusual");
+                CheckIn::NothingUnusual
+            }
+            CheckInValue::Symptoms(keys) => CheckIn::Symptoms(keys.clone()),
+        }),
+        had: vector.had.clone(),
+        took: vector.took.clone(),
+        note: vector.note.clone(),
+        answered: vector.answered.as_deref().map(vector_minute),
+        other: vector.other.clone(),
+    }
+}
+
+fn schedule_vector(schedule: &Schedule) -> ScheduleVector {
+    match schedule {
+        Schedule::Daily => ScheduleVector::Named("daily".into()),
+        Schedule::AsNeeded => ScheduleVector::Named("as needed".into()),
+        Schedule::Days(days) => ScheduleVector::Days(
+            days.iter()
+                .map(|day| day.to_string().to_lowercase())
+                .collect(),
+        ),
+    }
+}
+
+fn medication_vector(medication: &Medication) -> MedicationVector {
+    MedicationVector {
+        name: medication.name.clone(),
+        key: medication.key.clone(),
+        dose: medication.dose.clone(),
+        schedule: schedule_vector(&medication.schedule),
+        since: medication.since.map(|day| day.to_string()),
+        until: medication.until.map(|day| day.to_string()),
+        other: medication.other.clone(),
+    }
+}
+
+fn health_record(parsed: &HealthLogParsed) -> HealthRecord {
+    match (&parsed.sleep, &parsed.workout, &parsed.vitals) {
+        (Some(sleep), None, None) => HealthRecord::Sleep(Sleep {
+            start: vector_time(&sleep.start),
+            end: vector_time(&sleep.end),
+            asleep: sleep.asleep,
+            deep: sleep.deep,
+            rem: sleep.rem,
+            core: sleep.core,
+            awake: sleep.awake,
+        }),
+        (None, Some(workout), None) => HealthRecord::Workout(Workout {
+            activity: workout.activity.clone(),
+            start: vector_time(&workout.start),
+            minutes: workout.minutes,
+            energy_kcal: workout.energy_kcal,
+        }),
+        (None, None, Some(vitals)) => HealthRecord::Vitals(Vitals {
+            resting_heart_rate: vitals.rhr,
+            heart_rate_variability: vitals.hrv,
+            steps: vitals.steps,
+            active_kcal: vitals.active_kcal,
+        }),
+        _ => panic!("a parsed log line names exactly one record: {parsed:?}"),
+    }
+}
+
+#[test]
+fn health_vectors_match() {
+    let vectors: HealthVectors = read_json("health.json");
+    for (label, key) in &vectors.keys {
+        assert_eq!(&health_key(label), key, "{label:?}");
+    }
+    for vector in &vectors.check_in {
+        let definition = parse_check_in(&vector.text);
+        let bedtime = match definition.bedtime {
+            Bedtime::Off => "off".to_string(),
+            Bedtime::At(time) => time.format("%H:%M").to_string(),
+        };
+        assert_eq!(bedtime, vector.bedtime, "{}", vector.name);
+        let pairs = |items: &[CheckInItem]| -> Vec<(String, String)> {
+            items
+                .iter()
+                .map(|item| (item.label.clone(), item.key.clone()))
+                .collect()
+        };
+        assert_eq!(
+            pairs(&definition.symptoms),
+            vector.symptoms,
+            "{}",
+            vector.name
+        );
+        assert_eq!(
+            pairs(&definition.exposures),
+            vector.exposures,
+            "{}",
+            vector.name
+        );
+    }
+    for vector in &vectors.medications {
+        let found: Vec<MedicationVector> = parse_medications(&vector.text)
+            .iter()
+            .map(medication_vector)
+            .collect();
+        assert_eq!(found, vector.medications, "{}", vector.name);
+    }
+    for vector in &vectors.expected {
+        let day = vector_date(&vector.day);
+        let medications = parse_medications(&vector.text);
+        let keys = |keep: &dyn Fn(&Medication) -> bool| -> Vec<String> {
+            medications
+                .iter()
+                .filter(|medication| keep(medication))
+                .map(|medication| medication.key.clone())
+                .collect()
+        };
+        assert_eq!(
+            keys(&|medication| medication.is_active(day)),
+            vector.active,
+            "{}",
+            vector.name
+        );
+        assert_eq!(
+            keys(&|medication| medication.is_expected(day)),
+            vector.expected,
+            "{}",
+            vector.name
+        );
+    }
+    for vector in &vectors.rollover {
+        assert_eq!(
+            check_in_day(vector_minute(&vector.now)),
+            vector_date(&vector.day),
+            "{vector:?}"
+        );
+    }
+    for vector in &vectors.bedtime {
+        assert_eq!(
+            bedtime_on(vector_date(&vector.day), vector_time(&vector.bedtime)),
+            vector_minute(&vector.due),
+            "{vector:?}"
+        );
+    }
+    for vector in &vectors.sections {
+        assert_eq!(
+            health_section_versions(&vector.note).map_or(0, |versions| versions.len()),
+            vector.versions,
+            "{}",
+            vector.name
+        );
+        assert_eq!(
+            parse_health_section(&vector.note),
+            vector.entry.as_ref().map(health_entry),
+            "{}",
+            vector.name
+        );
+    }
+    for vector in &vectors.build {
+        let entry = health_entry(&vector.entry);
+        let lines = health_section_lines(&entry);
+        assert_eq!(lines, vector.lines, "{}", vector.name);
+        let operation = health_section_operation(vector.note.as_deref(), lines.clone());
+        let placed = place_health_section(vector.note.as_deref(), vector.seed.as_deref(), lines);
+        if vector.operation == "refused" {
+            let expected =
+                HealthPlacementError::Unreachable(vector.refused_line.unwrap_or_default());
+            assert_eq!(operation, Err(expected.clone()), "{}", vector.name);
+            assert_eq!(placed, Err(expected), "{}", vector.name);
+            continue;
+        }
+        let kind = operation.map(|operation| operation.kind());
+        assert_eq!(kind, Ok(vector.operation.as_str()), "{}", vector.name);
+        let result = placed.unwrap_or_else(|error| panic!("{}: {error}", vector.name));
+        assert_eq!(Some(&result), vector.result.as_ref(), "{}", vector.name);
+        let mut read_back = entry.clone();
+        if let Some(CheckIn::Symptoms(keys)) = &read_back.check_in
+            && keys.is_empty()
+        {
+            read_back.check_in = Some(CheckIn::NothingUnusual);
+        }
+        read_back.note = read_back
+            .note
+            .map(|note| note.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|note| !note.is_empty());
+        assert_eq!(
+            parse_health_section(&result),
+            Some(read_back),
+            "{}: the built section reads back as its entry",
+            vector.name
+        );
+        let again = place_health_section(Some(&result), None, health_section_lines(&entry))
+            .unwrap_or_else(|error| panic!("{}: {error}", vector.name));
+        assert_eq!(
+            again, result,
+            "{}: placing it again changes nothing",
+            vector.name
+        );
+    }
+    for vector in &vectors.log_lines {
+        let parsed = parse_health_log_line(&vector.line);
+        let expected = vector.parsed.as_ref().map(|parsed| HealthLogLine {
+            date: vector_date(&parsed.date),
+            record: health_record(parsed),
+            marker: parsed.marker.clone(),
+        });
+        assert_eq!(parsed, expected, "{:?}", vector.line);
+        assert_eq!(
+            parsed.as_ref().map(format_health_log_line),
+            vector.formatted,
+            "{:?}",
+            vector.line
+        );
+        if let Some(formatted) = &vector.formatted {
+            assert_eq!(
+                parse_health_log_line(formatted),
+                parsed,
+                "{formatted:?} reads back"
+            );
+        }
+    }
+}
+
+/// The V59 write cases (`hand-health-*`) are what the shared builder and
+/// seed produce, so the phone's port can't drift from them.
+#[test]
+fn health_write_cases_agree_with_the_builder() {
+    let case = |relative: &str| -> serde_json::Value { read_json(relative) };
+    let text = |value: &serde_json::Value| value.as_str().map(str::to_string);
+    let lines_of = |value: &serde_json::Value| -> Vec<String> {
+        value["write"]["lines"]
+            .as_array()
+            .map(|lines| lines.iter().filter_map(|line| text(line)).collect())
+            .unwrap_or_default()
+    };
+
+    for (relative, kind) in [
+        (
+            "replace_section/hand-health-check-in-replaces-the-section-against-a-current-base.json",
+            "replace_section",
+        ),
+        (
+            "append/hand-health-check-in-adds-the-section-to-an-existing-note.json",
+            "append",
+        ),
+        (
+            "append/hand-health-check-in-creates-the-note-from-its-template.json",
+            "append",
+        ),
+    ] {
+        let case = case(relative);
+        let before = text(&case["before"]);
+        let operation = health_section_operation(before.as_deref(), lines_of(&case))
+            .unwrap_or_else(|error| panic!("{relative}: {error}"));
+        let written: Write = serde_json::from_value(case["write"].clone()).expect(relative);
+        assert_eq!(operation, written.operation, "{relative}");
+        assert_eq!(operation.kind(), kind, "{relative}");
+    }
+
+    // The anchored fallback: the builder's write, given the section's body.
+    let fallback =
+        case("append/hand-health-check-in-anchored-fallback-lands-before-the-closure.json");
+    let body: Vec<String> = lines_of(&fallback).into_iter().skip(2).collect();
+    let operation =
+        health_section_operation(text(&fallback["before"]).as_deref(), body).expect("placed");
+    let written: Write = serde_json::from_value(fallback["write"].clone()).expect("write");
+    assert_eq!(operation, written.operation);
+
+    // After a stale write, the parser takes the later answer.
+    let stale = case("replace_section/hand-health-check-in-against-a-stale-base-keeps-both.json");
+    let after = text(&stale["after"]).expect("after");
+    let entry = parse_health_section(&after).expect("a section");
+    assert_eq!(entry.check_in, Some(CheckIn::NothingUnusual));
+    assert_eq!(
+        health_section_versions(&after).map(|versions| versions.len()),
+        Some(2)
+    );
+
+    // A phone append on top of the desk's answer: the later Answered wins,
+    // and the next write replaces both answers.
+    let met = case("append/hand-health-check-in-meets-a-section-the-phone-has-not-seen.json");
+    let after = text(&met["after"]).expect("after");
+    let entry = parse_health_section(&after).expect("a section");
+    assert_eq!(entry.check_in, Some(CheckIn::NothingUnusual));
+    assert_eq!(entry.had, Some(Vec::new()));
+    assert!(entry.other.is_empty(), "{:?}", entry.other);
+    assert_eq!(
+        entry.answered.map(|answered| answered.to_string()),
+        Some("2026-12-11 21:42:00".to_string())
+    );
+    assert_eq!(
+        health_section_versions(&after).map(|versions| versions.len()),
+        Some(2)
+    );
+    let replaced =
+        place_health_section(Some(&after), None, health_section_lines(&entry)).expect("placed");
+    assert_eq!(
+        replaced,
+        "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: nothing unusual\n- Had: nothing\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n\n## Done\n- x\n"
+    );
+
+    // The log file's seed is the core's rule.
+    let created = case("append/hand-health-log-creates-the-file-with-its-title.json");
+    assert_eq!(
+        text(&created["seed"]),
+        health_log_seed("health/log/2026-12.md")
+    );
+    assert_eq!(health_log_seed("health/log/2026-13.md"), None);
+    assert_eq!(health_log_seed("health/2026-12.md"), None);
+    for relative in [
+        "append/hand-health-log-creates-the-file-with-its-title.json",
+        "append/hand-health-log-appends-to-the-existing-file.json",
+        "append/hand-health-log-repeated-line-is-a-noop.json",
+    ] {
+        for line in lines_of(&case(relative)) {
+            assert!(parse_health_log_line(&line).is_some(), "{relative}: {line}");
+        }
+    }
 }

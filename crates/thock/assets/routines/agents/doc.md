@@ -69,3 +69,8 @@ is plain HTTP on your own network, like the phone's pairing trusts the room;
 don't pair across a network you don't trust. **Pause** (the command palette's
 Toggle Bridge) stops serving without removing the Routine; removing the
 Routine stops it and leaves every note as it was.
+
+Health never crosses the bridge, whether or not the Health Routine is on: a
+folder named `health/` (or `routines/health/`), a `## Health` section, and any
+line tagged `#health` answer as if they weren't in the vault. If you already
+kept an ordinary `health/` folder, agents on other computers can't see it.

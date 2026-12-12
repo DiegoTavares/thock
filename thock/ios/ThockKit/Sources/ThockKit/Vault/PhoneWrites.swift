@@ -4,6 +4,9 @@ import Foundation
 public enum NoteKind: String, Codable, Sendable {
     case daily
     case weekly
+    /// `health/log/YYYY-MM.md` for the month of the seed's day (V59 §11.3),
+    /// made from its title line.
+    case healthLog
 }
 
 /// The template a write may create its note from. Device-local: the write
@@ -699,6 +702,33 @@ public struct PhoneWrites: Sendable {
         write.blankLineBefore = true
         write.createFromTemplate = true
         return PlannedWrite(document: write, seed: dailySeed(today))
+    }
+
+    // MARK: Health (V59 §11)
+
+    /// The check-in's `## Health` section for `day`, built by the shared
+    /// builder: a `replace_section` when the note has one, else an `append`
+    /// that adds it (creating the note from its template). `note` is the
+    /// phone's copy of the day's note; the section's unknown lines are
+    /// taken from it, so a line written there is kept.
+    public func healthCheckIn(_ entry: HealthEntry, day: VaultDay, note: String?) -> Result<PlannedWrite, HealthPlacementError> {
+        var entry = entry
+        entry.other = note.flatMap(Health.parseSection)?.other ?? []
+        return Health.sectionOperation(note: note, lines: Health.sectionLines(entry)).map { operation in
+            let write = operation.document(clientID: UUID().uuidString.lowercased(), path: config.dailyPath(day), madeAt: madeAt, deviceID: deviceID)
+            return PlannedWrite(document: write, seed: write.createFromTemplate ? dailySeed(day) : nil)
+        }
+    }
+
+    /// One line of the Apple Health log per record, each its own `append`
+    /// to its month's file, so a line already there is a no-op on its own.
+    public func healthLog(_ records: [HealthLogLine]) -> [PlannedWrite] {
+        records.map { record in
+            var write = document(.append, path: Health.logPath(record.date))
+            write.lines = [Health.formatLogLine(record)]
+            write.createFromTemplate = true
+            return PlannedWrite(document: write, seed: SeedInfo(kind: .healthLog, day: record.date, time: clock))
+        }
     }
 
     // MARK: Journal

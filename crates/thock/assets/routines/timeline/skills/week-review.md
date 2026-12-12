@@ -2,7 +2,7 @@
 
 Review the previous week's daily notes, plus whatever outside activity the vault's profile allows you to pull in, then produce a summary organized by the areas the user tracks, write it to the weekly markdown file, and append a structured entry to the dashboard data (`weekly/site/data.js`).
 
-**Reads:** the daily and weekly notes, the backlog file, the reminders index (`reminders.md`) and the notes it links to, `profile.md`, and any sources recorded in `routines/timeline/sources.md`.
+**Reads:** the daily and weekly notes, the backlog file, the reminders index (`reminders.md`) and the notes it links to, `profile.md`, and any sources recorded in `routines/timeline/sources.md`; with the Health Routine, `health/timeline/` and `routines/health/conventions.md`.
 **Writes (append-only):** the weekly `.md` file, `weekly/site/data.js`, the backlog file. The one exception is a reminder the user answers about in step 6: its own line is edited in place, exactly as step 6 shows.
 
 > **Note paths and filenames are vault-configured.** Read `.thock/config.toml` first: `[daily]` / `[weekly]` set each note kind's `dir` and moment-style `filename` format, and `[backlog]` sets `file`. This skill's examples use the defaults (`daily/YYYY-MM-DD.md`, `weekly/GGGG-[W]WW.md`, `backlog.md`); when the config — or the vault's existing notes — use different names, follow those silently. That's configuration, not a doc mismatch worth reporting.
@@ -173,6 +173,8 @@ When step 4 ran and found something, add one more section under it:
 **Omit that heading entirely when step 4 was skipped or came back empty.** Tag each PR/MR with the forge it came from (`[GitHub]`, `[GitLab]`, or whatever `sources.md` names). Keep it short and factual, in the tone the profile names. No commentary unless asked.
 
 When `routines/reading/skills/reading-week.md` exists, read it and run it now, from Week Review, for the review's week. Put the `### Reading` block it hands back after the area sections (and after Pull & Merge Requests, when present). Skip this in silence when the file is missing or the block comes back empty.
+
+When `routines/health/` exists, read `routines/health/conventions.md`, then the review week's day sections in `health/timeline/` (one file per month, so a week across two months reads both). Add a short `### Health` paragraph last (the heading `### Health` stays in English whatever the vault's language, because Thock finds it by that name to keep it private): three or four plain sentences on how the week went (check-ins answered and `none` days, symptoms that recurred and what came the day before them, sleep, workouts, medication missed), citing the dates. Follow the conventions: a `Check-in: none` day is unknown, never fine; no diagnosis and no advice on treatment. Nothing about health goes anywhere else in the review, the dashboard entry or `memory/`. Omit the heading when the week has no sections.
 
 ## 9. Append to the dashboard (`weekly/site/data.js`)
 

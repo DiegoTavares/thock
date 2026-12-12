@@ -19,7 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thock_bridge::{
     CallMeta, ClientIdentity, HostError, JsonRpcRequest, JsonRpcResponse, PairRequest,
-    PairResponse, ReadTarget, RecentNote, Route, SearchHit, SearchQuery, ToolHost, WriteOutcome,
+    PairResponse, ReadTarget, RecentNote, Route, SearchHit, SearchQuery, TagQuery, TaggedHit,
+    ToolHost, WriteOutcome,
 };
 
 const CODE: &str = "maple-river-stone-ocean-lamp-fox";
@@ -127,6 +128,32 @@ impl ToolHost for VaultHost<'_> {
             note.push('\n');
         }
         Ok(WriteOutcome::Applied)
+    }
+
+    async fn tagged(&mut self, query: &TagQuery) -> Result<Vec<TaggedHit>, HostError> {
+        Ok(self.tagged_lines(query))
+    }
+}
+
+impl VaultHost<'_> {
+    fn tagged_lines(&self, query: &TagQuery) -> Vec<TaggedHit> {
+        let mut hits = Vec::new();
+        for (path, body) in &self.vault.notes {
+            for (index, line) in body.lines().enumerate() {
+                let tagged = thock_sync_core::line_tags(line)
+                    .iter()
+                    .any(|found| thock_sync_core::tag_matches(&found.tag, &query.tag));
+                if tagged {
+                    hits.push(TaggedHit {
+                        path: path.clone(),
+                        line: index + 1,
+                        date: NaiveDate::from_ymd_opt(2026, 11, 3).unwrap_or_default(),
+                        text: line.to_string(),
+                    });
+                }
+            }
+        }
+        hits
     }
 }
 
@@ -420,7 +447,7 @@ fn pair_call_go_offline_and_drain_once() {
             .as_array()
             .expect("array")
             .len(),
-        6
+        7
     );
     let context = serve.tool("context", json!({}));
     assert!(!context.is_error);
@@ -465,6 +492,20 @@ fn pair_call_go_offline_and_drain_once() {
         miss.first_text().contains("isn't in the cache"),
         "{}",
         miss.first_text()
+    );
+    // Behind the health wall a note is missing offline too, never cached.
+    let walled = serve.tool("read", json!({"path": "Health/medications.md"}));
+    assert_eq!(
+        walled.first_text(),
+        "Health/medications.md is not in the vault"
+    );
+    let refused = serve.tool("remember", json!({"fact": "Gets migraines #health"}));
+    assert!(
+        refused
+            .first_text()
+            .contains("health lines stay on the desk"),
+        "{}",
+        refused.first_text()
     );
     let queued = serve.tool("remember", json!({"fact": "Second fact, queued"}));
     assert!(!queued.is_error);
@@ -683,4 +724,71 @@ fn pair_call_go_offline_and_drain_once() {
     assert!(!client.home.path().join(".claude/settings.json").exists());
 
     desk.stop();
+}
+
+#[test]
+fn tagged_from_a_shell_goes_through_the_desk_and_its_refusal() {
+    let vault = Arc::new(Mutex::new(Vault::default()));
+    vault.lock().expect("lock").notes.insert(
+        "daily/2026-11-03.md".into(),
+        "# Tuesday\n\n- aphids on the roses #garden/pests\n- slept badly #health\n".into(),
+    );
+    let desk = Desk::start(0, vault.clone());
+    let client = Client::new();
+    let (ok, _, stderr) = client.run(&["tagged", "garden"]);
+    assert!(!ok);
+    assert!(stderr.contains("not paired"), "{stderr}");
+    let (ok, _, stderr) = client.run(&["pair", &format!("127.0.0.1:{}", desk.port), CODE]);
+    assert!(ok, "{stderr}");
+
+    let (ok, stdout, stderr) =
+        client.run(&["tagged", "#Garden", "--since", "2026-11-01", "--limit", "5"]);
+    assert!(ok, "{stderr}");
+    assert_eq!(
+        stdout,
+        "- 2026-11-03 `daily/2026-11-03.md:3` - aphids on the roses #garden/pests\n"
+    );
+    let (ok, stdout, stderr) = client.run(&["tagged", "health/sleep"]);
+    assert!(!ok, "{stdout}");
+    assert!(stderr.contains("health lines stay on the desk"), "{stderr}");
+    let (ok, _, stderr) = client.run(&["tagged", "garden", "--since", "soon"]);
+    assert!(!ok);
+    assert!(stderr.contains("`since` must be a day"), "{stderr}");
+    let (ok, _, stderr) = client.run(&["tagged"]);
+    assert!(!ok);
+    assert!(stderr.contains("tagged needs a tag"), "{stderr}");
+    let (ok, _, stderr) = client.run(&["tagged", "garden", "--limit", "many"]);
+    assert!(!ok);
+    assert!(stderr.contains("--limit needs a number"), "{stderr}");
+    {
+        let vault = vault.lock().expect("lock");
+        let calls = vault
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("POST /mcp"))
+            .count();
+        assert_eq!(
+            calls, 3,
+            "the refusals came from the desk: {:?}",
+            vault.calls
+        );
+    }
+
+    // The desk away: the shell says so, and the health tag is still refused
+    // by the proxy without it.
+    desk.stop();
+    let (ok, _, stderr) = client.run(&["tagged", "garden"]);
+    assert!(!ok);
+    assert!(stderr.contains("is unreachable"), "{stderr}");
+    let mut serve = client.serve();
+    let refused = serve.tool("tagged", json!({"tag": "health"}));
+    assert!(refused.is_refusal(), "{}", refused.first_text());
+    let away = serve.tool("tagged", json!({"tag": "garden"}));
+    assert!(away.is_error && !away.is_refusal());
+    assert!(
+        away.first_text().contains("tagged needs the desk"),
+        "{}",
+        away.first_text()
+    );
+    serve.finish();
 }

@@ -237,6 +237,8 @@ pub struct IndexedReminder {
     /// The home line's checkbox, for rows that draw one.
     pub task: Option<Task>,
     pub state: IndexedState,
+    /// The home line sits behind the health wall (V59 §10).
+    pub walled: bool,
 }
 
 impl IndexedReminder {
@@ -291,10 +293,13 @@ pub fn read_index(
                     .nth(appearance.line)?
                     .trim_end_matches('\r')
                     .to_string();
-                Some((appearance, line))
+                let walled = thock_bridge::HealthWall::hides_path(&home)
+                    || thock_bridge::HealthWall::hidden_rows(text).contains(&appearance.line);
+                Some((appearance, line, walled))
             });
             match found {
-                Some((appearance, line)) => IndexedReminder {
+                Some((appearance, line, walled)) => IndexedReminder {
+                    walled,
                     state: match appearance.reminder.state() {
                         ReminderState::Open => IndexedState::Open,
                         ReminderState::Closed => IndexedState::Closed,
@@ -312,6 +317,7 @@ pub fn read_index(
                     line_text: Some(line),
                 },
                 None => IndexedReminder {
+                    walled: false,
                     state: if entry
                         .stamp
                         .is_some_and(|stamp| stamp.kind == StampKind::Removed)

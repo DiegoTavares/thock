@@ -1,0 +1,735 @@
+import XCTest
+@testable import ThockKit
+
+/// A HealthKit store that answers with what the test gives it.
+final class FakeHealthSource: HealthSource, @unchecked Sendable {
+    var isAvailable = true
+    var sleepSamples: [SleepSample] = []
+    var workoutSamples: [WorkoutSample] = []
+    var dayFigures: [VaultDay: DayFigures] = [:]
+    private(set) var authorizationRequests = 0
+    private(set) var sleepReads: [(Date, Date)] = []
+    private(set) var figureReads: [[VaultDay]] = []
+
+    func requestAuthorization() async throws {
+        authorizationRequests += 1
+    }
+
+    func sleep(from: Date, to: Date) async throws -> [SleepSample] {
+        sleepReads.append((from, to))
+        return sleepSamples.filter { $0.end >= from && $0.start <= to }
+    }
+
+    func workouts(from: Date, to: Date) async throws -> [WorkoutSample] {
+        workoutSamples.filter { $0.start >= from && $0.start <= to }
+    }
+
+    /// The anchor is how many samples had been handed over: the arrays'
+    /// order is the order HealthKit received them in.
+    func sleepAdded(after anchor: Data?, since: Date) async throws -> (samples: [SleepSample], anchor: Data?) {
+        let seen = anchor.flatMap { Int(String(decoding: $0, as: UTF8.self)) } ?? 0
+        return (Array(sleepSamples.dropFirst(seen)).filter { $0.start >= since }, Data(String(sleepSamples.count).utf8))
+    }
+
+    func workoutsAdded(after anchor: Data?, since: Date) async throws -> (samples: [WorkoutSample], anchor: Data?) {
+        let seen = anchor.flatMap { Int(String(decoding: $0, as: UTF8.self)) } ?? 0
+        return (Array(workoutSamples.dropFirst(seen)).filter { $0.start >= since }, Data(String(workoutSamples.count).utf8))
+    }
+
+    func figures(days: [VaultDay], calendar: Calendar) async throws -> [VaultDay: DayFigures] {
+        figureReads.append(days)
+        return dayFigures.filter { days.contains($0.key) }
+    }
+}
+
+final class HealthTests: XCTestCase {
+    var calendar: Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Lisbon")!
+        return calendar
+    }
+
+    func at(_ text: String) -> Date {
+        let minute = LocalMinute(text)!
+        return minute.date(in: calendar)!
+    }
+
+    let checkIn = "# Check-in\n\nBedtime: 21:30\n\n## Symptoms\n\n- Headache\n- Brain fog\n\n## Exposures\n\n- Alcohol\n- Late meal\n"
+    let medications = "# Medications\n\n## Vitamin D3\n\n- Schedule: daily\n- Since: 2026-11-02\n\n## Old pill\n\n- Until: 2026-01-01\n"
+    let template = "# {{date:dddd}}\n\n## Journal\n\n___\n"
+
+    func vault(_ notes: [String: String], routine: Bool = true, calendar: Calendar? = nil) throws -> VaultSession {
+        let store = try VaultStore(url: nil)
+        store.setMeta("vault_id", "vault")
+        store.setMeta("device_id", "c41a9e0d7b2f4a61")
+        var notes = notes
+        if routine {
+            notes[VaultConfig.configPath] = (notes[VaultConfig.configPath] ?? "schema = 1\n") + "\n[[routines.installed]]\nid = \"health\"\nenabled = true\nversion = 1\n"
+        }
+        for (index, note) in notes.sorted(by: { $0.key < $1.key }).enumerated() {
+            try store.applySnapshot(path: note.key, version: index + 1, content: note.value, contentHash: "hash", blobID: "blob")
+        }
+        return VaultSession(store: store, calendar: calendar ?? self.calendar)
+    }
+
+    // MARK: Port differences no vector pins (review round 1, finding 8)
+
+    func testKeysAndListsReadScalarsAndBytesAsTheDeskDoes() throws {
+        // A Prepend letter glues to what follows as one grapheme cluster.
+        XCTAssertEqual(Health.key("\u{0D4E}  x"), "\u{0D4E}-x")
+        XCTAssertEqual(Health.key("a\u{0D4E} "), "a\u{0D4E}")
+        // A comma followed by a combining mark still separates.
+        let note = "## Health\n\n- Check-in: nausea\n- Had: a,\u{0301}b\n"
+        XCTAssertEqual(Health.parseSection(note)?.had, ["a", "b"])
+        XCTAssertEqual(Schedule(parsing: "mon,\u{0301}tue"), .daily, "the second part, \u{0301}tue, is not a day, as on the desk")
+        // A precomposed and a decomposed spelling are two labels on the desk.
+        let definition = Health.parseCheckIn("## Symptoms\n\n- \u{D55C}\n- \u{1112}\u{1161}\u{11AB}\n")
+        XCTAssertEqual(definition.symptoms.count, 2)
+        let medications = Health.parseMedications("## \u{D55C}\n\n## \u{1112}\u{1161}\u{11AB}\n")
+        XCTAssertEqual(medications.count, 2)
+        XCTAssertEqual(Health.parseSection("## Health\n\n- Had: \u{D55C}, \u{1112}\u{1161}\u{11AB}\n")?.had?.count, 2)
+    }
+
+    // MARK: Whether the Routine is on
+
+    func testTheRoutineIsOnByTheRegistryNotByItsFiles() throws {
+        let manifest = ["routines/health/routine.toml": "id = \"health\"\n", Health.checkInPath: checkIn, Health.conventionsPath: "Start with the timeline.\n"]
+        let deactivated = """
+            schema = 1
+
+            [[routines.installed]]
+            id      = "timeline"
+            enabled = true
+
+            [[routines.installed]]
+            id      = "health"
+            enabled = false
+            version = 1
+            """
+        var notes = manifest
+        notes[VaultConfig.configPath] = deactivated
+        let off = try vault(notes, routine: false)
+        XCTAssertFalse(off.hasHealthRoutine, "\"Deactivate, Keep All Files\" leaves the manifest behind")
+        XCTAssertNil(off.healthAlert())
+        XCTAssertNil(off.checkInOffer(now: at("2026-12-11 23:00")))
+        XCTAssertFalse(AskPrompt.system(session: off).contains("Start with the timeline."))
+        XCTAssertFalse(try vault(manifest, routine: false).hasHealthRoutine, "no registry entry")
+
+        notes[VaultConfig.configPath] = deactivated.replacingOccurrences(of: "enabled = false\n", with: "")
+        XCTAssertTrue(try vault(notes, routine: false).hasHealthRoutine, "enabled defaults to true, as on the desk")
+        XCTAssertTrue(try vault([VaultConfig.configPath: "[[areas.installed]]\nid = \"health\"\n"], routine: false).hasHealthRoutine, "the pre-V7 registry key")
+        let both = "[[routines.installed]]\nid = \"health\"\nenabled = false\n\n[[areas.installed]]\nid = \"health\"\nenabled = true\n\n[daily]\ndir = \"days\"\n"
+        let config = VaultConfig(config: both)
+        XCTAssertFalse(config.isRoutineEnabled("health"), "routines.installed wins over areas.installed")
+        XCTAssertEqual(config.daily.dir, "days", "a table after the registry still reads")
+        let twice = VaultConfig(config: "[[routines.installed]]\nid = \"health\"\nenabled = false\n\n[[routines.installed]]\nid = \"health\"\nenabled = true\n")
+        XCTAssertTrue(twice.isRoutineEnabled("health"), "listed twice, one enabled: on, as health_enabled's any() says")
+    }
+
+    // MARK: The bedtime notification
+
+    func testTheNotificationFollowsTheRoutineAndItsBedtime() throws {
+        XCTAssertNil(try vault([Health.checkInPath: checkIn], routine: false).healthAlert(), "no Routine, no notification")
+        XCTAssertEqual(try vault([Health.checkInPath: checkIn]).healthAlert()?.time, ClockTime(hour: 21, minute: 30))
+        XCTAssertEqual(try vault([:]).healthAlert()?.time, ClockTime(hour: 21, minute: 30), "a missing file is the default bedtime")
+        XCTAssertNil(try vault([Health.checkInPath: "Bedtime: off\n"]).healthAlert())
+        XCTAssertEqual(try vault([Health.checkInPath: "Bedtime: 0:30\n"]).healthAlert()?.time, ClockTime(hour: 0, minute: 30))
+    }
+
+    func testTheNotificationIsReplacedOnlyWhenItChanged() throws {
+        let wanted = try XCTUnwrap(HealthSchedule.alert(definition: Health.parseCheckIn("Bedtime: 22:00")))
+        let same = ReminderSchedule.Pending(identifier: HealthSchedule.identifier, title: wanted.title, body: wanted.body, date: nil, time: wanted.time)
+        XCTAssertEqual(HealthSchedule.changes(pending: same, wanted: wanted).remove, false)
+        XCTAssertNil(HealthSchedule.changes(pending: same, wanted: wanted).add)
+        var moved = same
+        moved.time = ClockTime(hour: 21, minute: 30)
+        XCTAssertEqual(HealthSchedule.changes(pending: moved, wanted: wanted).remove, true)
+        XCTAssertEqual(HealthSchedule.changes(pending: moved, wanted: wanted).add, wanted)
+        XCTAssertEqual(HealthSchedule.changes(pending: same, wanted: nil).remove, true, "bedtime off takes it back")
+        XCTAssertEqual(HealthSchedule.changes(pending: nil, wanted: wanted).add, wanted)
+    }
+
+    func testRemindersLeaveASlotForTheCheckIn() throws {
+        let lines = (1...70).map { String(format: "- [ ] Thing %d (@2026-12-20 09:%02d) <!--rem:%012x-->", $0, $0 % 60, $0) }
+        let reminders = "## Open\n" + lines.joined(separator: "\n") + "\n"
+        let now = at("2026-12-11 12:00")
+        XCTAssertEqual(try vault(["reminders.md": reminders], routine: false).reminderAlerts(now: now).count, 64)
+        XCTAssertEqual(try vault(["reminders.md": reminders]).reminderAlerts(now: now).count, 63)
+        XCTAssertEqual(try vault(["reminders.md": reminders, Health.checkInPath: "Bedtime: off"]).reminderAlerts(now: now).count, 64)
+    }
+
+    // MARK: The sheet
+
+    func testTheFormFillsInTheEarlierAnswerAndKeepsRenamedKeys() throws {
+        let note = "# Fri\n\n## Health\n\n- Check-in: headache, dizzy\n- Had: alcohol\n- Took: vitamin-d3, old-pill\n- Note: slept badly\n- Answered: 2026-12-11 21:42\n"
+        let session = try vault([Health.checkInPath: checkIn, Health.medicationsPath: medications, "daily/2026-12-11.md": note])
+        let day = VaultDay(year: 2026, month: 12, day: 11)
+        var form = try XCTUnwrap(session.checkInForm(day: day))
+        XCTAssertEqual(form.medications.map(\.key), ["vitamin-d3"], "only medications active on the day")
+        XCTAssertEqual(form.tickedSymptoms, ["headache"])
+        XCTAssertEqual(form.keptSymptoms, ["dizzy"])
+        XCTAssertEqual(form.keptMedications, ["old-pill"])
+        XCTAssertEqual(form.note, "slept badly")
+        form.toggleSymptom("brain-fog")
+        form.toggleExposure("late-meal")
+        form.toggleExposure("alcohol")
+        let entry = form.entry(answered: LocalMinute("2026-12-11 22:00")!)
+        XCTAssertEqual(entry.checkIn, .symptoms(["headache", "brain-fog", "dizzy"]))
+        XCTAssertEqual(entry.had, ["late-meal"])
+        XCTAssertEqual(entry.took, ["vitamin-d3", "old-pill"])
+        XCTAssertEqual(entry.note, "slept badly")
+    }
+
+    func testNothingUnusualClearsTheSymptomsAndMovesOn() throws {
+        let session = try vault([Health.checkInPath: checkIn])
+        var form = try XCTUnwrap(session.checkInForm(day: VaultDay(year: 2026, month: 12, day: 11)))
+        form.toggleSymptom("headache")
+        form.answerNothingUnusual()
+        XCTAssertEqual(form.step, .hadAndTook)
+        let entry = form.entry(answered: LocalMinute("2026-12-11 22:00")!)
+        XCTAssertEqual(entry.checkIn, .nothingUnusual)
+        XCTAssertEqual(entry.had, [])
+        XCTAssertNil(entry.took, "no medication is active, so Took: is left out")
+        XCTAssertNil(entry.note)
+    }
+
+    func testSavingKeepsTheSectionsOtherLinesAndCreatesTheNote() throws {
+        let note = "# Fri\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:00\n\n- Asked: why so tired\n"
+        let session = try vault([Health.checkInPath: checkIn, "daily/2026-12-11.md": note, "templates/daily.md": template])
+        let day = VaultDay(year: 2026, month: 12, day: 11)
+        let form = try XCTUnwrap(session.checkInForm(day: day))
+        try session.saveCheckIn(form.entry(answered: LocalMinute("2026-12-11 22:00")!), day: day, now: at("2026-12-11 22:00"))
+        XCTAssertEqual(session.noteText(day), "# Fri\n\n## Health\n\n- Check-in: headache\n- Had: nothing\n- Answered: 2026-12-11 22:00\n\n- Asked: why so tired\n")
+        let pending = try XCTUnwrap(session.store.pending().last?.document)
+        XCTAssertEqual(pending.kind, .replaceSection)
+
+        let next = day.adding(days: 1)
+        try session.saveCheckIn(HealthEntry(checkIn: .nothingUnusual, answered: LocalMinute("2026-12-12 21:45")!), day: next, now: at("2026-12-12 21:45"))
+        XCTAssertEqual(session.noteText(next), "# Saturday\n\n## Journal\n\n___\n\n## Health\n\n- Check-in: nothing unusual\n- Answered: 2026-12-12 21:45\n")
+        XCTAssertEqual(session.store.pending().last?.document.createFromTemplate, true)
+    }
+
+    func testAnUnreachableSectionIsRefusedWithItsReason() throws {
+        let note = "# Fri\n\n## Journal\n\n```\nnever closed\n"
+        let session = try vault(["daily/2026-12-11.md": note])
+        let day = VaultDay(year: 2026, month: 12, day: 11)
+        XCTAssertThrowsError(try session.saveCheckIn(HealthEntry(checkIn: .nothingUnusual), day: day)) { error in
+            XCTAssertEqual(error as? HealthPlacementError, .unreachable(5))
+            XCTAssertEqual("\(error)", "the note has a code block that never closes (line 5); close it, then check in again")
+        }
+        XCTAssertTrue(session.store.pending().isEmpty)
+    }
+
+    // MARK: The day, the row and the notification's answer
+
+    func testTheRowShowsFromBedtimeUntilAnsweredThenTheMissedDayOnce() throws {
+        let session = try vault([Health.checkInPath: checkIn])
+        session.noteHealthRoutineSeen(now: at("2026-12-10 12:00"))
+        XCTAssertNil(session.checkInOffer(now: at("2026-12-10 21:00")), "before bedtime")
+        XCTAssertEqual(session.checkInOffer(now: at("2026-12-10 21:30")), HealthCheckInOffer(day: VaultDay(year: 2026, month: 12, day: 10), kind: .tonight))
+        XCTAssertEqual(session.checkInOffer(now: at("2026-12-11 01:00"))?.day, VaultDay(year: 2026, month: 12, day: 10), "before 04:00 it is still the evening before")
+        let missed = try XCTUnwrap(session.checkInOffer(now: at("2026-12-11 09:00")))
+        XCTAssertEqual(missed, HealthCheckInOffer(day: VaultDay(year: 2026, month: 12, day: 10), kind: .missed))
+        session.dismissMissedCheckIn(missed.day)
+        XCTAssertNil(session.checkInOffer(now: at("2026-12-11 09:00")))
+        try session.answerNothingUnusual(ringAt: at("2026-12-11 21:30"), now: at("2026-12-11 21:40"))
+        XCTAssertNil(session.checkInOffer(now: at("2026-12-11 22:00")), "answered")
+        XCTAssertNil(session.checkInOffer(now: at("2026-12-12 09:00")), "yesterday was answered")
+    }
+
+    func testAMissedDayBeforeTheRoutineArrivedIsNeverOffered() throws {
+        let session = try vault([Health.checkInPath: checkIn])
+        session.noteHealthRoutineSeen(now: at("2026-12-11 09:00"))
+        XCTAssertNil(session.checkInOffer(now: at("2026-12-11 09:00")))
+        XCTAssertNil(try vault([Health.checkInPath: "Bedtime: off"]).checkInOffer(now: at("2026-12-11 23:00")))
+        XCTAssertNil(try vault([:], routine: false).checkInOffer(now: at("2026-12-11 23:00")))
+    }
+
+    func testNothingUnusualFromTheNotificationWritesNoHadAndOffersStepTwoOnce() throws {
+        let session = try vault([Health.checkInPath: checkIn, "daily/2026-12-10.md": "# Thu\n\n## Journal\n\n- Long day.\n\n# Daily Closure\n"])
+        try session.answerNothingUnusual(ringAt: at("2026-12-10 23:30"), now: at("2026-12-11 00:20"))
+        XCTAssertEqual(session.noteText(VaultDay(year: 2026, month: 12, day: 10)),
+                       "# Thu\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: nothing unusual\n- Answered: 2026-12-11 00:20\n\n# Daily Closure\n")
+        XCTAssertEqual(session.takeStepTwoOffer(), VaultDay(year: 2026, month: 12, day: 10))
+        XCTAssertNil(session.takeStepTwoOffer(), "once")
+
+        try session.answerNothingUnusual(ringAt: at("2026-12-11 21:30"), now: at("2026-12-11 22:00"))
+        try session.saveCheckIn(HealthEntry(checkIn: .nothingUnusual, had: ["alcohol"], answered: LocalMinute("2026-12-11 22:05")!), day: VaultDay(year: 2026, month: 12, day: 11))
+        XCTAssertNil(session.takeStepTwoOffer(), "answered in full since")
+    }
+
+    func testANotificationAnsweredTheNextMorningWritesTheDayItRangFor() throws {
+        let session = try vault([Health.checkInPath: checkIn])
+        let written = try session.answerNothingUnusual(ringAt: at("2026-12-11 21:30"), now: at("2026-12-12 07:00"))
+        XCTAssertEqual(written, VaultDay(year: 2026, month: 12, day: 11))
+        XCTAssertEqual(session.healthEntry(VaultDay(year: 2026, month: 12, day: 11))?.answered, LocalMinute("2026-12-12 07:00"))
+        XCTAssertNil(session.noteText(VaultDay(year: 2026, month: 12, day: 12)), "the new day is not answered before it happened")
+        XCTAssertEqual(session.checkInOffer(now: at("2026-12-12 21:40"))?.day, VaultDay(year: 2026, month: 12, day: 12))
+        // A bedtime past midnight rings on the calendar day after its evening.
+        let late = try vault([Health.checkInPath: "Bedtime: 00:30\n"])
+        XCTAssertEqual(try late.answerNothingUnusual(ringAt: at("2026-12-12 00:30"), now: at("2026-12-12 08:00")), VaultDay(year: 2026, month: 12, day: 11))
+    }
+
+    func testNothingUnusualKeepsAnAnswerThatIsAlreadyThere() throws {
+        let note = "# Fri\n\n## Health\n\n- Check-in: headache\n- Had: alcohol\n- Note: woke at 4 and couldn't get back to sleep\n- Answered: 2026-12-11 21:00\n"
+        let session = try vault([Health.checkInPath: checkIn, "daily/2026-12-11.md": note])
+        XCTAssertNil(try session.answerNothingUnusual(ringAt: at("2026-12-11 21:30"), now: at("2026-12-11 21:31")))
+        XCTAssertEqual(session.noteText(VaultDay(year: 2026, month: 12, day: 11)), note)
+        XCTAssertTrue(session.store.pending().isEmpty)
+        XCTAssertNil(session.takeStepTwoOffer())
+    }
+
+    func testADeliveredNotificationIsWithdrawnOnceItsDayIsAnsweredOrPassed() throws {
+        let session = try vault([Health.checkInPath: checkIn])
+        let ring = at("2026-12-11 21:30")
+        XCTAssertFalse(session.isCheckInNotificationDone(ringAt: ring, now: at("2026-12-11 22:00")))
+        XCTAssertFalse(session.isCheckInNotificationDone(ringAt: ring, now: at("2026-12-12 03:59")), "still the evening it rang for")
+        XCTAssertTrue(session.isCheckInNotificationDone(ringAt: ring, now: at("2026-12-12 04:00")), "its day has passed")
+        try session.saveCheckIn(HealthEntry(checkIn: .nothingUnusual, had: [], answered: LocalMinute("2026-12-11 22:05")!), day: VaultDay(year: 2026, month: 12, day: 11))
+        XCTAssertTrue(session.isCheckInNotificationDone(ringAt: ring, now: at("2026-12-11 22:06")), "answered in the sheet")
+    }
+
+    // MARK: The phone's writes against the hand fixtures
+
+    func handCase(_ relative: String) throws -> SyncCoreFixtureTests.Case? {
+        var directory = URL(fileURLWithPath: #filePath)
+        for _ in 0..<8 {
+            directory.deleteLastPathComponent()
+            let url = directory.appendingPathComponent("crates/thock-sync-core/fixtures/v1").appendingPathComponent(relative)
+            if let data = try? Data(contentsOf: url) {
+                return try JSONDecoder().decode(SyncCoreFixtureTests.Case.self, from: data)
+            }
+        }
+        return nil
+    }
+
+    var deskCorpusIsHere: Bool {
+        SyncCoreFixtureTests.fixtureRoots().contains { $0.path.contains("crates/thock-sync-core") }
+    }
+
+    var writes: PhoneWrites {
+        PhoneWrites(config: VaultConfig(), deviceID: "c41a9e0d7b2f4a61", now: at("2026-12-11 22:10"), calendar: calendar)
+    }
+
+    func assertSameOperation(_ phone: WriteDocument, _ hand: WriteDocument, _ label: String) {
+        XCTAssertEqual(phone.kind, hand.kind, label)
+        XCTAssertEqual(phone.path, hand.path, label)
+        XCTAssertEqual(phone.heading, hand.heading, label)
+        XCTAssertEqual(phone.baseHash, hand.baseHash, label)
+        XCTAssertEqual(phone.lines, hand.lines, label)
+        XCTAssertEqual(phone.after, hand.after, label)
+        XCTAssertEqual(phone.placement, hand.placement, label)
+        XCTAssertEqual(phone.blankLineBefore, hand.blankLineBefore, label)
+        XCTAssertEqual(phone.createFromTemplate, hand.createFromTemplate, label)
+    }
+
+    func testTheCheckInWritesAreTheHandFixtures() throws {
+        let day = VaultDay(year: 2026, month: 12, day: 11)
+        var checked = 0
+        for relative in [
+            "replace_section/hand-health-check-in-replaces-the-section-against-a-current-base.json",
+            "append/hand-health-check-in-adds-the-section-to-an-existing-note.json",
+            "append/hand-health-check-in-creates-the-note-from-its-template.json",
+            "append/hand-health-check-in-anchored-fallback-lands-before-the-closure.json",
+        ] {
+            guard let hand = try handCase(relative), let handWrite = hand.write else { continue }
+            let body = handWrite.heading == nil ? Array(handWrite.lines.dropFirst(2)) : handWrite.lines
+            let entry = try XCTUnwrap(Health.parseSection("## Health\n" + body.joined(separator: "\n") + "\n"), relative)
+            let planned = try writes.healthCheckIn(entry, day: day, note: hand.before).get()
+            assertSameOperation(planned.document, handWrite, relative)
+            XCTAssertEqual(planned.seed != nil, handWrite.createFromTemplate, relative)
+            let applied = SyncCore.apply(existing: hand.before, write: planned.document, seed: hand.seed)
+            XCTAssertEqual(applied.text, hand.after, relative)
+            XCTAssertEqual(applied.outcome.rawValue, hand.outcome, relative)
+            checked += 1
+        }
+
+        if let stale = try handCase("replace_section/hand-health-check-in-against-a-stale-base-keeps-both.json"), let handWrite = stale.write {
+            // Built against the phone's older copy, then the desk's note moved on.
+            let phoneCopy = "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: slowness\n- Answered: 2026-12-11 21:00\n\n# Daily Closure\n"
+            let entry = HealthEntry(checkIn: .nothingUnusual, had: [], answered: LocalMinute("2026-12-11 22:10")!)
+            let planned = try writes.healthCheckIn(entry, day: day, note: phoneCopy).get()
+            XCTAssertEqual(planned.document.lines, handWrite.lines)
+            XCTAssertNotEqual(planned.document.baseHash, SyncCore.sectionHash(content: stale.before ?? "", heading: HeadingRef(text: Health.heading)))
+            let applied = SyncCore.apply(existing: stale.before, write: planned.document, seed: nil)
+            XCTAssertEqual(applied.text, stale.after)
+            XCTAssertEqual(applied.outcome, .keptBoth)
+            XCTAssertEqual(Health.parseSection(stale.after)?.checkIn, .nothingUnusual, "the later answer wins")
+            checked += 1
+        }
+        // Without the desk's corpus in the checkout there is nothing to compare.
+        XCTAssertEqual(checked, deskCorpusIsHere ? 5 : 0)
+    }
+
+    func testAnAnswerBuiltWithoutTheDesksSectionLosesNothingAndWins() throws {
+        guard let hand = try handCase("append/hand-health-check-in-meets-a-section-the-phone-has-not-seen.json"), let handWrite = hand.write else {
+            XCTAssertFalse(deskCorpusIsHere)
+            return
+        }
+        let day = VaultDay(year: 2026, month: 12, day: 11)
+        // The phone's copy has the note but not the desk's answer yet.
+        let phoneCopy = "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n# Daily Closure\n\n## Done\n- x\n"
+        let entry = HealthEntry(checkIn: .nothingUnusual, had: [], answered: LocalMinute("2026-12-11 21:42")!)
+        let planned = try writes.healthCheckIn(entry, day: day, note: phoneCopy).get()
+        assertSameOperation(planned.document, handWrite, "the hand case's write")
+        let applied = SyncCore.apply(existing: hand.before, write: planned.document)
+        XCTAssertEqual(applied.text, hand.after)
+        XCTAssertEqual(Health.sectionVersions(hand.after)?.count, 2)
+        let winner = try XCTUnwrap(Health.parseSection(hand.after))
+        XCTAssertEqual(winner.checkIn, .nothingUnusual, "the later answer wins")
+        XCTAssertEqual(winner.other, [], "the earlier answer is not carried along as the person's lines")
+        // The next answer replaces both.
+        let next = try writes.healthCheckIn(HealthEntry(checkIn: .symptoms(["headache"]), had: [], answered: LocalMinute("2026-12-11 22:00")!), day: day, note: hand.after).get()
+        let replaced = SyncCore.apply(existing: hand.after, write: next.document).text
+        XCTAssertEqual(Health.sectionVersions(replaced)?.count, 1)
+        XCTAssertTrue(replaced.contains("## Health\n\n- Check-in: headache\n- Had: nothing\n- Answered: 2026-12-11 22:00\n\n# Daily Closure"))
+    }
+
+    func testTheLogWritesAreTheHandFixtures() throws {
+        let store = try VaultStore(url: nil)
+        var checked = 0
+        for relative in [
+            "append/hand-health-log-creates-the-file-with-its-title.json",
+            "append/hand-health-log-appends-to-the-existing-file.json",
+            "append/hand-health-log-repeated-line-is-a-noop.json",
+        ] {
+            guard let hand = try handCase(relative), let handWrite = hand.write else { continue }
+            let records = try handWrite.lines.map { try XCTUnwrap(Health.parseLogLine($0), relative) }
+            let planned = writes.healthLog(records)
+            XCTAssertEqual(planned.count, records.count, relative)
+            for (write, line) in zip(planned, handWrite.lines) {
+                var single = handWrite
+                single.lines = [line]
+                assertSameOperation(write.document, single, relative)
+                XCTAssertEqual(store.seedText(write.seed), Health.logSeed(handWrite.path), relative)
+            }
+            if let seed = hand.seed {
+                XCTAssertEqual(store.seedText(planned.first?.seed), seed, relative)
+            }
+            var text = hand.before
+            for write in planned {
+                text = SyncCore.apply(existing: text, write: write.document, seed: store.seedText(write.seed)).text
+            }
+            XCTAssertEqual(text, hand.after, relative)
+            checked += 1
+        }
+        XCTAssertEqual(checked, deskCorpusIsHere ? 3 : 0)
+    }
+
+    // MARK: The Apple Health import
+
+    func samples(night start: String, _ end: String, deep: (String, String)? = nil) -> [SleepSample] {
+        var samples = [SleepSample(start: at(start), end: at(end), stage: .inBed), SleepSample(start: at(start), end: at(end), stage: .core)]
+        if let deep {
+            samples.append(SleepSample(start: at(deep.0), end: at(deep.1), stage: .deep))
+        }
+        return samples
+    }
+
+    func logLines(_ session: VaultSession, _ month: String = "2026-12") -> [String] {
+        (session.store.content("health/log/\(month).md") ?? "").split(separator: "\n").map(String.init)
+    }
+
+    func testNothingIsImportedBeforeThePersonIsAskedOrWithoutHealth() async throws {
+        let source = FakeHealthSource()
+        source.sleepSamples = samples(night: "2026-12-10 23:00", "2026-12-11 07:00")
+        let session = try vault([:])
+        let now = at("2026-12-11 12:00")
+        let imported1 = try await session.importHealth(from: source, now: now)
+        XCTAssertEqual(imported1, 0, "not asked yet")
+        session.noteHealthAsked()
+        source.isAvailable = false
+        let imported2 = try await session.importHealth(from: source, now: now)
+        XCTAssertEqual(imported2, 0, "no Health on this device")
+        XCTAssertNil(session.healthCursor)
+        let without = try vault([:], routine: false)
+        without.noteHealthAsked()
+        source.isAvailable = true
+        let imported3 = try await without.importHealth(from: source, now: now)
+        XCTAssertEqual(imported3, 0, "no Routine")
+    }
+
+    func testDeniedAuthorizationIsAnEmptyImport() async throws {
+        let session = try vault([:])
+        session.noteHealthAsked()
+        // A denied read finds nothing, exactly like a day with no data.
+        let imported = try await session.importHealth(from: FakeHealthSource(), now: at("2026-12-11 12:00"))
+        XCTAssertEqual(imported, 0)
+        XCTAssertNil(session.store.content("health/log/2026-12.md"))
+        XCTAssertTrue(session.store.pending().isEmpty)
+        XCTAssertNotNil(session.healthCursor)
+    }
+
+    func testANightAcrossMidnightIsDatedByTheWakeDay() async throws {
+        let source = FakeHealthSource()
+        source.sleepSamples = samples(night: "2026-12-10 23:10", "2026-12-11 06:45", deep: ("2026-12-11 01:00", "2026-12-11 02:05"))
+            // A second source recording the same night is counted once.
+            + [SleepSample(start: at("2026-12-10 23:30"), end: at("2026-12-11 06:00"), stage: .asleep)]
+            // An afternoon nap is a separate, shorter session the same day.
+            + [SleepSample(start: at("2026-12-11 14:00"), end: at("2026-12-11 14:40"), stage: .asleep)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-11 18:00"))
+        XCTAssertEqual(logLines(session), [
+            "# Health log 2026-12",
+            "- 2026-12-11 sleep 23:10–06:45 asleep 7h35 deep 1h05 core 7h35 <!--hk:sleep:2026-12-11-->",
+        ])
+        XCTAssertEqual(session.store.pending().first?.document.createFromTemplate, true)
+    }
+
+    func testANightStillSettlingWaitsAndOnlyCompletedDaysGetVitals() async throws {
+        let source = FakeHealthSource()
+        source.sleepSamples = samples(night: "2026-12-10 23:00", "2026-12-11 07:00")
+        source.dayFigures = [
+            VaultDay(year: 2026, month: 12, day: 10): DayFigures(restingHeartRate: 52.4, heartRateVariability: 60.6, steps: 8421, activeKcal: 530.2),
+            VaultDay(year: 2026, month: 12, day: 11): DayFigures(steps: 120),
+        ]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-11 07:10"))
+        XCTAssertEqual(logLines(session).filter { $0.contains("sleep") }, [], "ended ten minutes ago")
+        XCTAssertFalse(source.figureReads.last?.contains(VaultDay(year: 2026, month: 12, day: 11)) ?? true, "never today")
+        XCTAssertTrue(logLines(session).contains("- 2026-12-10 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-10-->"))
+        try await session.importHealth(from: source, now: at("2026-12-11 08:00"))
+        XCTAssertEqual(logLines(session).filter { $0.contains("sleep") }, ["- 2026-12-11 sleep 23:00–07:00 asleep 8h00 core 8h00 <!--hk:sleep:2026-12-11-->"])
+    }
+
+    func testTheCursorAndTheMarkersKeepARecordFromBeingWrittenTwice() async throws {
+        let source = FakeHealthSource()
+        source.workoutSamples = [WorkoutSample(id: "5F2C9A1B-0000-4000-8000-000000000001", activity: "Cycling", start: at("2026-12-11 07:30"), end: at("2026-12-11 08:18"), energyKcal: 410.4)]
+        source.dayFigures = [VaultDay(year: 2026, month: 12, day: 10): DayFigures(steps: 8000)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        let first = at("2026-12-11 12:00")
+        let imported4 = try await session.importHealth(from: source, now: first)
+        XCTAssertEqual(imported4, 2)
+        XCTAssertEqual(session.healthCursor, first)
+        let firstRead = try XCTUnwrap(source.sleepReads.first)
+        XCTAssertEqual(firstRead.0, calendar.date(byAdding: .day, value: -1, to: calendar.startOfDay(for: at("2026-11-11 12:00"))), "thirty days back, and the evening before")
+
+        // The 10th's steps grew after it was written: a new line with the
+        // same marker, which the timeline reads as the day's figures (§6.4).
+        // The workout is unchanged and is not queued again.
+        source.dayFigures = [VaultDay(year: 2026, month: 12, day: 10): DayFigures(steps: 9000), VaultDay(year: 2026, month: 12, day: 11): DayFigures(steps: 300)]
+        let second = at("2026-12-12 09:00")
+        let imported5 = try await session.importHealth(from: source, now: second)
+        XCTAssertEqual(imported5, 2, "the 10th grew and the 11th is new")
+        let secondRead = try XCTUnwrap(source.sleepReads.last)
+        XCTAssertEqual(secondRead.0, calendar.date(byAdding: .day, value: -2, to: calendar.startOfDay(for: first)), "from the day before the cursor's, and the evening before that")
+        XCTAssertEqual(logLines(session), [
+            "# Health log 2026-12",
+            "- 2026-12-11 workout cycling 07:30 48min 410kcal <!--hk:5F2C9A1B-0000-4000-8000-000000000001-->",
+            "- 2026-12-10 vitals steps 8000 <!--hk:vitals:2026-12-10-->",
+            "- 2026-12-10 vitals steps 9000 <!--hk:vitals:2026-12-10-->",
+            "- 2026-12-11 vitals steps 300 <!--hk:vitals:2026-12-11-->",
+        ])
+        let imported6 = try await session.importHealth(from: source, now: at("2026-12-12 10:00"))
+        XCTAssertEqual(imported6, 0)
+    }
+
+    func testADayIsReadForVitalsOnlyOnceItHasSettled() async throws {
+        let source = FakeHealthSource()
+        source.dayFigures = [VaultDay(year: 2026, month: 12, day: 10): DayFigures(steps: 6100)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        // A check-in answered just after midnight runs the import.
+        try await session.importHealth(from: source, now: at("2026-12-11 00:10"))
+        XCTAssertFalse(logLines(session).contains { $0.contains("vitals:2026-12-10") }, "ended ten minutes ago")
+        source.dayFigures = [VaultDay(year: 2026, month: 12, day: 10): DayFigures(steps: 9400)]
+        try await session.importHealth(from: source, now: at("2026-12-11 02:10"))
+        XCTAssertEqual(logLines(session).filter { $0.contains("vitals:2026-12-10") }, ["- 2026-12-10 vitals steps 9400 <!--hk:vitals:2026-12-10-->"])
+    }
+
+    func testANightThatWentOnIsWrittenAgainWithTheSameMarker() async throws {
+        let source = FakeHealthSource()
+        source.sleepSamples = [SleepSample(start: at("2026-12-10 23:00"), end: at("2026-12-11 02:50"), stage: .core)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-11 03:25"))
+        source.sleepSamples.append(SleepSample(start: at("2026-12-11 03:10"), end: at("2026-12-11 07:00"), stage: .core))
+        try await session.importHealth(from: source, now: at("2026-12-11 08:00"))
+        XCTAssertEqual(logLines(session), [
+            "# Health log 2026-12",
+            "- 2026-12-11 sleep 23:00–02:50 asleep 3h50 core 3h50 <!--hk:sleep:2026-12-11-->",
+            "- 2026-12-11 sleep 23:00–07:00 asleep 7h40 core 7h40 <!--hk:sleep:2026-12-11-->",
+        ])
+        let parsed = logLines(session).compactMap(Health.parseLogLine).filter { $0.marker == "sleep:2026-12-11" }
+        XCTAssertEqual(parsed.count, 2, "the timeline takes the last line for a marker")
+    }
+
+    func testDataHealthReceivesDaysLateStillComesIn() async throws {
+        let source = FakeHealthSource()
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-11 12:00"))
+        // A band syncs a week's nights and a workout on the 15th.
+        source.sleepSamples = samples(night: "2026-12-05 23:00", "2026-12-06 07:00")
+        source.workoutSamples = [WorkoutSample(id: "late-run", activity: "Running", start: at("2026-12-06 18:00"), end: at("2026-12-06 18:40"), duration: 30 * 60)]
+        try await session.importHealth(from: source, now: at("2026-12-15 12:00"))
+        XCTAssertTrue(logLines(session).contains("- 2026-12-06 sleep 23:00–07:00 asleep 8h00 core 8h00 <!--hk:sleep:2026-12-06-->"))
+        XCTAssertTrue(logLines(session).contains("- 2026-12-06 workout running 18:00 30min <!--hk:late-run-->"), "minutes leave the pause out")
+    }
+
+    func testNightsAcrossAClockChangeAndInAnotherTimeZone() async throws {
+        let source = FakeHealthSource()
+        // Lisbon goes from 02:00 back to 01:00 on 2026-10-25: nine hours in bed.
+        source.sleepSamples = samples(night: "2026-10-24 23:00", "2026-10-25 07:00")
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-10-25 12:00"))
+        XCTAssertEqual(logLines(session, "2026-10").last, "- 2026-10-25 sleep 23:00–07:00 asleep 9h00 core 9h00 <!--hk:sleep:2026-10-25-->")
+
+        // The same instants on a phone in New York: the night ends on the 25th
+        // at 02:00 there and is dated by that wake day, in local times.
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = TimeZone(identifier: "America/New_York")!
+        let away = try vault([:], calendar: newYork)
+        away.noteHealthAsked()
+        source.sleepSamples = [SleepSample(start: at("2026-12-10 23:00"), end: at("2026-12-11 07:00"), stage: .core)]
+        try await away.importHealth(from: source, now: at("2026-12-11 12:00"))
+        XCTAssertEqual(logLines(away).last, "- 2026-12-11 sleep 18:00–02:00 asleep 8h00 core 8h00 <!--hk:sleep:2026-12-11-->")
+    }
+
+    func testAFlightToAnotherZoneRewritesNothing() async throws {
+        let source = FakeHealthSource()
+        // Woken at 04:30 in Lisbon: 23:30 the evening before in New York,
+        // so there the wake day, and the marker, would be the 10th.
+        source.sleepSamples = samples(night: "2026-12-10 23:10", "2026-12-11 04:30")
+        source.workoutSamples = [WorkoutSample(id: "W1", activity: "Cycling", start: at("2026-12-11 07:30"), end: at("2026-12-11 08:18"))]
+        source.dayFigures = [VaultDay(year: 2026, month: 12, day: 10): DayFigures(steps: 8000)]
+        let store = try vault([:]).store
+        let lisbon = VaultSession(store: store, calendar: calendar)
+        lisbon.noteHealthAsked()
+        try await lisbon.importHealth(from: source, now: at("2026-12-11 12:00"))
+        let queued = store.pending().count
+        let written = logLines(lisbon)
+        XCTAssertTrue(written.contains("- 2026-12-11 sleep 23:10–04:30 asleep 5h20 core 5h20 <!--hk:sleep:2026-12-11-->"))
+
+        var newYork = Calendar(identifier: .gregorian)
+        newYork.timeZone = TimeZone(identifier: "America/New_York")!
+        let away = VaultSession(store: store, calendar: newYork)
+        let imported = try await away.importHealth(from: source, now: at("2026-12-11 20:00"))
+        XCTAssertEqual(imported, 0)
+        XCTAssertEqual(store.pending().count, queued, "nothing queued")
+        XCTAssertEqual(logLines(away), written, "records keep the clock they were written with")
+    }
+
+    func testANapThatArrivesLateDoesNotReplaceItsDaysNight() async throws {
+        let source = FakeHealthSource()
+        source.sleepSamples = samples(night: "2026-12-04 23:00", "2026-12-05 07:00")
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-05 12:00"))
+        try await session.importHealth(from: source, now: at("2026-12-09 12:00"))
+        // On the 10th a band hands over a nap from the 5th.
+        source.sleepSamples.append(SleepSample(start: at("2026-12-05 14:00"), end: at("2026-12-05 14:40"), stage: .core))
+        let imported = try await session.importHealth(from: source, now: at("2026-12-10 12:00"))
+        XCTAssertEqual(imported, 0, "the night still wins its wake day, unchanged")
+        XCTAssertEqual(logLines(session).filter { $0.contains("sleep:2026-12-05") }, ["- 2026-12-05 sleep 23:00–07:00 asleep 8h00 core 8h00 <!--hk:sleep:2026-12-05-->"])
+    }
+
+    func testAWorkoutWithAZeroDurationUsesItsStartAndEnd() async throws {
+        let source = FakeHealthSource()
+        source.workoutSamples = [WorkoutSample(id: "app", activity: "Walking", start: at("2026-12-11 10:00"), end: at("2026-12-11 10:25"), duration: 0)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-11 12:00"))
+        XCTAssertTrue(logLines(session).contains("- 2026-12-11 workout walking 10:00 25min <!--hk:app-->"))
+    }
+
+    func testANightOfTimeInBedOnlyLeavesTheAwakeTimeOut() async throws {
+        let source = FakeHealthSource()
+        source.sleepSamples = [
+            SleepSample(start: at("2026-12-10 23:00"), end: at("2026-12-11 07:00"), stage: .inBed),
+            SleepSample(start: at("2026-12-11 02:00"), end: at("2026-12-11 02:30"), stage: .awake),
+        ]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-11 12:00"))
+        XCTAssertEqual(logLines(session).last, "- 2026-12-11 sleep 23:00–07:00 asleep 7h30 awake 0h30 <!--hk:sleep:2026-12-11-->")
+    }
+
+    func testAWorkoutStillGoingIsWrittenOnceItEnds() async throws {
+        let source = FakeHealthSource()
+        source.workoutSamples = [WorkoutSample(id: "ride", activity: "Cycling", start: at("2026-12-11 11:30"), end: at("2026-12-11 12:30"))]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-11 12:00"))
+        XCTAssertFalse(logLines(session).contains { $0.contains("hk:ride") })
+        try await session.importHealth(from: source, now: at("2026-12-11 13:00"))
+        XCTAssertTrue(logLines(session).contains("- 2026-12-11 workout cycling 11:30 60min <!--hk:ride-->"))
+    }
+
+    func testOldMarkersAreForgotten() async throws {
+        let session = try vault([:])
+        session.noteHealthAsked()
+        session.store.setMeta(VaultSession.healthMarkersKey, #"{"vitals:2026-01-02":{"day":"2026-01-02","record":"x"},"vitals:2026-12-01":{"day":"2026-12-01","record":"y"}}"#)
+        try await session.importHealth(from: FakeHealthSource(), now: at("2026-12-11 12:00"))
+        XCTAssertEqual(Set(session.healthMarkers().keys), ["vitals:2026-12-01"])
+    }
+
+    func testAnImportCutShortAfterQueueingWritesNothingTwice() async throws {
+        let source = FakeHealthSource()
+        source.dayFigures = [VaultDay(year: 2026, month: 12, day: 10): DayFigures(steps: 8000)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-11 12:00"))
+        let queued = session.store.pending().count
+        // The app was stopped after the writes were queued and before the
+        // markers and the cursor were kept.
+        for key in [VaultSession.healthMarkersKey, VaultSession.healthCursorKey, VaultSession.healthSleepAnchorKey, VaultSession.healthWorkoutAnchorKey] {
+            session.store.setMeta(key, nil)
+        }
+        try await session.importHealth(from: source, now: at("2026-12-11 12:05"))
+        XCTAssertEqual(session.store.pending().count, queued, "a line already in the phone's copy is not queued again")
+        XCTAssertEqual(logLines(session).filter { $0.contains("vitals:2026-12-10") }.count, 1)
+    }
+
+    func testTheCursorStaysWhenTheWritesCantBeQueued() async throws {
+        let source = FakeHealthSource()
+        source.dayFigures = [VaultDay(year: 2026, month: 12, day: 10): DayFigures(steps: 8000)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        session.store.setMeta("status", "lapsed")
+        do {
+            try await session.importHealth(from: source, now: at("2026-12-11 12:00"))
+            XCTFail("a read-only phone writes nothing")
+        } catch {
+            XCTAssertEqual(error as? VaultSessionError, .readOnly)
+        }
+        XCTAssertNil(session.healthCursor)
+        session.store.setMeta("status", nil)
+        let imported7 = try await session.importHealth(from: source, now: at("2026-12-11 12:00"))
+        XCTAssertEqual(imported7, 1, "the marker was not taken by the failed run")
+    }
+
+    func testADayWithNoDataWritesNothingForIt() async throws {
+        let source = FakeHealthSource()
+        source.dayFigures = [VaultDay(year: 2026, month: 12, day: 9): DayFigures(), VaultDay(year: 2026, month: 12, day: 10): DayFigures(restingHeartRate: 50)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-11 12:00"))
+        XCTAssertEqual(logLines(session), ["# Health log 2026-12", "- 2026-12-10 vitals rhr 50 <!--hk:vitals:2026-12-10-->"])
+    }
+
+    func testRecordsGoToTheirMonthsFile() async throws {
+        let source = FakeHealthSource()
+        source.dayFigures = [VaultDay(year: 2026, month: 11, day: 30): DayFigures(steps: 10), VaultDay(year: 2026, month: 12, day: 1): DayFigures(steps: 20)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-02 12:00"))
+        XCTAssertEqual(logLines(session, "2026-11"), ["# Health log 2026-11", "- 2026-11-30 vitals steps 10 <!--hk:vitals:2026-11-30-->"])
+        XCTAssertEqual(logLines(session, "2026-12"), ["# Health log 2026-12", "- 2026-12-01 vitals steps 20 <!--hk:vitals:2026-12-01-->"])
+    }
+
+    // MARK: Ask
+
+    func testAskReadsTheConventionsWhenTheRoutineIsThere() throws {
+        let conventions = "# Health: how to read and reason\n\nStart with `health/timeline/`.\n"
+        let with = AskPrompt.system(session: try vault([Health.conventionsPath: conventions]))
+        XCTAssertTrue(with.contains("## The Health Routine"))
+        XCTAssertTrue(with.contains("Start with `health/timeline/`."))
+        let without = AskPrompt.system(session: try vault([Health.conventionsPath: conventions], routine: false))
+        XCTAssertFalse(without.contains("Start with `health/timeline/`."), "a Routine removed from the vault leaves its file behind")
+    }
+}

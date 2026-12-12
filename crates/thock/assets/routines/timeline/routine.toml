@@ -1,7 +1,7 @@
 schema  = 2
 id      = "timeline"
 name    = "Daily & Weekly"
-version = 13
+version = 14
 summary = "Daily & weekly rhythm — weekly review and a progress dashboard."
 icon    = "clock"
 doc     = "routines/timeline/Timeline.md"
@@ -74,7 +74,7 @@ id      = "week-review"
 name    = "Week Review"
 file    = "routines/timeline/skills/week-review.md"
 summary = "Aggregate the week's notes into a review by area, append it, feed the dashboard."
-reads   = ["daily/**", "weekly/**", "backlog.md", "profile.md", "memory/**", "routines/timeline/sources.md", "the sources it lists"]
+reads   = ["daily/**", "weekly/**", "backlog.md", "profile.md", "memory/**", "routines/timeline/sources.md", "the sources it lists", "health/timeline/** (with the Health Routine)"]
 writes  = ["weekly/<week>.md (append)", "weekly/site/data.js (append)", "backlog.md (append)", "memory/** (rewrite)"]
 
 [[skill]]
@@ -82,8 +82,8 @@ id      = "wrap-today"
 name    = "Wrap Today"
 file    = "routines/timeline/skills/wrap-today.md"
 summary = "Close out today's note: tasks, recent context, and whatever your profile allows, appended as a daily closure."
-reads   = ["daily/**", "backlog.md", "profile.md", "memory/**", "git:log (only if your profile allows)", "routines/timeline/sources.md"]
-writes  = ["daily/<today>.md (append)", "backlog.md (append)", "memory/** (rewrite)"]
+reads   = ["daily/**", "backlog.md", "profile.md", "memory/**", "git:log (only if your profile allows)", "routines/timeline/sources.md", "health/check-in.md, health/medications.md (with the Health Routine)"]
+writes  = ["daily/<today>.md (append; a #health tag at the end of lines, with the Health Routine)", "backlog.md (append)", "memory/** (rewrite)"]
 
 [[skill]]
 id      = "wrap-yesterday"
