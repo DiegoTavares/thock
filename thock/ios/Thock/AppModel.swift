@@ -42,6 +42,9 @@ enum AppSheet: Identifiable, Equatable {
     /// A run of prose open for editing (V37 §6, V46 §4.5): the line being
     /// edited, or `nil` for a new paragraph.
     case section(note: NoteID, section: SectionKey, editing: Int?)
+    /// The bedtime check-in for a day (V59 §11.2), on its second step after
+    /// the notification's *Nothing unusual*.
+    case healthCheckIn(day: VaultDay, stepTwo: Bool)
 
     // The id stays put while the sheet's own state moves, so a restore of
     // the sheet that is already up updates it instead of presenting again.
@@ -55,6 +58,7 @@ enum AppSheet: Identifiable, Equatable {
         case .you: return "you"
         case .calendar: return "calendar"
         case .section: return "section"
+        case .healthCheckIn: return "health"
         }
     }
 
@@ -440,7 +444,19 @@ final class AppModel {
     /// delivered ones for reminders since closed or moved.
     private func refreshAlerts() async {
         guard let session else { return }
-        await AppDelegate.notifier.refresh(alerts: session.reminderAlerts(), open: session.openReminderIdentifiers())
+        await AppDelegate.notifier.refresh(alerts: session.reminderAlerts(), open: session.openReminderIdentifiers(), health: session.healthAlert())
+        await askToRingForCheckIn()
+    }
+
+    @ObservationIgnored private var askedToRingForCheckIn = false
+
+    /// The first time the Health Routine is on the phone with a bedtime, the
+    /// phone asks to ring (V59 §11.1), as the Reminder chip does; never at
+    /// first launch, and never from the background.
+    private func askToRingForCheckIn() async {
+        guard !askedToRingForCheckIn, UIApplication.shared.applicationState == .active, session?.healthAlert() != nil else { return }
+        askedToRingForCheckIn = true
+        await askToRing()
     }
 
     /// Asked the first time the Reminder chip or Remind me… is used, never
@@ -475,6 +491,98 @@ final class AppModel {
         // after the round below, which may never finish in the background.
         await refreshAlerts()
         await syncInBackground()
+    }
+
+    // MARK: The bedtime check-in (V59 §11)
+
+    /// The notification's *Nothing unusual*, which may have launched the app
+    /// in the background: the section with no `Had:`, then the Health
+    /// import and one round, as a reminder's answer is.
+    func answerCheckInNothingUnusual() async {
+        await boot()
+        await writeNothingUnusual()
+    }
+
+    /// `answerCheckInNothingUnusual` once the notebook is open. The launch
+    /// arguments run inside the opening, so the smoke script calls this
+    /// directly.
+    private func writeNothingUnusual() async {
+        guard phase == .ready else { return }
+        guard perform({ try $0.answerNothingUnusual() }) else { return }
+        await importHealth()
+        await syncInBackground()
+    }
+
+    /// *Something…*, or a tap on the notification: the sheet, once the
+    /// app has greeted its person.
+    func openCheckInFromNotification() async {
+        await boot()
+        EntryPoint.leave(.healthCheckIn)
+        if phase == .ready, !needsGreeting {
+            takePendingEntry()
+        }
+    }
+
+    /// The sheet for today's check-in (the evening before, before 04:00),
+    /// or for the missed day the Today row offers.
+    func openCheckIn(day: VaultDay? = nil, stepTwo: Bool = false) {
+        guard phase == .ready, let session, session.hasHealthRoutine else {
+            show("The Health Routine isn't on this phone. Turn it on at your desk.", action: "")
+            return
+        }
+        sheet = .healthCheckIn(day: day ?? session.checkInDay(), stepTwo: stepTwo)
+    }
+
+    /// A check-in was saved from the sheet: Health comes in, the round runs.
+    func checkInSaved() {
+        Task {
+            await importHealth()
+            await syncInBackground()
+        }
+    }
+
+    /// After a *Nothing unusual* from the notification, the next time the
+    /// app is opened asks what was had and taken, once.
+    private func offerStepTwo() {
+        guard sheet == nil, let day = session?.takeStepTwoOffer() else { return }
+        openCheckIn(day: day, stepTwo: true)
+    }
+
+    static let health = HealthKitSource()
+
+    /// Whether this phone can read Apple Health at all, and whether the
+    /// person has been through iOS's Health sheet from Thock.
+    var healthAvailable: Bool { Self.health.isAvailable }
+
+    var healthAsked: Bool {
+        _ = revision
+        return session?.hasAskedForHealth ?? false
+    }
+
+    /// Reads Apple Health since the last time (V59 §11.3). Denied or
+    /// unavailable reads find nothing; nothing here is the person's to fix,
+    /// so a failure is logged, not shown.
+    func importHealth() async {
+        guard phase == .ready, let session, !isReadOnly else { return }
+        do {
+            try await session.importHealth(from: Self.health)
+        } catch {
+            NSLog("Thock could not import from Health: \(error)")
+        }
+    }
+
+    /// The footer of the check-in sheet and the You screen: iOS's Health
+    /// sheet, once; then the first import.
+    func connectHealth() async {
+        guard let session else { return }
+        do {
+            try await Self.health.requestAuthorization()
+        } catch {
+            NSLog("Thock could not ask for Health: \(error)")
+        }
+        session.noteHealthAsked()
+        revision += 1
+        await importHealth()
     }
 
     /// Every wake that may come while the app is in the background ends
@@ -614,6 +722,9 @@ final class AppModel {
             entryAfterUnlock = nil
             open(entry)
         }
+        if isUnlocked {
+            offerStepTwo()
+        }
     }
 
     private func ownerIsPresent() async -> Bool {
@@ -630,6 +741,8 @@ final class AppModel {
         guard phase == .ready else { return }
         revision += 1
         scheduleReminderRefresh()
+        session?.noteHealthRoutineSeen()
+        Task { await importHealth() }
         // A new day draws without a store change.
         scheduleWatchSnapshot()
         // Reopens the feed the background let go of, starting with a round;
@@ -704,7 +817,7 @@ final class AppModel {
 
     func open(_ entry: EntryPoint) {
         guard phase == .ready else { return }
-        if entry == .journal || entry == .ask, !isUnlocked {
+        if entry == .journal || entry == .ask || entry == .healthCheckIn, !isUnlocked {
             // Both show what the vault holds, so they wait.
             entryAfterUnlock = entry
             Task { await unlock() }
@@ -715,6 +828,7 @@ final class AppModel {
         case .journal: openJournal()
         case .clip: sheet = .clip
         case .ask: sheet = .ask
+        case .healthCheckIn: openCheckIn()
         }
     }
 
@@ -786,7 +900,9 @@ final class AppModel {
         case .receipts?: point.sheet = .receipts
         case .you?: point.sheet = .you
         case .calendar?: point.sheet = .calendar
-        case nil: break
+        // A check-in is a few taps; the notification or the Today row brings
+        // it back, so it is not one of the places the app returns to.
+        case .healthCheckIn?, nil: break
         }
         do {
             if point.isHome {
@@ -1109,7 +1225,7 @@ final class AppModel {
 
     /// Launch arguments for looking at a screen without tapping to it:
     /// `-thock-practice` opens the practice notebook from a fresh install,
-    /// `-thock-open <journal|idea|clip|ask|receipts|you|dock|calendar|backlog|reminders>` opens a sheet, the backlog or Reminders,
+    /// `-thock-open <journal|idea|clip|ask|checkin|receipts|you|dock|calendar|backlog|reminders>` opens a sheet, the backlog or Reminders,
     /// `-thock-day <offset>` shows another day, `-thock-week <offset>` a week,
     /// `-thock-looks <dark|light|system>` sets the appearance.
     private func applyLaunchArguments() async {
@@ -1238,6 +1354,22 @@ final class AppModel {
                     turn.sources = session.map { [$0.config.dailyPath(today)] } ?? []
                     try? store?.finishAskTurn(turn)
                 }
+            case "health-routine":
+                // The desk turns the Health Routine on (V59 §6).
+                await healthAtTheDesk()
+            case "checkin-nothing":
+                // The notification's *Nothing unusual* (V59 §11.1).
+                await writeNothingUnusual()
+            case "checkin" where parts.count >= 2:
+                // `checkin:<symptom keys>:<exposure keys>`, comma-separated:
+                // the sheet ticked and saved (V59 §11.2).
+                if let session, var form = session.checkInForm(day: session.checkInDay()) {
+                    for key in parts[1].split(separator: ",") { form.toggleSymptom(String(key)) }
+                    for key in (parts.count > 2 ? parts[2] : "").split(separator: ",") { form.toggleExposure(String(key)) }
+                    if perform({ try $0.saveCheckIn(form.entry(answered: LocalMinute(Date())), day: form.day) }) {
+                        checkInSaved()
+                    }
+                }
             case "asleep": await setDeskAwake(false)
             case "awake": await setDeskAwake(true)
             case "triage": await triageAtTheDesk()
@@ -1315,6 +1447,8 @@ final class AppModel {
             show("This phone is read-only until Thock Plus is renewed.")
         } catch VaultSessionError.reminderChanged {
             show("That reminder changed since this list was drawn. Look again.")
+        } catch let error as HealthPlacementError {
+            show("The check-in didn't save: \(error).", action: "")
         } catch {
             show("That didn't save. Try again.")
         }
@@ -1682,6 +1816,22 @@ final class AppModel {
             guard sync else { return }
             await engine?.sync()
             show("The desk added a line to today")
+        } catch {
+            show("The practice desk didn't respond.")
+        }
+    }
+
+    /// The practice desk enables the Health Routine: its manifest, the
+    /// check-in's questions and a medication.
+    func healthAtTheDesk() async {
+        guard let world else { return }
+        do {
+            try await world.desk.edit { disk in
+                disk[Health.routineManifestPath] = disk[Health.routineManifestPath] ?? "id = \"health\"\nname = \"Health\"\n"
+                disk[Health.checkInPath] = disk[Health.checkInPath] ?? "# Check-in\n\nBedtime: 21:30\n\n## Symptoms\n\n- Headache\n- Brain fog\n\n## Exposures\n\n- Alcohol\n- Late meal\n"
+                disk[Health.medicationsPath] = disk[Health.medicationsPath] ?? "# Medications\n\n## Vitamin D3\n\n- Dose: 2000 IU\n- Schedule: daily\n- Since: 2026-11-02\n"
+            }
+            await engine?.sync()
         } catch {
             show("The practice desk didn't respond.")
         }

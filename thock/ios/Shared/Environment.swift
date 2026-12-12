@@ -36,6 +36,8 @@ enum EntryPoint: String, Sendable {
     case journal
     case clip
     case ask
+    /// The bedtime check-in (V59 §11.2).
+    case healthCheckIn = "checkin"
 
     private static let key = "pending-entry"
 

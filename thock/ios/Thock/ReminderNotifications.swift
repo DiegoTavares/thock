@@ -2,9 +2,10 @@ import ThockKit
 import UIKit
 import UserNotifications
 
-/// Hands the soonest reminders to iOS and takes their answers (V45 §10.5).
-/// Which reminders, and what changed, is `ReminderSchedule`'s; this holds
-/// only the `UNUserNotificationCenter` calls.
+/// Hands the soonest reminders to iOS and takes their answers (V45 §10.5),
+/// and the bedtime check-in's repeating notification (V59 §11.1). Which
+/// reminders, and what changed, is `ReminderSchedule`'s and
+/// `HealthSchedule`'s; this holds only the `UNUserNotificationCenter` calls.
 @MainActor
 final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     private var center: UNUserNotificationCenter { .current() }
@@ -27,7 +28,16 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
             UNNotificationAction(identifier: ReminderAnswer.snooze.rawValue, title: settings.snoozeTitle, options: []),
             UNNotificationAction(identifier: ReminderAnswer.tomorrow.rawValue, title: "Tomorrow \(settings.tomorrowAt)", options: []),
         ]
-        center.setNotificationCategories([UNNotificationCategory(identifier: ReminderSchedule.category, actions: actions, intentIdentifiers: [])])
+        // The check-in's answers: Nothing unusual writes without opening the
+        // app; Something… opens the sheet.
+        let health = [
+            UNNotificationAction(identifier: HealthAnswer.nothingUnusual.rawValue, title: "Nothing unusual", options: []),
+            UNNotificationAction(identifier: HealthAnswer.something.rawValue, title: "Something…", options: [.foreground]),
+        ]
+        center.setNotificationCategories([
+            UNNotificationCategory(identifier: ReminderSchedule.category, actions: actions, intentIdentifiers: []),
+            UNNotificationCategory(identifier: HealthSchedule.category, actions: health, intentIdentifiers: []),
+        ])
     }
 
 
@@ -47,17 +57,17 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// identifier is not in `open` (the reminder closed, or moved to another
     /// due). Without permission there is nothing to hand over. Refreshes run
     /// one after another.
-    func refresh(alerts: [ReminderAlert], open: Set<String>) async {
+    func refresh(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?) async {
         let previous = refreshing
         let task = Task { @MainActor in
             await previous?.value
-            await self.apply(alerts: alerts, open: open)
+            await self.apply(alerts: alerts, open: open, health: health)
         }
         refreshing = task
         await task.value
     }
 
-    private func apply(alerts: [ReminderAlert], open: Set<String>) async {
+    private func apply(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?) async {
         let status = await authorization()
         guard status == .authorized || status == .provisional || status == .ephemeral else { return }
         let delivered = await center.deliveredNotifications().map(\.request.identifier)
@@ -73,6 +83,7 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
             let time = moment.flatMap { parts in parts.hour.flatMap { hour in parts.minute.flatMap { ClockTime(hour: hour, minute: $0) } } }
             return ReminderSchedule.Pending(identifier: request.identifier, title: request.content.title, body: request.content.body, date: date, time: time)
         }
+        await applyHealth(health, pending: pending.first { $0.identifier == HealthSchedule.identifier })
         let changes = ReminderSchedule.changes(pending: pending, wanted: alerts)
         if !changes.remove.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: changes.remove)
@@ -96,9 +107,32 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Takes back every reminder notification, for a phone that disconnected.
+    /// One repeating request at the bedtime, replaced when the time
+    /// changes and taken back when the Routine leaves or the bedtime is off.
+    private func applyHealth(_ health: HealthAlert?, pending: ReminderSchedule.Pending?) async {
+        let changes = HealthSchedule.changes(pending: pending, wanted: health)
+        if changes.remove {
+            center.removePendingNotificationRequests(withIdentifiers: [HealthSchedule.identifier])
+        }
+        guard let alert = changes.add else { return }
+        let content = UNMutableNotificationContent()
+        content.title = alert.title
+        content.body = alert.body
+        content.sound = .default
+        content.categoryIdentifier = HealthSchedule.category
+        let trigger = UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: alert.time.hour, minute: alert.time.minute), repeats: true)
+        do {
+            try await center.add(UNNotificationRequest(identifier: HealthSchedule.identifier, content: content, trigger: trigger))
+        } catch {
+            AppDelegate.model.show("The bedtime check-in couldn't be scheduled on this phone.")
+        }
+    }
+
+    /// Takes back every reminder notification and the check-in's, for a
+    /// phone that disconnected.
     func clear() async {
-        let ours = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix(ReminderSchedule.identifierPrefix) }
+        let ours = await center.pendingNotificationRequests().map(\.identifier)
+            .filter { $0.hasPrefix(ReminderSchedule.identifierPrefix) || $0 == HealthSchedule.identifier }
         center.removePendingNotificationRequests(withIdentifiers: ours)
     }
 
@@ -113,6 +147,15 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         let action = response.actionIdentifier
         let identifier = response.notification.request.identifier
         Task { @MainActor in
+            if identifier == HealthSchedule.identifier {
+                if action == HealthAnswer.nothingUnusual.rawValue {
+                    await AppDelegate.model.answerCheckInNothingUnusual()
+                } else if action == HealthAnswer.something.rawValue || action == UNNotificationDefaultActionIdentifier {
+                    await AppDelegate.model.openCheckInFromNotification()
+                }
+                completionHandler()
+                return
+            }
             guard let reminderID = ReminderSchedule.reminderID(in: identifier) else {
                 completionHandler()
                 return

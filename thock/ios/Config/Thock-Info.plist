@@ -4,6 +4,8 @@
 <dict>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Thock adds your sleep, workouts, resting heart rate, heart rate variability, steps and active energy to your notes, so your check-ins can be read beside them. It never writes to Health.</string>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

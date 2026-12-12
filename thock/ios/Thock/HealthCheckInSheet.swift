@@ -1,0 +1,206 @@
+import SwiftUI
+import ThockKit
+
+/// The bedtime check-in (V59 §11.2): anything unusual, then what was had
+/// and taken, and a note. The same two steps as the desk's sheet, drawn
+/// from the phone's copy of `health/check-in.md` and `health/medications.md`.
+struct HealthCheckInSheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    let day: VaultDay
+    let stepTwo: Bool
+    @State private var form: HealthCheckInForm?
+    @State private var error: String?
+    @State private var connecting = false
+
+    private var when: String {
+        let today = model.session?.checkInDay() ?? .today()
+        if day == today { return "today" }
+        if day.adding(days: 1) == today { return "yesterday" }
+        return "on " + day.formatted("dddd, MMM D")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SheetHeader(leading: form?.step == .hadAndTook && !stepTwo ? "Back" : "Cancel", title: form?.step == .hadAndTook ? "2 of 2" : "1 of 2",
+                        trailing: form?.step == .hadAndTook ? "Save" : "Next", trailingEnabled: form != nil,
+                        onLeading: back, onTrailing: next)
+                .padding(.bottom, 8)
+            if let form {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        Text(form.step == .symptoms ? "Anything unusual \(when)?" : "What did you have and take?")
+                            .font(Theme.serif(26, style: .title2))
+                            .foregroundStyle(Theme.ink)
+                        if form.step == .symptoms {
+                            Button("No, nothing unusual") {
+                                self.form?.answerNothingUnusual()
+                            }
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Theme.amber)
+                            rows(form.symptoms.map { ($0.key, $0.label) }, ticked: form.tickedSymptoms) { self.form?.toggleSymptom($0) }
+                        } else {
+                            rows(form.exposures.map { ($0.key, $0.label) }, ticked: form.tickedExposures) { self.form?.toggleExposure($0) }
+                            rows(form.medications.map { ($0.key, "\($0.name) taken") }, ticked: form.tickedMedications) { self.form?.toggleMedication($0) }
+                        }
+                        TextField("A note, if you want one", text: Binding(get: { self.form?.note ?? "" }, set: { self.form?.note = $0 }))
+                            .font(.system(size: 16))
+                            .foregroundStyle(Theme.ink)
+                            .padding(.vertical, 11)
+                            .padding(.horizontal, 14)
+                            .background(Theme.ground, in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.rule, lineWidth: 1))
+                            .submitLabel(form.step == .hadAndTook ? .done : .next)
+                            .onSubmit(next)
+                        if let error {
+                            Text(error)
+                                .font(.system(size: 14))
+                                .foregroundStyle(Theme.warn)
+                        }
+                        footer
+                    }
+                    .padding(.bottom, 24)
+                }
+            } else {
+                Text("The Health Routine isn't on this phone. Turn it on at your desk.")
+                    .font(.system(size: 16))
+                    .foregroundStyle(Theme.dim)
+                    .padding(.top, 12)
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 20)
+        .onAppear {
+            guard form == nil, var loaded = model.session?.checkInForm(day: day) else { return }
+            if stepTwo {
+                loaded.step = .hadAndTook
+            }
+            form = loaded
+        }
+    }
+
+    /// "Add sleep and exercise from Health": once, where Health exists.
+    @ViewBuilder private var footer: some View {
+        if model.healthAvailable, !model.healthAsked {
+            VStack(alignment: .leading, spacing: 4) {
+                Hairline()
+                Button {
+                    connecting = true
+                    Task {
+                        await model.connectHealth()
+                        connecting = false
+                    }
+                } label: {
+                    Text("Add sleep and exercise from Health")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Theme.amber)
+                }
+                .disabled(connecting)
+                .padding(.top, 8)
+                Text("Thock reads your nights, workouts and daily figures into your notes. It never writes to Health.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.dim)
+            }
+        }
+    }
+
+    private func rows(_ items: [(key: String, label: String)], ticked: Set<String>, toggle: @escaping (String) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(items, id: \.key) { item in
+                Button {
+                    toggle(item.key)
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: ticked.contains(item.key) ? "checkmark.circle.fill" : "circle")
+                            .font(.system(size: 20))
+                            .foregroundStyle(ticked.contains(item.key) ? Theme.amber : Theme.dim)
+                        Text(item.label)
+                            .font(.system(size: 17))
+                            .foregroundStyle(Theme.ink)
+                        Spacer()
+                    }
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(ticked.contains(item.key) ? .isSelected : [])
+            }
+        }
+    }
+
+    private func back() {
+        if form?.step == .hadAndTook, !stepTwo {
+            form?.step = .symptoms
+        } else {
+            dismiss()
+        }
+    }
+
+    private func next() {
+        guard let form else { return }
+        if form.step == .symptoms {
+            self.form?.step = .hadAndTook
+            return
+        }
+        guard let session = model.session else { return }
+        do {
+            try session.saveCheckIn(form.entry(answered: LocalMinute(Date())), day: day)
+            model.checkInSaved()
+            dismiss()
+        } catch let placement as HealthPlacementError {
+            error = "Couldn't save the check-in: \(placement)."
+        } catch VaultSessionError.readOnly {
+            error = "This phone is read-only until Thock Plus is renewed."
+        } catch {
+            self.error = "Couldn't save the check-in. Try again."
+        }
+    }
+}
+
+/// The check-in on the Today canvas (V59 §11.2): from bedtime until
+/// answered, and the missed day once.
+struct HealthRowOnToday: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let _ = model.revision
+        if let offer = model.session?.checkInOffer() {
+            Button {
+                if offer.kind == .missed {
+                    model.session?.dismissMissedCheckIn(offer.day)
+                }
+                model.openCheckIn(day: offer.day)
+            } label: {
+                VStack(alignment: .leading, spacing: 0) {
+                    Hairline()
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("CHECK-IN")
+                            .font(Theme.label())
+                            .tracking(1.1)
+                            .foregroundStyle(Theme.dim)
+                        Spacer()
+                        Text(offer.kind == .tonight ? "How was today?" : "Check in for yesterday?")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.amber)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.dim)
+                    }
+                    .padding(.top, 10)
+                    .padding(.bottom, 2)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                if offer.kind == .missed {
+                    Button("Not now") {
+                        model.session?.dismissMissedCheckIn(offer.day)
+                        model.revision += 1
+                    }
+                }
+            }
+            .accessibilityLabel(offer.kind == .tonight ? "Check-in, how was today?" : "Check in for yesterday")
+        }
+    }
+}
