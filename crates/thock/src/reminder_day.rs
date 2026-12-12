@@ -98,7 +98,7 @@ impl DayReminder {
     /// the copy in another note stays behind the wall (V59 §10).
     fn mirror_text(&self) -> String {
         let text = mirror_text(&self.text);
-        if self.walled {
+        if self.walled && !thock_bridge::carries_health_tag(&text) {
             format!("{text} #health")
         } else {
             text
@@ -1248,6 +1248,19 @@ mod tests {
             "{applied}"
         );
         assert!(!thock_bridge::HealthWall::note(&applied).contains("migraine"));
+        // A home line that already carries the tag isn't tagged twice.
+        let mut tagged = open(
+            "8e4f66b2d1a3",
+            "daily/2026-10-20.md",
+            "Refill the pills #health",
+            at(10, 21, 16, 0),
+        );
+        tagged.walled = true;
+        let (applied, _) = run(note, std::slice::from_ref(&tagged));
+        assert!(
+            applied.contains("- [ ] 16:00 Refill the pills #health · [[daily/2026-10-20]]"),
+            "{applied}"
+        );
     }
 
     #[test]

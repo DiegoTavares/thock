@@ -373,12 +373,17 @@ impl HealthPrompt {
         let pending_day = self.pending.as_ref().map(|shown| shown.ask.day());
         let first = !self.checked_once;
         self.checked_once = true;
-        let waiting = pending_day.is_some();
-        let want_missed = !waiting
+        // A morning offer left on screen never holds back the evening's
+        // question: at bedtime it gives way to it.
+        let waiting_on_bedtime = matches!(
+            self.pending.as_ref().map(|shown| shown.ask),
+            Some(Ask::Bedtime(_))
+        );
+        let want_missed = pending_day.is_none()
             && !self.ledger.offered.contains(&yesterday)
             && (first || now.time() >= MORNING)
             && enabled_by(&vault, yesterday);
-        let want_bedtime = !waiting && !self.ledger.shown.contains(&today);
+        let want_bedtime = !waiting_on_bedtime && !self.ledger.shown.contains(&today);
         if !want_missed && !want_bedtime && pending_day.is_none() {
             return;
         }
@@ -503,6 +508,18 @@ impl HealthPrompt {
         else {
             return false;
         };
+        // A prompt still on screen gives way: in this workspace the new
+        // notification replaces it (same id), so it must not be dismissed
+        // after; in another workspace it is put away there.
+        let replaces_in_place = self
+            .pending
+            .as_ref()
+            .is_some_and(|shown| shown.workspace == workspace.downgrade());
+        if replaces_in_place {
+            self.pending = None;
+        } else {
+            self.clear_pending(cx);
+        }
         let mut notification = None;
         workspace.update(cx, |workspace, cx| {
             workspace.show_notification(notification_id(), cx, |cx| {
@@ -1009,6 +1026,26 @@ mod tests {
         });
         advance(&mut setup, 2);
         assert_eq!(asking(&mut setup), Some(Ask::MissedDay(day("2026-12-11"))));
+    }
+
+    #[gpui::test]
+    async fn an_ignored_morning_offer_gives_way_to_bedtime(cx: &mut TestAppContext) {
+        start(cx, "2026-12-12 09:00", false);
+        let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 1);
+        assert_eq!(asking(&mut setup), Some(Ask::MissedDay(day("2026-12-11"))));
+        cx.update(|cx| {
+            TestClock::install(at("2026-12-12 21:31"), cx);
+        });
+        advance(&mut setup, 2);
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-12"))));
+        // The morning offer isn't back the next minute, nor later that night.
+        advance(&mut setup, 5);
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-12"))));
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-z");
+        advance(&mut setup, 5);
+        assert_eq!(asking(&mut setup), None);
     }
 
     #[gpui::test]

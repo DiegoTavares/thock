@@ -2591,6 +2591,25 @@ mod tests {
     }
 
     #[test]
+    fn installing_health_records_the_day_the_timeline_starts_from() {
+        let root = tempfile::tempdir().unwrap();
+        crate::vault::scaffold_vault(root.path()).unwrap();
+        install_routine(root.path(), HEALTH_ROUTINE_ID).unwrap();
+        let VaultStatus::Valid(vault) = Vault::detect(root.path()) else {
+            panic!("not a vault");
+        };
+        let entry = vault
+            .config
+            .routines
+            .installed
+            .iter()
+            .find(|entry| entry.id == HEALTH_ROUTINE_ID)
+            .expect("Health is registered");
+        assert!(entry.enabled);
+        assert!(entry.onboarding_installed_at.is_some());
+    }
+
+    #[test]
     fn health_is_not_installed_in_a_new_vault() {
         let root = tempfile::tempdir().unwrap();
         crate::vault::scaffold_vault(root.path()).unwrap();

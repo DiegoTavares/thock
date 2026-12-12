@@ -414,6 +414,23 @@ fn before_agent_section(document: &Document) -> Option<Anchor> {
     let agent = headings
         .iter()
         .find(|heading| heading.level == 1 && heading.index != first_row)?;
+    // When the last thing before the closure is a block the rules can't
+    // anchor on (a fence, a comment), an anchor above it would pull the
+    // person's block into the check-in's section: go to the end instead.
+    let protected = document.protected();
+    let last_content = (0..agent.index).rev().find(|index| {
+        document
+            .lines
+            .get(*index)
+            .is_some_and(|line| !line.is_blank())
+    })?;
+    let in_comment = document
+        .lines
+        .get(last_content)
+        .is_some_and(|line| line.text.trim_end().ends_with("-->"));
+    if protected.get(last_content).copied().unwrap_or(false) || in_comment {
+        return None;
+    }
     let named = |text: &str| !normalize_line(text).is_empty();
     let candidates: Vec<(usize, &str)> = document
         .matchable(&document.whole())

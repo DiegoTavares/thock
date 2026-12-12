@@ -254,8 +254,9 @@ each answer.
 - The check-in owns only a **level-2** `## Health`. A `Health` heading at another level (a
   `### Health` inside the journal) is the person's prose and is never read or rewritten. When a note
   has only such a heading, the check-in's section is added by a whole-note `append` anchored on the
-  last line before `# Daily Closure` (at the end when there is none), because a write naming
-  `Health` would otherwise land in the person's section.
+  last line before `# Daily Closure` (at the end when there is none, or when that line is inside a
+  fence or ends a comment, which an anchor above would pull into the check-in's section), because a
+  write naming `Health` would otherwise land in the person's section.
 - Values are read as keys (`Headache, Brain fog` reads as `headache, brain-fog`).
 - Everything else in the section (`- Asked:` lines, prose, a subsection, a fenced block) is kept
   as one block below the known lines, after one blank line, with its own blank lines as written.
@@ -467,7 +468,8 @@ Routine's manifest goes to version 14 for the new reads and writes.
 - An in-window prompt never waits forever: each check puts it away (wherever it shows) when its
   day has passed, its day got a check-in some other way, or it went away on its own (window
   closed, notifications cleared), so later prompts still come. Answered from any window, it is
-  dismissed where it shows.
+  dismissed where it shows. A morning offer left on screen never holds back the bedtime question:
+  at bedtime it is replaced by it.
 - "Has a check-in" reads the day's note through its open editor when it has one, so an answer not
   saved yet counts (the sheet's pre-fill does the same).
 - When both are due, the missed day is asked first; the bedtime prompt follows on a later tick.
@@ -549,10 +551,12 @@ tool:
     continuation lines and children (a later paragraph of a loose item takes the item), or its
     paragraph. A tagged child leaves its untagged parent; `Health.md` tells the person to tag
     the parent.
-  - A note whose front matter `tags` (or `tag`) names `health` or a tag below it is walled whole:
-    not indexed, and `read` answers as for a missing note, like a walled path.
+  - A note whose front matter `tags` (or `tag`) names `health` or a tag below it, as a scalar, a
+    list, or a flow list over one or several lines, is walled whole: not indexed, and `read`
+    answers as for a missing note, like a walled path.
   - A reminder whose home line is walled (in a Health section, a walled note, under `health/`)
-    is mirrored into its day with `#health` after its words, so the copy is walled too.
+    is mirrored into its day with `#health` after its words (once: a home line that already
+    carries the tag isn't tagged again), so the copy is walled too.
   - Paths compare without case and without invisible characters, and `read` (tool and resource)
     resolves links inside the vault before deciding, so a link into `health/` answers as missing.
     A walled `read` answers with the missing-note sentence.

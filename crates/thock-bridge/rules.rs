@@ -137,8 +137,17 @@ impl HealthWall {
             return false;
         }
         let mut in_tags = false;
+        // Inside a flow list spread over several lines (`tags: [` … `]`).
+        let mut in_flow = false;
         let mut values: Vec<String> = Vec::new();
         for line in lines {
+            if in_flow {
+                let item = line.trim();
+                in_flow = !item.contains(']');
+                let item = item.trim_end_matches(']').trim_end_matches(',');
+                values.extend(item.split([',', ' ']).map(str::to_string));
+                continue;
+            }
             if line == "---" || line == "..." {
                 return values.iter().any(|value| {
                     let value = value.trim().trim_matches(|c| c == '"' || c == '\'');
@@ -158,9 +167,11 @@ impl HealthWall {
                 continue;
             };
             if matches!(key.trim().to_lowercase().as_str(), "tags" | "tag") {
-                let value = value.trim().trim_start_matches('[').trim_end_matches(']');
+                let value = value.trim();
+                in_flow = value.starts_with('[') && !value.contains(']');
+                let value = value.trim_start_matches('[').trim_end_matches(']');
                 if value.is_empty() {
-                    in_tags = true;
+                    in_tags = !in_flow;
                 } else {
                     values.extend(value.split([',', ' ']).map(str::to_string));
                 }
@@ -1467,6 +1478,8 @@ mod tests {
             "---\ntitle: x\ntags:\n  - work\n  - Health/sleep\n---\nbody\n",
             "---\ntag: \"#health\"\n---\nbody\n",
             "---\ntags: health journal\n---\nbody\n",
+            "---\ntags: [\n  work,\n  health\n]\n---\nbody\n",
+            "---\ntags: [work,\n  health]\n---\nbody\n",
         ] {
             assert!(HealthWall::hides_note(note), "{note:?}");
             assert_eq!(HealthWall::note(note), "", "{note:?}");
@@ -1476,6 +1489,7 @@ mod tests {
             "---\ntitle: health\n---\nbody\n",
             "tags: [health]\n",
             "---\ntags: [health]\nno closing line\n",
+            "---\ntags: [\n  work\n]\ntitle: health\n---\nbody\n",
         ] {
             assert!(!HealthWall::hides_note(note), "{note:?}");
         }

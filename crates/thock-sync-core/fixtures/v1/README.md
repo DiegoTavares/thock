@@ -275,7 +275,9 @@ The rules as the vectors pin them:
   reach, the write is an `append` with heading `null` of `["", "## Health", …lines]`. When the note
   has a level-1 heading after its first (`# Daily Closure`), the append carries an `after` anchor:
   the last line with words before that heading (its hash, and its ordinal among lines with that
-  hash), so the section lands right before the closure. Otherwise it goes at the end of the note. The placed note is read back; when the section isn't found there (it landed inside a
+  hash), so the section lands right before the closure. Otherwise it goes at the end of the note,
+  and so it does when the last non-blank line before the closure is inside a fence or ends a
+  comment, which an anchor above would pull into the check-in's section. The placed note is read back; when the section isn't found there (it landed inside a
   code fence that never closes), both functions refuse with the line that fence opens on.
 - A log line is `- YYYY-MM-DD <kind> …` with an optional trailing `<!--hk:<marker>-->` (a non-empty
   marker). `sleep HH:MM–HH:MM` (en dash; `-` also read) then name/duration pairs, `asleep`
