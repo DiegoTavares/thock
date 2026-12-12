@@ -323,6 +323,17 @@ pub fn check_in_day(now: NaiveDateTime) -> NaiveDate {
     }
 }
 
+/// When the bedtime prompt for the check-in `day` is due: `time` on that day,
+/// or on the next calendar day when it is before 04:00 (a bedtime past
+/// midnight belongs to the evening before).
+pub fn bedtime_on(day: NaiveDate, time: NaiveTime) -> NaiveDateTime {
+    if time.hour() < DAY_ROLLOVER_HOUR {
+        (day + Duration::days(1)).and_time(time)
+    } else {
+        day.and_time(time)
+    }
+}
+
 /// The first answer of a check-in (§6.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckIn {

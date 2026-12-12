@@ -208,6 +208,8 @@ medications [{name, text, medications}]            parse_medications(text): each
 expected    [{name, text, day, active, expected}]  the keys of the medications in text that are
                                                    active / expected on day, in file order
 rollover    [{now, day}]                           check_in_day(now)
+bedtime     [{day, bedtime, due}]                  bedtime_on(day, bedtime): when that check-in day's
+                                                   prompt is due
 sections    [{name, note, versions, entry}]        health_section_versions(note) count (0 when the
                                                    note has no ## Health) and parse_health_section(note)
 build       [{name, note, seed, entry, lines,      health_section_lines(entry) = lines;
@@ -242,7 +244,8 @@ The rules as the vectors pin them:
   is not a real `YYYY-MM-DD` is absent. A second medication with the same key is dropped.
 - Active on a day: `since <= day <= until`, each bound only when present. Expected: active and the
   schedule includes the weekday; `as needed` is never expected.
-- `check_in_day` is the previous calendar day before 04:00.
+- `check_in_day` is the previous calendar day before 04:00. A bedtime before 04:00 falls on the
+  calendar day after its check-in day (`Bedtime: 00:30` on the 11th is due at 00:30 on the 12th).
 - The `## Health` section is the first **level-2** heading among those a write naming `Health`
   matches (§7.2's resolution: exact text, then heading key), from its heading to the next heading of
   the same or higher level, trailing blank lines and a closing rule excluded. A `Health` heading at

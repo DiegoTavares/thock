@@ -3,8 +3,9 @@
 //! notifier's 60-second clock: at bedtime, when today has no check-in, it asks
 //! *How was today?* once; the next day, when yesterday went unanswered, it
 //! offers *Check in for yesterday?* once. Through an OS notification where
-//! Thock has them, otherwise in the active window. What was asked is kept in
-//! the key-value store, never in the vault.
+//! Thock has them, otherwise a notification in the active window that never
+//! takes focus. What was asked is kept in the key-value store, never in the
+//! vault.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -12,34 +13,41 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use chrono::{Duration as Days, NaiveDate, NaiveDateTime, NaiveTime};
+use chrono::{Duration as Days, Local, NaiveDate, NaiveDateTime, NaiveTime};
 use db::kvp::KeyValueStore;
 use fs::Fs;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, DismissEvent, Entity, EventEmitter,
+    AnyWindowHandle, App, AppContext as _, Context, DismissEvent, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, Global, Render, SharedString, SystemNotification,
     SystemNotificationAction, SystemNotificationResponse, Task, WeakEntity, Window, actions,
     prelude::*,
 };
-use menu::{Cancel, Confirm};
 use serde::{Deserialize, Serialize};
-use thock_sync_core::{Bedtime, CHECK_IN_PATH, check_in_day, parse_check_in, parse_health_section};
+use thock_sync_core::{
+    Bedtime, CHECK_IN_PATH, bedtime_on, check_in_day, parse_check_in, parse_health_section,
+};
 use ui::prelude::*;
 use util::ResultExt as _;
-use workspace::{ModalView, Workspace};
+use workspace::Workspace;
+use workspace::notifications::{Notification, NotificationId, SuppressEvent};
 
 use crate::health_check_in::{Opening, open_check_in_on};
 use crate::health_timeline::health_enabled;
 use crate::notes::NoteKind;
 use crate::reminders::ReminderClock;
+use crate::routines::HEALTH_ROUTINE_ID;
 use crate::tag_service::{self, TagService};
 use crate::vault::Vault;
 
 actions!(
     thock,
     [
-        /// Answer the health prompt with "nothing unusual".
+        /// Answer the health prompt: something was unusual, so open the check-in.
+        HealthPromptSomething,
+        /// Answer the health prompt with "nothing unusual", then say what you had and took.
         HealthPromptNothingUnusual,
+        /// Put the health prompt away; it won't ask again for that day.
+        HealthPromptLater,
     ]
 );
 
@@ -53,7 +61,6 @@ const ACTION_SOMETHING: &str = "something";
 const ACTION_LATER: &str = "later";
 /// Days the ledger remembers.
 const LEDGER_DAYS: i64 = 14;
-const KEY_CONTEXT: &str = "ThockHealthPrompt";
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, window, cx| {
@@ -64,23 +71,85 @@ pub fn init(cx: &mut App) {
         if !project.read(cx).is_local() {
             return;
         }
-        let Some(tags) = tag_service::service_for_project(&project, cx) else {
-            return;
-        };
         let handle = window.window_handle();
+        attach_workspace(cx.weak_entity(), &project, handle, cx);
+        // A vault folder added to the window later gets its prompt then.
+        cx.subscribe(&project, move |_, project, event, cx| {
+            if matches!(event, project::Event::WorktreeAdded(_)) {
+                attach_workspace(cx.weak_entity(), &project, handle, cx);
+            }
+        })
+        .detach();
         let workspace_id = cx.entity_id();
-        let prompt = HealthPrompt::attach(&tags, cx.weak_entity(), handle, cx);
-        cx.default_global::<GlobalPrompts>()
-            .by_workspace
-            .insert(workspace_id, prompt);
         cx.on_release(move |_, cx| {
             cx.default_global::<GlobalPrompts>()
                 .by_workspace
                 .remove(&workspace_id);
         })
         .detach();
+
+        workspace.register_action(|workspace, _: &HealthPromptSomething, window, cx| {
+            answer_in_workspace(workspace, Opening::Ask, window, cx);
+        });
+        workspace.register_action(|workspace, _: &HealthPromptNothingUnusual, window, cx| {
+            answer_in_workspace(workspace, Opening::NothingUnusual, window, cx);
+        });
+        workspace.register_action(|workspace, _: &HealthPromptLater, _, cx| {
+            if let Some(prompt) = prompt_for_workspace(cx.entity_id(), cx) {
+                prompt.update(cx, |prompt, cx| prompt.take_pending(cx));
+            }
+            workspace.dismiss_notification(&notification_id(), cx);
+        });
     })
     .detach();
+}
+
+fn attach_workspace(
+    workspace: WeakEntity<Workspace>,
+    project: &Entity<project::Project>,
+    handle: AnyWindowHandle,
+    cx: &mut App,
+) {
+    let workspace_id = workspace.entity_id();
+    if prompt_for_workspace(workspace_id, cx).is_some() {
+        return;
+    }
+    let Some(tags) = tag_service::service_for_project(project, cx) else {
+        return;
+    };
+    let prompt = HealthPrompt::attach(&tags, workspace, handle, cx);
+    cx.default_global::<GlobalPrompts>()
+        .by_workspace
+        .insert(workspace_id, prompt);
+}
+
+fn prompt_for_workspace(workspace_id: EntityId, cx: &App) -> Option<Entity<HealthPrompt>> {
+    cx.try_global::<GlobalPrompts>()?
+        .by_workspace
+        .get(&workspace_id)
+        .cloned()
+}
+
+fn notification_id() -> NotificationId {
+    NotificationId::unique::<HealthPromptNotification>()
+}
+
+/// Answers the prompt shown in this workspace, if there is one.
+fn answer_in_workspace(
+    workspace: &mut Workspace,
+    opening: Opening,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(prompt) = prompt_for_workspace(cx.entity_id(), cx) else {
+        return;
+    };
+    let pending = prompt.update(cx, |prompt, cx| prompt.take_pending(cx));
+    workspace.dismiss_notification(&notification_id(), cx);
+    let Some((ask, vault)) = pending else {
+        return;
+    };
+    open_check_in_on(workspace, vault, ask.day(), opening, window, cx);
 }
 
 /// What is being asked.
@@ -159,11 +228,14 @@ impl Ledger {
     }
 }
 
-/// What a check needs to decide, read from the vault.
+/// What one check found, after reading only what it needed.
 struct Reading {
-    bedtime: Bedtime,
-    today_answered: bool,
-    yesterday_answered: bool,
+    /// The missed day is unanswered and may be offered.
+    missed: bool,
+    /// The missed day turned out answered.
+    missed_answered: bool,
+    /// Bedtime has come and today is unanswered.
+    bedtime: bool,
 }
 
 #[derive(Default)]
@@ -171,7 +243,7 @@ struct GlobalPrompts {
     /// One prompt per canonical vault root, so two windows ask once.
     by_vault: HashMap<PathBuf, WeakEntity<HealthPrompt>>,
     /// The strong handles, one per workspace on the vault.
-    by_workspace: HashMap<gpui::EntityId, Entity<HealthPrompt>>,
+    by_workspace: HashMap<EntityId, Entity<HealthPrompt>>,
 }
 
 impl Global for GlobalPrompts {}
@@ -185,6 +257,10 @@ pub struct HealthPrompt {
     ledger: Ledger,
     /// Whether the first check since the vault opened has run.
     checked_once: bool,
+    /// The in-window prompt waiting for an answer.
+    pending: Option<Ask>,
+    /// The last read failure shown, so it is shown once.
+    error: Option<String>,
     reading: Option<Task<()>>,
     wake: Option<Task<()>>,
 }
@@ -219,6 +295,8 @@ impl HealthPrompt {
                 store_key,
                 ledger,
                 checked_once: false,
+                pending: None,
+                error: None,
                 reading: None,
                 wake: None,
             };
@@ -235,12 +313,18 @@ impl HealthPrompt {
         Some(self.tags.upgrade()?.read(cx).vault().clone())
     }
 
+    /// Takes the in-window prompt's question, with the vault to answer in.
+    fn take_pending(&mut self, cx: &mut Context<Self>) -> Option<(Ask, Vault)> {
+        let ask = self.pending.take()?;
+        Some((ask, self.vault(cx)?))
+    }
+
     fn check(&mut self, cx: &mut Context<Self>) {
         self.wake = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CHECK_INTERVAL).await;
             this.update(cx, |this, cx| this.check(cx)).log_err();
         }));
-        if self.reading.is_some() {
+        if self.reading.is_some() || self.pending.is_some() {
             return;
         }
         let Some(vault) = self.vault(cx).filter(health_enabled) else {
@@ -251,8 +335,9 @@ impl HealthPrompt {
         let yesterday = today - Days::days(1);
         let first = !self.checked_once;
         self.checked_once = true;
-        let want_missed =
-            !self.ledger.offered.contains(&yesterday) && (first || now.time() >= MORNING);
+        let want_missed = !self.ledger.offered.contains(&yesterday)
+            && (first || now.time() >= MORNING)
+            && enabled_by(&vault, yesterday);
         let want_bedtime = !self.ledger.shown.contains(&today);
         if !want_missed && !want_bedtime {
             return;
@@ -260,50 +345,64 @@ impl HealthPrompt {
         let Some(fs) = self.fs.clone() else {
             return;
         };
-        let read = cx.background_spawn(async move { read(&fs, &vault, today).await });
+        let read = cx.background_spawn(async move {
+            read(&fs, &vault, now, today, want_missed, want_bedtime).await
+        });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let reading = read.await;
             this.update(cx, |this, cx| {
                 this.reading = None;
                 match reading {
-                    Ok(reading) => this.decide(reading, now, want_missed, want_bedtime, cx),
-                    Err(error) => log::error!("Thock: health prompt: {error:#}"),
+                    Ok(reading) => {
+                        this.error = None;
+                        this.decide(reading, today, cx);
+                    }
+                    Err(error) => this.show_error(format!("{error:#}"), cx),
                 }
             })
             .log_err();
         }));
     }
 
-    fn decide(
-        &mut self,
-        reading: Reading,
-        now: NaiveDateTime,
-        want_missed: bool,
-        want_bedtime: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let today = check_in_day(now);
+    fn decide(&mut self, reading: Reading, today: NaiveDate, cx: &mut Context<Self>) {
         let yesterday = today - Days::days(1);
-        if want_missed {
-            if reading.yesterday_answered {
-                self.ledger.record(Ask::MissedDay(yesterday));
-                self.save(cx);
-            } else if self.deliver(Ask::MissedDay(yesterday), cx) {
-                return;
-            }
+        if reading.missed_answered {
+            self.ledger.record(Ask::MissedDay(yesterday));
+            self.save(cx);
         }
-        let due = match reading.bedtime {
-            Bedtime::At(time) => now >= today.and_time(time),
-            Bedtime::Off => false,
-        };
-        if want_bedtime && due && !reading.today_answered {
+        if reading.missed && self.deliver(Ask::MissedDay(yesterday), cx) {
+            return;
+        }
+        if reading.bedtime {
             self.deliver(Ask::Bedtime(today), cx);
         }
     }
 
-    /// Asks, and records it when it was shown. A prompt that has no OS
-    /// notification waits until Thock is the active window and no other
-    /// sheet is open.
+    /// A read the prompt can't do (a `check-in.md` that isn't text) is shown
+    /// once, not every minute.
+    fn show_error(&mut self, error: String, cx: &mut Context<Self>) {
+        if self.error.as_ref() == Some(&error) {
+            return;
+        }
+        log::error!("Thock: health prompt: {error}");
+        self.error = Some(error.clone());
+        let workspace = self
+            .workspaces
+            .iter()
+            .rev()
+            .find_map(|(workspace, _)| workspace.upgrade());
+        if let Some(workspace) = workspace {
+            workspace.update(cx, |workspace, cx| {
+                workspace.show_error(
+                    format!("Couldn't check for the health check-in: {error}"),
+                    cx,
+                );
+            });
+        }
+    }
+
+    /// Asks, and records it when it was shown. Without an OS notification
+    /// the prompt waits until Thock is the active window.
     fn deliver(&mut self, ask: Ask, cx: &mut Context<Self>) -> bool {
         let shown = if crate::reminder_notifier::os_notifications_available(cx) {
             cx.show_system_notification(notification(ask, &self.root));
@@ -324,33 +423,21 @@ impl HealthPrompt {
         let Some(active) = cx.active_window() else {
             return false;
         };
-        let Some((workspace, handle)) = self
+        let Some(workspace) = self
             .workspaces
             .iter()
             .find(|(_, handle)| *handle == active)
-            .cloned()
+            .and_then(|(workspace, _)| workspace.upgrade())
         else {
             return false;
         };
-        let Some(vault) = self.vault(cx) else {
-            return false;
-        };
-        handle
-            .update(cx, |_, window, cx| {
-                workspace
-                    .update(cx, |workspace, cx| {
-                        if workspace.has_active_modal(window, cx) {
-                            return false;
-                        }
-                        let target = cx.weak_entity();
-                        workspace.toggle_modal(window, cx, |_, cx| {
-                            HealthPromptBanner::new(ask, vault, target, cx)
-                        });
-                        true
-                    })
-                    .unwrap_or(false)
-            })
-            .unwrap_or(false)
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_notification(notification_id(), cx, |cx| {
+                cx.new(|cx| HealthPromptNotification::new(ask, cx))
+            });
+        });
+        self.pending = Some(ask);
+        true
     }
 
     fn save(&self, cx: &mut Context<Self>) {
@@ -363,7 +450,7 @@ impl HealthPrompt {
             .detach_and_log_err(cx);
     }
 
-    /// Handles an answer to one of this vault's notifications.
+    /// Handles an answer to one of this vault's OS notifications.
     fn answer(&mut self, response: &SystemNotificationResponse, cx: &mut Context<Self>) -> bool {
         let Some(ask) = parse_tag(&response.tag, &self.root) else {
             return false;
@@ -395,7 +482,21 @@ impl HealthPrompt {
     }
 }
 
-/// Routes a notification answer to the prompt whose vault it belongs to.
+/// Whether the Health Routine was enabled by `day`, so a day before it
+/// existed is never offered. A Routine with no recorded date counts as
+/// enabled.
+fn enabled_by(vault: &Vault, day: NaiveDate) -> bool {
+    vault
+        .config
+        .routines
+        .installed
+        .iter()
+        .find(|entry| entry.id == HEALTH_ROUTINE_ID)
+        .and_then(|entry| entry.onboarding_installed_at)
+        .is_none_or(|installed| installed.with_timezone(&Local).date_naive() <= day)
+}
+
+/// Routes an OS notification answer to the prompt whose vault it belongs to.
 /// Returns whether one took it.
 pub fn answer(response: &SystemNotificationResponse, cx: &mut App) -> bool {
     if !response.tag.starts_with(TAG_PREFIX) {
@@ -475,107 +576,92 @@ async fn answered(fs: &Arc<dyn Fs>, vault: &Vault, day: NaiveDate) -> Result<boo
     Ok(parse_health_section(&text).is_some_and(|entry| entry.check_in.is_some()))
 }
 
-async fn read(fs: &Arc<dyn Fs>, vault: &Vault, today: NaiveDate) -> Result<Reading> {
-    let check_in = vault.root.join(CHECK_IN_PATH);
-    let bedtime = if fs.is_file(&check_in).await {
-        parse_check_in(&fs.load(&check_in).await?).bedtime
-    } else {
-        Bedtime::default()
+/// Reads only what a decision needs: yesterday's note for the missed day,
+/// `check-in.md` for the bedtime, and today's note only once bedtime has come.
+async fn read(
+    fs: &Arc<dyn Fs>,
+    vault: &Vault,
+    now: NaiveDateTime,
+    today: NaiveDate,
+    want_missed: bool,
+    want_bedtime: bool,
+) -> Result<Reading> {
+    let mut reading = Reading {
+        missed: false,
+        missed_answered: false,
+        bedtime: false,
     };
-    Ok(Reading {
-        bedtime,
-        today_answered: answered(fs, vault, today).await?,
-        yesterday_answered: answered(fs, vault, today - Days::days(1)).await?,
-    })
+    if want_missed {
+        let answered = answered(fs, vault, today - Days::days(1)).await?;
+        reading.missed = !answered;
+        reading.missed_answered = answered;
+    }
+    if want_bedtime {
+        let check_in = vault.root.join(CHECK_IN_PATH);
+        let bedtime = if fs.is_file(&check_in).await {
+            let text = fs
+                .load(&check_in)
+                .await
+                .with_context(|| format!("reading {CHECK_IN_PATH}"))?;
+            parse_check_in(&text).bedtime
+        } else {
+            Bedtime::default()
+        };
+        let due = match bedtime {
+            Bedtime::At(time) => now >= bedtime_on(today, time),
+            Bedtime::Off => false,
+        };
+        reading.bedtime = due && !answered(fs, vault, today).await?;
+    }
+    Ok(reading)
 }
 
-/// The in-app prompt, for a desk without OS notifications: the same three
-/// answers as the notification.
-pub struct HealthPromptBanner {
+/// The in-window prompt, for a desk without OS notifications: a workspace
+/// notification that never takes focus, answered with its buttons or the
+/// `thock::HealthPrompt…` actions.
+pub struct HealthPromptNotification {
     focus_handle: FocusHandle,
     ask: Ask,
-    vault: Vault,
-    workspace: WeakEntity<Workspace>,
 }
 
-impl EventEmitter<DismissEvent> for HealthPromptBanner {}
-impl ModalView for HealthPromptBanner {}
+impl EventEmitter<DismissEvent> for HealthPromptNotification {}
+impl EventEmitter<SuppressEvent> for HealthPromptNotification {}
+impl Notification for HealthPromptNotification {}
 
-impl Focusable for HealthPromptBanner {
+impl Focusable for HealthPromptNotification {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
-impl HealthPromptBanner {
-    fn new(
-        ask: Ask,
-        vault: Vault,
-        workspace: WeakEntity<Workspace>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+impl HealthPromptNotification {
+    fn new(ask: Ask, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
             ask,
-            vault,
-            workspace,
         }
     }
 
-    /// What the banner asks.
+    /// What the notification asks.
     pub fn ask(&self) -> Ask {
         self.ask
     }
-
-    fn open(&mut self, opening: Opening, window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
-        let workspace = self.workspace.clone();
-        let vault = self.vault.clone();
-        let day = self.ask.day();
-        // The workspace is mid-update while its modal handles an action.
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |workspace, cx| {
-                    open_check_in_on(workspace, vault, day, opening, window, cx);
-                })
-                .log_err();
-        });
-    }
-
-    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
-        self.open(Opening::Ask, window, cx);
-    }
-
-    fn nothing_unusual(
-        &mut self,
-        _: &HealthPromptNothingUnusual,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open(Opening::NothingUnusual, window, cx);
-    }
-
-    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(DismissEvent);
-    }
 }
 
-impl Render for HealthPromptBanner {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.focus_handle.contains_focused(window, cx) {
-            window.focus(&self.focus_handle, cx);
-        }
+impl Render for HealthPromptNotification {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let title: SharedString = self.ask.title().into();
+        let button = |id: &'static str, label: &'static str, action: Box<dyn gpui::Action>| {
+            let binding = ui::KeyBinding::for_action(action.as_ref(), cx);
+            Button::new(id, label)
+                .key_binding(binding)
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        };
         v_flex()
-            .key_context(KEY_CONTEXT)
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(Self::confirm))
-            .on_action(cx.listener(Self::nothing_unusual))
-            .on_action(cx.listener(Self::cancel))
-            .elevation_2(cx)
-            .w(rems(26.))
+            .elevation_3(cx)
             .p_3()
             .gap_2()
+            .w(rems(26.))
             .child(Headline::new(title).size(HeadlineSize::XSmall))
             .child(
                 Label::new(self.ask.body())
@@ -583,40 +669,23 @@ impl Render for HealthPromptBanner {
                     .color(Color::Muted),
             )
             .child(
-                h_flex()
+                v_flex()
                     .gap_1()
-                    .justify_end()
-                    .child(
-                        Button::new("health-prompt-nothing", "Nothing unusual")
-                            .key_binding(ui::KeyBinding::for_action_in(
-                                &HealthPromptNothingUnusual,
-                                &self.focus_handle,
-                                cx,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open(Opening::NothingUnusual, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("health-prompt-something", "Something")
-                            .key_binding(ui::KeyBinding::for_action_in(
-                                &Confirm,
-                                &self.focus_handle,
-                                cx,
-                            ))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open(Opening::Ask, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("health-prompt-later", "Later")
-                            .key_binding(ui::KeyBinding::for_action_in(
-                                &Cancel,
-                                &self.focus_handle,
-                                cx,
-                            ))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(DismissEvent))),
-                    ),
+                    .child(button(
+                        "health-prompt-something",
+                        "Something",
+                        Box::new(HealthPromptSomething),
+                    ))
+                    .child(button(
+                        "health-prompt-nothing",
+                        "Nothing unusual",
+                        Box::new(HealthPromptNothingUnusual),
+                    ))
+                    .child(button(
+                        "health-prompt-later",
+                        "Later",
+                        Box::new(HealthPromptLater),
+                    )),
             )
     }
 }
@@ -633,6 +702,10 @@ mod tests {
 
     fn at(text: &str) -> NaiveDateTime {
         NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").unwrap()
+    }
+
+    fn day(text: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
     }
 
     fn start(cx: &mut TestAppContext, now: &str, notifications: bool) {
@@ -662,26 +735,34 @@ mod tests {
         }
     }
 
+    /// The OS notifications this vault rang.
     fn shown(setup: &Setup) -> Vec<String> {
+        let root = setup.root.display().to_string();
         setup
             .cx
             .shown_system_notifications()
             .into_iter()
             .map(|notification| notification.tag.to_string())
+            .filter(|tag| tag.ends_with(&root))
             .collect()
     }
 
-    fn banner(setup: &mut Setup) -> Option<Ask> {
-        setup
-            .workspace
-            .read_with(&setup.cx, |workspace, cx| {
-                workspace.active_modal::<HealthPromptBanner>(cx)
-            })
-            .map(|banner| banner.read_with(&setup.cx, |banner, _| banner.ask()))
+    /// What the in-window notification asks, if it is showing.
+    fn asking(setup: &mut Setup) -> Option<Ask> {
+        let showing = setup.workspace.read_with(&setup.cx, |workspace, _| {
+            workspace.notification_ids().contains(&notification_id())
+        });
+        if !showing {
+            return None;
+        }
+        let prompt = setup
+            .cx
+            .update(|_, cx| prompt_for_workspace(setup.workspace.entity_id(), cx))?;
+        prompt.read_with(&setup.cx, |prompt, _| prompt.pending)
     }
 
-    fn day(text: &str) -> NaiveDate {
-        NaiveDate::parse_from_str(text, "%Y-%m-%d").unwrap()
+    fn focused(setup: &mut Setup) -> Option<FocusHandle> {
+        setup.cx.update(|window, cx| window.focused(cx))
     }
 
     #[gpui::test]
@@ -723,15 +804,36 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn a_bedtime_after_midnight_belongs_to_the_evening_before(cx: &mut TestAppContext) {
+        start(cx, "2026-12-11 09:00", true);
+        let mut setup = setup(cx, CONFIG, tree("Bedtime: 00:30\n")).await;
+        advance(&mut setup, 60);
+        assert!(
+            shown(&setup)
+                .iter()
+                .all(|tag| !tag.starts_with("health:bedtime:")),
+            "00:30 is not this morning: {:?}",
+            shown(&setup)
+        );
+        cx.update(|cx| {
+            TestClock::install(at("2026-12-12 00:29"), cx);
+        });
+        advance(&mut setup, 2);
+        assert!(shown(&setup).contains(&format!(
+            "health:bedtime:2026-12-11:{}",
+            setup.root.display()
+        )));
+    }
+
+    #[gpui::test]
     async fn an_answered_day_or_bedtime_off_asks_nothing(cx: &mut TestAppContext) {
         start(cx, "2026-12-10 22:00", true);
         let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
         advance(&mut setup, 3);
         let bedtime = |setup: &Setup| {
-            let root = setup.root.display().to_string();
             shown(setup)
                 .into_iter()
-                .filter(|tag| tag.starts_with("health:bedtime:") && tag.ends_with(&root))
+                .filter(|tag| tag.starts_with("health:bedtime:"))
                 .count()
         };
         assert_eq!(bedtime(&setup), 0, "the 10th is answered");
@@ -745,34 +847,63 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn without_notifications_the_active_window_asks(cx: &mut TestAppContext) {
+    async fn without_notifications_the_window_asks_without_taking_focus(cx: &mut TestAppContext) {
         start(cx, "2026-12-11 21:29", false);
         let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
         setup.cx.deactivate_window();
         advance(&mut setup, 5);
-        assert_eq!(banner(&mut setup), None, "Thock isn't the active window");
+        assert_eq!(asking(&mut setup), None, "Thock isn't the active window");
         setup.cx.update(|window, _| window.activate_window());
+        let before = focused(&mut setup);
         advance(&mut setup, 1);
-        assert_eq!(banner(&mut setup), Some(Ask::Bedtime(day("2026-12-11"))));
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-11"))));
         assert!(shown(&setup).is_empty());
-        // Escape is Later: dismissed, and never asked again today.
-        setup.cx.simulate_keystrokes("escape");
-        assert_eq!(banner(&mut setup), None);
+        assert_eq!(focused(&mut setup), before, "the prompt never takes focus");
+        // Plain keys go where they were going, never to the prompt.
+        setup.cx.simulate_keystrokes("n enter space");
+        assert!(sheet(&mut setup).is_none());
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-11"))));
+        // Later puts it away for the day.
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-z");
+        assert_eq!(asking(&mut setup), None);
         advance(&mut setup, 10);
-        assert_eq!(banner(&mut setup), None);
+        assert_eq!(asking(&mut setup), None);
+        assert!(sheet(&mut setup).is_none());
     }
 
     #[gpui::test]
-    async fn the_missed_day_is_offered_once(cx: &mut TestAppContext) {
+    async fn the_prompt_answers_by_chord(cx: &mut TestAppContext) {
+        start(cx, "2026-12-11 21:31", false);
+        let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 1);
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-11"))));
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-n");
+        setup.cx.run_until_parked();
+        assert_eq!(asking(&mut setup), None);
+        let sheet = sheet(&mut setup).expect("Nothing unusual opens the sheet");
+        // Step 2: one enter saves.
+        setup.cx.simulate_keystrokes("enter");
+        setup.cx.run_until_parked();
+        assert!(sheet.read_with(&setup.cx, |sheet, _| sheet.day()) == day("2026-12-11"));
+        let note = setup
+            .fs
+            .load(&setup.root.join("daily/2026-12-11.md"))
+            .await
+            .unwrap();
+        assert!(note.contains("- Check-in: nothing unusual\n"), "{note}");
+    }
+
+    #[gpui::test]
+    async fn something_opens_the_first_question_for_the_missed_day(cx: &mut TestAppContext) {
         start(cx, "2026-12-12 09:00", false);
         let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
         setup.cx.update(|window, _| window.activate_window());
         advance(&mut setup, 1);
-        assert_eq!(banner(&mut setup), Some(Ask::MissedDay(day("2026-12-11"))));
-        // Enter opens the sheet for yesterday.
-        setup.cx.simulate_keystrokes("enter");
+        assert_eq!(asking(&mut setup), Some(Ask::MissedDay(day("2026-12-11"))));
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-enter");
         setup.cx.run_until_parked();
-        let sheet = sheet(&mut setup).expect("the sheet opens");
+        let sheet = sheet(&mut setup).expect("Something opens the sheet");
         assert_eq!(
             sheet.read_with(&setup.cx, |sheet, _| sheet.day()),
             day("2026-12-11")
@@ -781,24 +912,20 @@ mod tests {
 
         // Declined, it is never offered again, also after a restart.
         advance(&mut setup, 3);
-        assert_eq!(banner(&mut setup), None);
+        assert_eq!(asking(&mut setup), None);
+        let window = setup.cx.window_handle();
+        let workspace = setup.workspace.downgrade();
         let project = setup
             .workspace
             .read_with(&setup.cx, |workspace, _| workspace.project().clone());
-        let window = setup.cx.window_handle();
-        let workspace = setup.workspace.downgrade();
         setup.cx.update(|_, cx| {
             let prompts = cx.default_global::<GlobalPrompts>();
             prompts.by_vault.clear();
             prompts.by_workspace.clear();
-            let tags = tag_service::service_for_project(&project, cx).unwrap();
-            let prompt = HealthPrompt::attach(&tags, workspace, window, cx);
-            cx.default_global::<GlobalPrompts>()
-                .by_workspace
-                .insert(project.entity_id(), prompt);
+            attach_workspace(workspace, &project, window, cx);
         });
         advance(&mut setup, 3);
-        assert_eq!(banner(&mut setup), None);
+        assert_eq!(asking(&mut setup), None);
     }
 
     #[gpui::test]
@@ -838,5 +965,33 @@ mod tests {
         assert!(sheet(&mut setup).is_none());
         advance(&mut setup, 30);
         assert_eq!(missed(&setup).len(), 1);
+    }
+
+    #[gpui::test]
+    async fn no_missed_day_before_the_routine_existed(cx: &mut TestAppContext) {
+        start(cx, "2026-12-12 09:00", true);
+        let config = format!("{CONFIG}onboarding_installed_at = \"2026-12-12T15:00:00Z\"\n");
+        let mut setup = setup(cx, &config, tree(CHECK_IN)).await;
+        advance(&mut setup, 3);
+        assert!(shown(&setup).is_empty(), "{:?}", shown(&setup));
+    }
+
+    #[gpui::test]
+    async fn a_read_failure_is_shown_once(cx: &mut TestAppContext) {
+        // Before bedtime, so every check reads `check-in.md`.
+        start(cx, "2026-12-11 21:00", true);
+        let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
+        setup
+            .fs
+            .insert_file(
+                setup.root.join("health/check-in.md"),
+                vec![0xff, 0xfe, b'\n'],
+            )
+            .await;
+        advance(&mut setup, 10);
+        let errors = setup
+            .workspace
+            .read_with(&setup.cx, |workspace, _| workspace.notification_ids().len());
+        assert_eq!(errors, 1);
     }
 }

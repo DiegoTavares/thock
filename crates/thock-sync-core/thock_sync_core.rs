@@ -20,10 +20,10 @@ pub use envelope::{Context, SealError, content_hash, key_check, open, seal, seal
 pub use health::{
     Bedtime, CHECK_IN_PATH, CheckIn, CheckInDefinition, CheckInItem, DAY_ROLLOVER_HOUR,
     HEALTH_HEADING, HEALTH_LOG_DIR, HealthEntry, HealthLogLine, HealthPlacementError, HealthRecord,
-    MEDICATIONS_PATH, Medication, Schedule, Sleep, Vitals, Workout, check_in_day, format_duration,
-    format_health_log_line, health_key, health_log_path, health_log_title, health_section_lines,
-    health_section_operation, health_section_versions, parse_check_in, parse_health_log_line,
-    parse_health_section, parse_medications, place_health_section,
+    MEDICATIONS_PATH, Medication, Schedule, Sleep, Vitals, Workout, bedtime_on, check_in_day,
+    format_duration, format_health_log_line, health_key, health_log_path, health_log_title,
+    health_section_lines, health_section_operation, health_section_versions, parse_check_in,
+    parse_health_log_line, parse_health_section, parse_medications, place_health_section,
 };
 pub use inbox::{
     ARCHIVED_AUTOMATICALLY, DecisionClass, INBOX_ARCHIVE_DIR, TRIAGE_LOG_PATH, TriageLogLine,

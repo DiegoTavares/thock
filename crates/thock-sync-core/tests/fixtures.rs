@@ -15,8 +15,8 @@ use thock_sync_core::{
     Anchor, Applied, Bedtime, CheckIn, CheckInItem, Context, DailyNotes, DecisionClass, Due, Group,
     Heading, HealthEntry, HealthLogLine, HealthPlacementError, HealthRecord, Medication,
     MirrorLine, MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig, ReminderState,
-    Schedule, Sleep, Task, Vitals, When, Workout, Write, add_id, apply, attach, check_in_day,
-    close, content_hash, cut_text, decision_class, drop_token, effect_present,
+    Schedule, Sleep, Task, Vitals, When, Workout, Write, add_id, apply, attach, bedtime_on,
+    check_in_day, close, content_hash, cut_text, decision_class, drop_token, effect_present,
     format_health_log_line, front_matter_date, group, heading_key, health_key,
     health_section_lines, health_section_operation, health_section_versions, is_automatic,
     is_reminder_path, is_syncable_image_path, is_syncable_path, key_check, line_date, line_hash,
@@ -3257,6 +3257,7 @@ struct HealthVectors {
     medications: Vec<MedicationsVector>,
     expected: Vec<ExpectedVector>,
     rollover: Vec<RolloverVector>,
+    bedtime: Vec<BedtimeVector>,
     sections: Vec<HealthSectionVector>,
     build: Vec<HealthBuildVector>,
     log_lines: Vec<HealthLogVector>,
@@ -3309,6 +3310,13 @@ struct ExpectedVector {
 struct RolloverVector {
     now: String,
     day: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct BedtimeVector {
+    day: String,
+    bedtime: String,
+    due: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3534,6 +3542,13 @@ fn health_vectors_match() {
         assert_eq!(
             check_in_day(vector_minute(&vector.now)),
             vector_date(&vector.day),
+            "{vector:?}"
+        );
+    }
+    for vector in &vectors.bedtime {
+        assert_eq!(
+            bedtime_on(vector_date(&vector.day), vector_time(&vector.bedtime)),
+            vector_minute(&vector.due),
             "{vector:?}"
         );
     }

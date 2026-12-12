@@ -430,9 +430,14 @@ Routine's manifest goes to version 14 for the new reads and writes.
 
 - At or after `Bedtime`, if today has no check-in and the prompt hasn't been shown today: when
   V35's notifications are available, ring one OS notification ("How was today?", actions **Nothing
-  unusual** / **Something** / **Later**); otherwise, when Thock is the active window, show an
-  in-app banner with the same three choices (keyboard: `enter` opens the sheet, `escape`
-  dismisses).
+  unusual** / **Something** / **Later**); otherwise, when Thock is the active window, show a
+  notification in the window with the same three answers. It never takes focus; the answers are
+  its buttons and the named actions `thock::HealthPromptSomething`,
+  `thock::HealthPromptNothingUnusual` and `thock::HealthPromptLater`, bound to
+  `ctrl-alt-shift-enter`, `ctrl-alt-shift-n` and `ctrl-alt-shift-z` (`cmd-alt-shift-…` on
+  macOS). No single key answers it, so typing never does.
+- A bedtime before 04:00 belongs to the evening before: `Bedtime: 00:30` is due at 00:30 on the
+  calendar day after the check-in day (`bedtime_on` in `health.rs`, with fixtures).
 - **Nothing unusual** from the notification doesn't write yet: it opens the sheet on step 2,
   since exposures are always asked (decision 3).
 - **The missed day:** at vault open and at the first tick after 06:00, if yesterday has no
@@ -443,13 +448,14 @@ Routine's manifest goes to version 14 for the new reads and writes.
 - "V35's notifications are available" is `reminder_notifier::os_notifications_available`: true
   everywhere but macOS, where the notification center needs V35's bundle identity. The reminder
   notifier itself had no such check; this is the one the health prompt reads.
-- The in-app banner is a small modal in the active window on the vault (`ThockHealthPrompt`):
-  `enter` is **Something** (opens the sheet), `n` is **Nothing unusual** (opens it on step 2),
-  `escape` is **Later**. It waits while another sheet is open or Thock isn't the active window,
-  and counts as shown only once it appears. A notification's answer opens the sheet in the most
-  recent window on the vault.
+- The in-window notification waits while Thock isn't the active window, and counts as shown only
+  once it appears. An OS notification's answer opens the sheet in the most recent window on the
+  vault.
 - When both are due, the missed day is asked first; the bedtime prompt follows on a later tick.
-  A missed day that turns out answered is recorded as offered.
+  A missed day that turns out answered is recorded as offered. A day before the Routine was
+  enabled (by its recorded install date) is never offered.
+- A check reads only what it needs (yesterday's note for the missed day, `check-in.md`, then
+  today's note once bedtime has come). A read that fails is shown once, not every minute.
 
 ## 9. Agents and rituals (Phase 2)
 
@@ -572,7 +578,8 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
   Built in `PhoneWrites` from the shared builder's output; both shapes get hand fixtures in
   `thock-sync-core` and pass on both sides.
 - V33 §14 gains rows for `daily/<day>.md` under `## Health` and `health/log/YYYY-MM.md`.
-- Before 04:00 "today" is the previous day, as on the desk.
+- Before 04:00 "today" is the previous day, as on the desk, and a bedtime before 04:00 belongs to
+  the evening before (`bedtime_on`): the notification and the Today row use the same rule.
 
 ### 11.3 Apple Health import
 
