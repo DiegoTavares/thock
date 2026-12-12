@@ -587,7 +587,7 @@ Sync is end-to-end encrypted; the server sees paths (`health/log/2026-12.md`), n
   `Bedtime` from the synced `health/check-in.md`, identifier `health:check-in`, category
   `thock.health` with actions **Nothing unusual** (background) and **Something…** (foreground).
   Rescheduled when the file changes; removed when the Routine is absent from the phone's copy of
-  the vault or `Bedtime: off`.
+  the vault (no `routines/health/routine.toml`) or `Bedtime: off`.
 - `ReminderSchedule.limit` drops from 64 to 63 while the health notification is scheduled.
 - Permission is asked the first time the Routine is seen on the phone with a bedtime, with the
   same wording pattern as reminders, never at first launch.
@@ -605,6 +605,10 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
 `check-in.md` and `medications.md`, reachable from the notification, a row on the Today canvas
 (shown from `Bedtime` until answered, and for the missed day once), and an App Intent
 (`HealthCheckInIntent`, added to `ThockShortcuts`).
+
+- The missed day's row shows through the next check-in day until it is opened or put away (the
+  row's *Not now*), then never again for that day; a day before the Routine first appeared on
+  this phone is never offered. Like the desk's offer, it is kept on the device, not in the vault.
 
 - The write is a `replace_section` of `## Health` in the day's note, or an `append` of the whole
   section when the note has none (creating the note from its template, as `keptAnswer` does).
@@ -625,14 +629,23 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
   Health") and from the You screen, never on launch. Denied or unavailable (iPad, no Health) is
   an empty state, never an error.
 - **When:** on app foreground and after any check-in answer. No background delivery.
-- **What:** everything since the cursor, at most 30 days back on first run:
+- **What:** everything since the cursor, at most 30 days back on first run. Each run reads from
+  the day before the cursor's day, so a sample Health received late still comes in; the markers
+  keep anything from being written twice:
   - one `sleep` line per night that ended, built from the main in-bed/asleep session for the
-    night (samples merged across sources, the longest sleep period ending that day);
+    night (samples merged across sources, the longest sleep period ending that day). Samples less
+    than an hour apart are one session; the session with the most time asleep (any asleep stage,
+    overlaps counted once; in bed less awake when Health has no asleep samples) wins its wake
+    day. A night is written once it ended 30 minutes ago, since its marker is never written
+    twice and a watch hands its samples over after waking;
   - one `workout` line per workout sample;
   - one `vitals` line per **completed** day (never today).
 - **Dedup:** a set of written markers and the cursor are kept in the phone's store; a record whose
   marker was already queued is never written again. The cursor advances only after the writes are
-  queued.
+  queued. A marker is forgotten 60 days before the window it could come back in.
+- HealthKit never says whether reading was allowed, so the phone imports once the person has been
+  through iOS's Health sheet from Thock; a denied read finds nothing. Like everything in V59, the
+  import runs only with the Routine on the phone (G6).
 - **Write:** `append` with `heading: null`, no `blank_line_before`, `create_from_template: true`, to
   `health/log/YYYY-MM.md`. The desk seeds a missing file with its `# Health log YYYY-MM` title
   line (`health_log_seed`, used by the write applier as a daily note's template is). A line
@@ -695,12 +708,13 @@ doesn't start before that.
 - [x] The bridge wall with a test per tool (§10)
 
 **Phase 3: the phone**
-- [ ] Swift ports of the tag and health grammars passing the shared fixtures
-- [ ] Bedtime notification with its category and the 63 limit (§11.1)
-- [ ] Check-in sheet, Today row, App Intent; `replace_section` and `append` fixtures (§11.2)
-- [ ] HealthKit capability, authorization, import with cursor and dedup behind a protocol (§11.3)
-- [ ] Ask includes the conventions (§11.4)
-- [ ] V33 §14 rows; `script/test` and `script/smoke` pass; TestFlight build uploaded
+- [x] Swift ports of the tag and health grammars passing the shared fixtures
+- [x] Bedtime notification with its category and the 63 limit (§11.1)
+- [x] Check-in sheet, Today row, App Intent; `replace_section` and `append` fixtures (§11.2)
+- [x] HealthKit capability, authorization, import with cursor and dedup behind a protocol (§11.3)
+- [x] Ask includes the conventions (§11.4)
+- [ ] V33 §14 rows; `script/test` and `script/smoke` pass; TestFlight build uploaded (all but the
+      upload done)
 
 ## 14. Follow-ups
 
