@@ -407,6 +407,11 @@ impl TagService {
         &self.vault
     }
 
+    /// A project open on the vault, while one is.
+    pub fn project(&self) -> Option<Entity<Project>> {
+        self.projects.iter().find_map(WeakEntity::upgrade)
+    }
+
     /// The file system of the vault's projects, while one is open.
     pub fn fs(&self, cx: &App) -> Option<Arc<dyn Fs>> {
         self.projects

@@ -269,16 +269,19 @@ pub fn open_check_in_on(
     let project = workspace.project().clone();
     let fs = project.read(cx).fs().clone();
     let today = check_in_day(ReminderClock::global(cx).now());
+    // An answer saved only in an open editor counts.
+    let open_note = open_buffer_text(&project, &vault.note_path(NoteKind::Daily, day), cx);
     cx.spawn_in(window, async move |workspace, cx| {
-        let loaded = load(&fs, &vault, day).await;
+        let loaded = load(&fs, &vault, day, open_note).await;
         workspace.update_in(cx, |workspace, window, cx| match loaded {
             Ok(loaded) => {
-                // A sheet already open for the day keeps its ticks.
-                let open_for_day = workspace
-                    .active_modal::<HealthCheckInSheet>(cx)
-                    .is_some_and(|sheet| sheet.read(cx).day() == day);
-                if open_for_day {
-                    return;
+                // A sheet already open for the day keeps its ticks; one open
+                // for another day gives way to this one.
+                if let Some(open) = workspace.active_modal::<HealthCheckInSheet>(cx) {
+                    if open.read(cx).day() == day {
+                        return;
+                    }
+                    workspace.hide_modal(window, cx);
                 }
                 let project = project.downgrade();
                 workspace.toggle_modal(window, cx, |window, cx| {
@@ -293,6 +296,19 @@ pub fn open_check_in_on(
         })
     })
     .detach_and_log_err(cx);
+}
+
+/// The text of the note at `path` when an editor has it open, unsaved
+/// changes included.
+pub(crate) fn open_buffer_text(
+    project: &Entity<Project>,
+    path: &std::path::Path,
+    cx: &App,
+) -> Option<String> {
+    let project = project.read(cx);
+    let project_path = project.project_path_for_absolute_path(path, cx)?;
+    let buffer = project.get_open_buffer(&project_path, cx)?;
+    Some(buffer.read(cx).text())
 }
 
 /// What the sheet starts from.
@@ -317,7 +333,12 @@ async fn load_optional(fs: &Arc<dyn Fs>, path: &std::path::Path) -> Result<Optio
     Ok(Some(text))
 }
 
-async fn load(fs: &Arc<dyn Fs>, vault: &Vault, day: NaiveDate) -> Result<Loaded> {
+async fn load(
+    fs: &Arc<dyn Fs>,
+    vault: &Vault,
+    day: NaiveDate,
+    open_note: Option<String>,
+) -> Result<Loaded> {
     let definition = parse_check_in(
         &load_optional(fs, &vault.root.join(CHECK_IN_PATH))
             .await?
@@ -331,9 +352,11 @@ async fn load(fs: &Arc<dyn Fs>, vault: &Vault, day: NaiveDate) -> Result<Loaded>
     .into_iter()
     .filter(|medication| medication.is_active(day))
     .collect();
-    let entry = load_optional(fs, &vault.note_path(NoteKind::Daily, day))
-        .await?
-        .and_then(|text| parse_health_section(&text));
+    let note = match open_note {
+        Some(text) => Some(text),
+        None => load_optional(fs, &vault.note_path(NoteKind::Daily, day)).await?,
+    };
+    let entry = note.and_then(|text| parse_health_section(&text));
     Ok(Loaded {
         symptoms: definition.symptoms,
         exposures: definition.exposures,
@@ -1326,6 +1349,52 @@ pub(crate) mod tests {
                 .contains("headache")),
             "the tick survives"
         );
+    }
+
+    #[gpui::test]
+    async fn another_days_sheet_gives_way(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-11 21:42");
+        let mut setup = setup(cx, CONFIG, tree()).await;
+        setup.cx.dispatch_action(HealthCheckInYesterday);
+        setup.cx.run_until_parked();
+        open(&mut setup);
+        let sheet = sheet(&mut setup).expect("today's sheet opens in its place");
+        assert_eq!(
+            sheet
+                .read_with(&setup.cx, |sheet, _| sheet.day())
+                .to_string(),
+            "2026-12-11"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_sheet_pre_fills_an_answer_not_saved_yet(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-11 21:42");
+        let mut tree = tree();
+        tree["daily"]["2026-12-11.md"] = json!("# 2026-12-11\n");
+        let mut setup = setup(cx, CONFIG, tree).await;
+        let path = setup.root.join("daily/2026-12-11.md");
+        let editor = setup
+            .workspace
+            .update_in(&mut setup.cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, Default::default(), window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<Editor>()
+            .unwrap();
+        editor.update_in(&mut setup.cx, |editor, window, cx| {
+            editor.set_text(
+                "# 2026-12-11\n\n## Health\n\n- Check-in: headache\n",
+                window,
+                cx,
+            );
+        });
+        open(&mut setup);
+        let sheet = sheet(&mut setup).expect("the sheet opens");
+        assert!(sheet.read_with(&setup.cx, |sheet, _| {
+            sheet.ticked_symptoms.contains("headache")
+        }));
     }
 
     #[gpui::test]

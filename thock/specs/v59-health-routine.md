@@ -398,7 +398,7 @@ says so, and edits by hand are overwritten.
 - Bindings: `thock::HealthCheckIn` is `ctrl-alt-shift-y` (`cmd-alt-shift-y` on macOS);
   `thock::HealthCheckInYesterday` is palette-only. With the Routine disabled the action says so
   instead of opening. Opening the check-in for a day whose sheet is already open leaves that
-  sheet as it is.
+  sheet as it is; a sheet open for another day gives way to the new one.
 
 ### 8.2 Tagging a line
 
@@ -461,6 +461,12 @@ Routine's manifest goes to version 14 for the new reads and writes.
 - The in-window notification waits while Thock isn't the active window, and counts as shown only
   once it appears. An OS notification's answer opens the sheet in the most recent window on the
   vault.
+- An in-window prompt never waits forever: each check puts it away (wherever it shows) when its
+  day has passed, its day got a check-in some other way, or it went away on its own (window
+  closed, notifications cleared), so later prompts still come. Answered from any window, it is
+  dismissed where it shows.
+- "Has a check-in" reads the day's note through its open editor when it has one, so an answer not
+  saved yet counts (the sheet's pre-fill does the same).
 - When both are due, the missed day is asked first; the bedtime prompt follows on a later tick.
   A missed day that turns out answered is recorded as offered. A day before the Routine was
   enabled (by its recorded install date) is never offered.

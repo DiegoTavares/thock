@@ -228,8 +228,17 @@ impl Ledger {
     }
 }
 
+/// An in-window prompt on screen: what it asks, and where.
+struct Shown {
+    ask: Ask,
+    workspace: WeakEntity<Workspace>,
+    notification: WeakEntity<HealthPromptNotification>,
+}
+
 /// What one check found, after reading only what it needed.
 struct Reading {
+    /// The day of the prompt on screen now has a check-in.
+    pending_answered: bool,
     /// The missed day is unanswered and may be offered.
     missed: bool,
     /// The missed day turned out answered.
@@ -258,7 +267,7 @@ pub struct HealthPrompt {
     /// Whether the first check since the vault opened has run.
     checked_once: bool,
     /// The in-window prompt waiting for an answer.
-    pending: Option<Ask>,
+    pending: Option<Shown>,
     /// The last read failure shown, so it is shown once.
     error: Option<String>,
     reading: Option<Task<()>>,
@@ -313,10 +322,26 @@ impl HealthPrompt {
         Some(self.tags.upgrade()?.read(cx).vault().clone())
     }
 
-    /// Takes the in-window prompt's question, with the vault to answer in.
+    /// Takes the in-window prompt's question, with the vault to answer in,
+    /// and puts the notification away wherever it shows.
     fn take_pending(&mut self, cx: &mut Context<Self>) -> Option<(Ask, Vault)> {
-        let ask = self.pending.take()?;
+        let ask = self.clear_pending(cx)?;
         Some((ask, self.vault(cx)?))
+    }
+
+    /// Forgets the prompt on screen and dismisses its notification. Deferred,
+    /// because the caller may be updating that very workspace.
+    fn clear_pending(&mut self, cx: &mut Context<Self>) -> Option<Ask> {
+        let shown = self.pending.take()?;
+        let workspace = shown.workspace;
+        cx.defer(move |cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.dismiss_notification(&notification_id(), cx)
+                })
+                .ok();
+        });
+        Some(shown.ask)
     }
 
     fn check(&mut self, cx: &mut Context<Self>) {
@@ -324,29 +349,51 @@ impl HealthPrompt {
             cx.background_executor().timer(CHECK_INTERVAL).await;
             this.update(cx, |this, cx| this.check(cx)).log_err();
         }));
-        if self.reading.is_some() || self.pending.is_some() {
+        if self.reading.is_some() {
             return;
         }
         let Some(vault) = self.vault(cx).filter(health_enabled) else {
+            self.clear_pending(cx);
             return;
         };
         let now = ReminderClock::global(cx).now();
         let today = check_in_day(now);
         let yesterday = today - Days::days(1);
+        // A prompt that went away another way (closed window, Clear All) or
+        // whose day passed stops waiting, so it never silences later ones.
+        if let Some(shown) = &self.pending {
+            let stale = match shown.ask {
+                Ask::Bedtime(day) => day != today,
+                Ask::MissedDay(day) => day != yesterday,
+            };
+            if stale || shown.notification.upgrade().is_none() {
+                self.clear_pending(cx);
+            }
+        }
+        let pending_day = self.pending.as_ref().map(|shown| shown.ask.day());
         let first = !self.checked_once;
         self.checked_once = true;
-        let want_missed = !self.ledger.offered.contains(&yesterday)
+        let waiting = pending_day.is_some();
+        let want_missed = !waiting
+            && !self.ledger.offered.contains(&yesterday)
             && (first || now.time() >= MORNING)
             && enabled_by(&vault, yesterday);
-        let want_bedtime = !self.ledger.shown.contains(&today);
-        if !want_missed && !want_bedtime {
+        let want_bedtime = !waiting && !self.ledger.shown.contains(&today);
+        if !want_missed && !want_bedtime && pending_day.is_none() {
             return;
         }
         let Some(fs) = self.fs.clone() else {
             return;
         };
+        let days = [Some(today), Some(yesterday), pending_day];
+        let open = self.open_note_texts(&vault, days.iter().flatten().copied(), cx);
         let read = cx.background_spawn(async move {
-            read(&fs, &vault, now, today, want_missed, want_bedtime).await
+            let wanted = Wanted {
+                missed: want_missed,
+                bedtime: want_bedtime,
+                pending: pending_day,
+            };
+            read(&fs, &vault, &open, now, today, wanted).await
         });
         self.reading = Some(cx.spawn(async move |this, cx| {
             let reading = read.await;
@@ -364,7 +411,32 @@ impl HealthPrompt {
         }));
     }
 
+    /// The text of each day's note open in an editor, which may hold an
+    /// answer not saved yet.
+    fn open_note_texts(
+        &self,
+        vault: &Vault,
+        days: impl Iterator<Item = NaiveDate>,
+        cx: &App,
+    ) -> HashMap<PathBuf, String> {
+        // From the tag index, not a workspace: the first check runs while
+        // the workspace is still being created.
+        let project = self.tags.upgrade().and_then(|tags| tags.read(cx).project());
+        let Some(project) = project else {
+            return HashMap::new();
+        };
+        days.filter_map(|day| {
+            let path = vault.note_path(NoteKind::Daily, day);
+            let text = crate::health_check_in::open_buffer_text(&project, &path, cx)?;
+            Some((path, text))
+        })
+        .collect()
+    }
+
     fn decide(&mut self, reading: Reading, today: NaiveDate, cx: &mut Context<Self>) {
+        if reading.pending_answered {
+            self.clear_pending(cx);
+        }
         let yesterday = today - Days::days(1);
         if reading.missed_answered {
             self.ledger.record(Ask::MissedDay(yesterday));
@@ -431,12 +503,22 @@ impl HealthPrompt {
         else {
             return false;
         };
+        let mut notification = None;
         workspace.update(cx, |workspace, cx| {
             workspace.show_notification(notification_id(), cx, |cx| {
-                cx.new(|cx| HealthPromptNotification::new(ask, cx))
+                let shown = cx.new(|cx| HealthPromptNotification::new(ask, cx));
+                notification = Some(shown.downgrade());
+                shown
             });
         });
-        self.pending = Some(ask);
+        let Some(notification) = notification else {
+            return false;
+        };
+        self.pending = Some(Shown {
+            ask,
+            workspace: workspace.downgrade(),
+            notification,
+        });
         true
     }
 
@@ -564,39 +646,60 @@ fn notification(ask: Ask, root: &Path) -> SystemNotification {
     }
 }
 
-async fn answered(fs: &Arc<dyn Fs>, vault: &Vault, day: NaiveDate) -> Result<bool> {
+/// Whether the day's note has a check-in: its open buffer when it has one
+/// (an answer not saved yet counts), else the disk.
+async fn answered(
+    fs: &Arc<dyn Fs>,
+    vault: &Vault,
+    open: &HashMap<PathBuf, String>,
+    day: NaiveDate,
+) -> Result<bool> {
     let path = vault.note_path(NoteKind::Daily, day);
-    if !fs.is_file(&path).await {
-        return Ok(false);
-    }
-    let text = fs
-        .load(&path)
-        .await
-        .with_context(|| format!("reading {}", path.display()))?;
+    let text = match open.get(&path) {
+        Some(text) => text.clone(),
+        None if !fs.is_file(&path).await => return Ok(false),
+        None => fs
+            .load(&path)
+            .await
+            .with_context(|| format!("reading {}", path.display()))?,
+    };
     Ok(parse_health_section(&text).is_some_and(|entry| entry.check_in.is_some()))
 }
 
+/// What a check wants to know.
+struct Wanted {
+    missed: bool,
+    bedtime: bool,
+    /// The day of the prompt on screen.
+    pending: Option<NaiveDate>,
+}
+
 /// Reads only what a decision needs: yesterday's note for the missed day,
-/// `check-in.md` for the bedtime, and today's note only once bedtime has come.
+/// `check-in.md` for the bedtime, today's note only once bedtime has come,
+/// and the day of a prompt on screen.
 async fn read(
     fs: &Arc<dyn Fs>,
     vault: &Vault,
+    open: &HashMap<PathBuf, String>,
     now: NaiveDateTime,
     today: NaiveDate,
-    want_missed: bool,
-    want_bedtime: bool,
+    wanted: Wanted,
 ) -> Result<Reading> {
     let mut reading = Reading {
+        pending_answered: false,
         missed: false,
         missed_answered: false,
         bedtime: false,
     };
-    if want_missed {
-        let answered = answered(fs, vault, today - Days::days(1)).await?;
+    if let Some(day) = wanted.pending {
+        reading.pending_answered = answered(fs, vault, open, day).await?;
+    }
+    if wanted.missed {
+        let answered = answered(fs, vault, open, today - Days::days(1)).await?;
         reading.missed = !answered;
         reading.missed_answered = answered;
     }
-    if want_bedtime {
+    if wanted.bedtime {
         let check_in = vault.root.join(CHECK_IN_PATH);
         let bedtime = if fs.is_file(&check_in).await {
             let text = fs
@@ -611,7 +714,7 @@ async fn read(
             Bedtime::At(time) => now >= bedtime_on(today, time),
             Bedtime::Off => false,
         };
-        reading.bedtime = due && !answered(fs, vault, today).await?;
+        reading.bedtime = due && !answered(fs, vault, open, today).await?;
     }
     Ok(reading)
 }
@@ -758,7 +861,9 @@ mod tests {
         let prompt = setup
             .cx
             .update(|_, cx| prompt_for_workspace(setup.workspace.entity_id(), cx))?;
-        prompt.read_with(&setup.cx, |prompt, _| prompt.pending)
+        prompt.read_with(&setup.cx, |prompt, _| {
+            prompt.pending.as_ref().map(|shown| shown.ask)
+        })
     }
 
     fn focused(setup: &mut Setup) -> Option<FocusHandle> {
@@ -869,6 +974,94 @@ mod tests {
         advance(&mut setup, 10);
         assert_eq!(asking(&mut setup), None);
         assert!(sheet(&mut setup).is_none());
+    }
+
+    #[gpui::test]
+    async fn a_hand_check_in_puts_the_prompt_away_and_the_next_day_asks(cx: &mut TestAppContext) {
+        start(cx, "2026-12-11 21:31", false);
+        let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 1);
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-11"))));
+        // The usual shortcut, not the prompt's answers.
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-y");
+        setup.cx.run_until_parked();
+        setup.cx.simulate_keystrokes("enter enter");
+        setup.cx.run_until_parked();
+        advance(&mut setup, 1);
+        assert_eq!(asking(&mut setup), None, "the answered prompt goes away");
+        cx.update(|cx| {
+            TestClock::install(at("2026-12-12 21:31"), cx);
+        });
+        advance(&mut setup, 1);
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-12"))));
+    }
+
+    #[gpui::test]
+    async fn an_ignored_prompt_gives_way_to_the_morning_offer(cx: &mut TestAppContext) {
+        start(cx, "2026-12-11 21:31", false);
+        let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 1);
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-11"))));
+        cx.update(|cx| {
+            TestClock::install(at("2026-12-12 09:00"), cx);
+        });
+        advance(&mut setup, 2);
+        assert_eq!(asking(&mut setup), Some(Ask::MissedDay(day("2026-12-11"))));
+    }
+
+    #[gpui::test]
+    async fn a_prompt_dismissed_another_way_stops_waiting(cx: &mut TestAppContext) {
+        start(cx, "2026-12-11 21:31", false);
+        let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 1);
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-11"))));
+        setup.workspace.update(&mut setup.cx, |workspace, cx| {
+            workspace.clear_all_notifications(cx);
+        });
+        advance(&mut setup, 1);
+        let prompt = setup
+            .cx
+            .update(|_, cx| prompt_for_workspace(setup.workspace.entity_id(), cx))
+            .unwrap();
+        assert!(prompt.read_with(&setup.cx, |prompt, _| prompt.pending.is_none()));
+    }
+
+    #[gpui::test]
+    async fn an_answer_not_saved_yet_counts(cx: &mut TestAppContext) {
+        // A minute before bedtime: an open editor makes each simulated
+        // minute slow (its cursor blinks), so the test waits only three.
+        start(cx, "2026-12-11 21:29", true);
+        let mut tree = tree(CHECK_IN);
+        tree["daily"]["2026-12-11.md"] = json!("# Fri\n");
+        let mut setup = setup(cx, CONFIG, tree).await;
+        let path = setup.root.join("daily/2026-12-11.md");
+        let editor = setup
+            .workspace
+            .update_in(&mut setup.cx, |workspace, window, cx| {
+                workspace.open_abs_path(path, Default::default(), window, cx)
+            })
+            .await
+            .unwrap()
+            .downcast::<editor::Editor>()
+            .unwrap();
+        editor.update_in(&mut setup.cx, |editor, window, cx| {
+            editor.set_text(
+                "# Fri\n\n## Health\n\n- Check-in: nothing unusual\n",
+                window,
+                cx,
+            );
+        });
+        advance(&mut setup, 3);
+        assert!(
+            shown(&setup)
+                .iter()
+                .all(|tag| !tag.starts_with("health:bedtime:")),
+            "{:?}",
+            shown(&setup)
+        );
     }
 
     #[gpui::test]
