@@ -285,8 +285,9 @@ that an append is never taken for a duplicate (V34 API §8.3):
   energy when known. Its marker is the HealthKit sample UUID.
 - `vitals` is one line per day; missing values are omitted. A later reading for the same day
   (steps grow through the day) is a **new line** with the same marker; the timeline uses the last
-  line for a marker. The phone writes a day's vitals only once the day is over (§11.3), so
-  repeats are rare.
+  line for a marker. The phone writes a day's vitals only once the day is over and has settled
+  (§11.3), so repeats are rare. A night that went on after it was written is a new line the same
+  way.
 - The grammar (parse and format) lives in `thock-sync-core` (`health.rs`) with fixtures.
 - The lines sit directly under the title: each record is a line-by-line `append`, which keeps no
   blank line between them (V34 rule 5), and a new file is made from the title line alone
@@ -602,7 +603,14 @@ Sync is end-to-end encrypted; the server sees paths (`health/log/2026-12.md`), n
   `Took:` lines, then runs the Health import and one sync round, exactly like a reminder answer
   (`AppModel.answer`). The timeline shows such a day's exposures as not asked. Opening the app
   afterwards offers step 2 for that day once.
-- **Something…** and tapping the notification open the check-in sheet.
+- Both answers are for the check-in day the notification rang for (`check_in_day` of its delivery
+  time), however much later they come: *Nothing unusual* tapped on the lock screen the next
+  morning answers the evening before, not the new day. When that day already has a check-in,
+  *Nothing unusual* writes nothing and keeps it; a button on the lock screen never replaces what
+  the person wrote. A delivered notification is withdrawn once its day has a check-in or has
+  passed (04:00 the next morning, as the desk puts its prompt away), the next time the phone
+  looks (on foreground, after a sync).
+- **Something…** and tapping the notification open the check-in sheet for that day.
 - The notification fires even when the desk already answered and the phone hasn't synced; the
   sheet then opens pre-filled once it has. Latest answer wins (decision 2).
 
@@ -638,19 +646,26 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
   an empty state, never an error.
 - **When:** on app foreground and after any check-in answer. No background delivery.
 - **What:** everything since the cursor, at most 30 days back on first run. Each run reads from
-  the day before the cursor's day, so a sample Health received late still comes in; the markers
-  keep anything from being written twice:
+  the day before the cursor's day, and sleep and workouts also from what Health received since the
+  last run whatever day it is about (HealthKit's anchored queries, kept in the phone's store), so a
+  device that hands Health its data days late still comes in:
   - one `sleep` line per night that ended, built from the main in-bed/asleep session for the
     night (samples merged across sources, the longest sleep period ending that day). Samples less
     than an hour apart are one session; the session with the most time asleep (any asleep stage,
     overlaps counted once; in bed less awake when Health has no asleep samples) wins its wake
-    day. A night is written once it ended 30 minutes ago, since its marker is never written
-    twice and a watch hands its samples over after waking;
-  - one `workout` line per workout sample;
-  - one `vitals` line per **completed** day (never today).
-- **Dedup:** a set of written markers and the cursor are kept in the phone's store; a record whose
-  marker was already queued is never written again. The cursor advances only after the writes are
-  queued. A marker is forgotten 60 days before the window it could come back in.
+    day. A night is written once it ended 30 minutes ago, since a watch hands its samples over
+    after waking;
+  - one `workout` line per workout sample that ended, its minutes the time worked out (pauses
+    left out);
+  - one `vitals` line per **completed** day (never today), read once the day ended two hours
+    ago so the watch's last hours are in.
+- **Dedup:** the cursor, the anchors, and for each marker the last line queued for it (as a hash)
+  are kept in the phone's store. A record whose line is what was last queued for its marker is not
+  written again; a record that changed (a night that went on, a day whose steps grew after it was
+  read) is written as a new line with the same marker, which the timeline reads as the record
+  (§6.4). The cursor, the anchors and the markers move only after the writes are queued; a run cut
+  short after queueing writes nothing twice, since a line already in the phone's copy is a no-op.
+  A marker is forgotten 60 days before the window it could come back in.
 - HealthKit never says whether reading was allowed, so the phone imports once the person has been
   through iOS's Health sheet from Thock; a denied read finds nothing. Like everything in V59, the
   import runs only with the Routine on the phone (G6).

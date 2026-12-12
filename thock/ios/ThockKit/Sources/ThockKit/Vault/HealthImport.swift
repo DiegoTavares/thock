@@ -31,13 +31,17 @@ public struct WorkoutSample: Equatable, Sendable {
     public var activity: String
     public var start: Date
     public var end: Date
+    /// The time spent working out, pauses left out, when HealthKit has it;
+    /// otherwise end minus start.
+    public var duration: TimeInterval?
     public var energyKcal: Double?
 
-    public init(id: String, activity: String, start: Date, end: Date, energyKcal: Double? = nil) {
+    public init(id: String, activity: String, start: Date, end: Date, duration: TimeInterval? = nil, energyKcal: Double? = nil) {
         self.id = id
         self.activity = activity
         self.start = start
         self.end = end
+        self.duration = duration
         self.energyKcal = energyKcal
     }
 }
@@ -68,6 +72,12 @@ public protocol HealthSource: Sendable {
     func requestAuthorization() async throws
     func sleep(from: Date, to: Date) async throws -> [SleepSample]
     func workouts(from: Date, to: Date) async throws -> [WorkoutSample]
+    /// The samples HealthKit received after `anchor` (all of them when it is
+    /// `nil`) that start on or after `since`, whatever day they are about,
+    /// and the anchor to ask from next time. This is how a device that hands
+    /// Health its data days late still comes in.
+    func sleepAdded(after anchor: Data?, since: Date) async throws -> (samples: [SleepSample], anchor: Data?)
+    func workoutsAdded(after anchor: Data?, since: Date) async throws -> (samples: [WorkoutSample], anchor: Data?)
     /// The figures of each day in `days`, in `calendar`'s time zone.
     func figures(days: [VaultDay], calendar: Calendar) async throws -> [VaultDay: DayFigures]
 }
@@ -82,6 +92,9 @@ public enum HealthRecords {
     /// handing over its samples doesn't leave a short night behind (its
     /// marker is never written twice).
     static let settleTime: TimeInterval = 30 * 60
+    /// A day's vitals are read this long after it ended, so the watch's last
+    /// hours are in. A day that still grows after that gets a new line.
+    static let vitalsSettleTime: TimeInterval = 2 * 60 * 60
 
     /// Where the import reads from: a day before the cursor's day, so a
     /// sample HealthKit received late still comes in (the markers keep it
@@ -145,14 +158,15 @@ public enum HealthRecords {
                 guard !activity.isEmpty else { return nil }
                 return HealthLogLine(date: VaultDay(sample.start, calendar: calendar), record: .workout(Workout(
                     activity: activity, start: clock(sample.start, calendar),
-                    minutes: minutes(sample.end.timeIntervalSince(sample.start)), energyKcal: sample.energyKcal.flatMap(rounded)
+                    minutes: minutes(sample.duration ?? sample.end.timeIntervalSince(sample.start)), energyKcal: sample.energyKcal.flatMap(rounded)
                 )), marker: sample.id)
             }
     }
 
-    /// The completed days of the window, oldest first: never today.
+    /// The completed days of the window, oldest first: never today, and
+    /// never a day that ended less than `vitalsSettleTime` ago.
     public static func completedDays(windowStart: Date, now: Date, calendar: Calendar) -> [VaultDay] {
-        let today = VaultDay(now, calendar: calendar)
+        let today = VaultDay(now.addingTimeInterval(-vitalsSettleTime), calendar: calendar)
         var day = VaultDay(windowStart, calendar: calendar)
         var days: [VaultDay] = []
         while day < today {
@@ -216,6 +230,8 @@ extension VaultSession {
     static let healthCursorKey = "health.cursor"
     static let healthMarkersKey = "health.markers"
     static let healthAskedKey = "health.asked"
+    static let healthSleepAnchorKey = "health.anchor.sleep"
+    static let healthWorkoutAnchorKey = "health.anchor.workouts"
     /// Markers are remembered this long past the window they could reappear
     /// in, then forgotten.
     static let markerMemoryDays = 60
@@ -231,10 +247,18 @@ extension VaultSession {
         store.setMeta(Self.healthAskedKey, "1")
     }
 
-    /// The markers already queued, with the day each record belongs to.
-    func healthMarkers() -> [String: String] {
+    /// What was last queued for a marker: the day its record belongs to,
+    /// and a hash of the line, so a record that changed (a night that went
+    /// on, a day whose steps grew) is written again as a new line (§6.4)
+    /// and one that didn't is not.
+    struct WrittenRecord: Codable, Equatable {
+        var day: String
+        var line: String
+    }
+
+    func healthMarkers() -> [String: WrittenRecord] {
         guard let text = store.meta(Self.healthMarkersKey), let data = text.data(using: .utf8),
-              let markers = try? JSONDecoder().decode([String: String].self, from: data)
+              let markers = try? JSONDecoder().decode([String: WrittenRecord].self, from: data)
         else { return [:] }
         return markers
     }
@@ -243,37 +267,60 @@ extension VaultSession {
         store.meta(Self.healthCursorKey).flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
     }
 
-    /// Reads Apple Health since the cursor and queues one log line per new
-    /// record (V59 §11.3). Runs only with the Routine on the phone, Health
-    /// on the device, and the person having been asked. The cursor and the
-    /// markers move only once the writes are queued. Returns the number of
-    /// lines queued.
+    private func anchor(_ key: String) -> Data? {
+        store.meta(key).flatMap { Data(base64Encoded: $0) }
+    }
+
+    /// Reads Apple Health and queues one log line per record that is new or
+    /// changed since it was last written (V59 §11.3, §6.4). Sleep and
+    /// workouts come from what HealthKit received since the last run,
+    /// whatever day they are about, plus the days since the cursor; vitals
+    /// for the completed days since the cursor's. Runs only with the Routine
+    /// on, Health on the device, and the person having been asked. The
+    /// cursor, the anchors and the markers move only once the writes are
+    /// queued. Returns the number of lines queued.
     @discardableResult
     public func importHealth(from source: HealthSource, now: Date = Date()) async throws -> Int {
         guard hasHealthRoutine, source.isAvailable, hasAskedForHealth else { return 0 }
         let start = HealthRecords.windowStart(cursor: healthCursor, now: now, calendar: calendar)
-        // A night that ended in the window may have begun the evening before.
-        let sleepStart = calendar.date(byAdding: .day, value: -1, to: start) ?? start
+        let floor = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -(HealthRecords.firstRunDays + 1), to: now) ?? now)
+        let day = TimeInterval(24 * 60 * 60)
+
+        let addedSleep = try await source.sleepAdded(after: anchor(Self.healthSleepAnchorKey), since: floor)
+        // Every night a newly received sample belongs to is rebuilt whole,
+        // and so is every night since the cursor (one still settling then).
+        let nightsFrom = min(start, addedSleep.samples.map(\.end).min() ?? start)
+        let sleepFrom = min(start, addedSleep.samples.map(\.start).min() ?? start).addingTimeInterval(-day)
+        var records = HealthRecords.nights(try await source.sleep(from: sleepFrom, to: now), windowStart: nightsFrom, now: now, calendar: calendar)
+
+        let addedWorkouts = try await source.workoutsAdded(after: anchor(Self.healthWorkoutAnchorKey), since: floor)
+        var workouts = try await source.workouts(from: start, to: now)
+        workouts += addedWorkouts.samples.filter { added in !workouts.contains { $0.id == added.id } }
+        records += HealthRecords.workouts(workouts, windowStart: floor, now: now, calendar: calendar)
+
         let days = HealthRecords.completedDays(windowStart: start, now: now, calendar: calendar)
-        var records = HealthRecords.nights(try await source.sleep(from: sleepStart, to: now), windowStart: start, now: now, calendar: calendar)
-        records += HealthRecords.workouts(try await source.workouts(from: start, to: now), windowStart: start, now: now, calendar: calendar)
         if !days.isEmpty {
             records += HealthRecords.vitals(try await source.figures(days: days, calendar: calendar), days: days)
         }
+
         var markers = healthMarkers()
         let fresh = records.filter { record in
-            guard let marker = record.marker, markers[marker] == nil else { return false }
-            markers[marker] = record.date.iso
+            guard let marker = record.marker else { return false }
+            let line = SyncCore.sha256Hex(Health.formatLogLine(record))
+            guard markers[marker]?.line != line else { return false }
+            markers[marker] = WrittenRecord(day: record.date.iso, line: line)
             return true
         }
         if !fresh.isEmpty {
             try record(writes(now: now).healthLog(fresh))
         }
-        let forget = VaultDay(start, calendar: calendar).adding(days: -Self.markerMemoryDays)
-        markers = markers.filter { VaultDay(iso: $0.value).map { $0 >= forget } ?? false }
+        let forget = VaultDay(min(start, floor), calendar: calendar).adding(days: -Self.markerMemoryDays)
+        markers = markers.filter { VaultDay(iso: $0.value.day).map { $0 >= forget } ?? false }
         if let data = try? JSONEncoder().encode(markers), let text = String(data: data, encoding: .utf8) {
             store.setMeta(Self.healthMarkersKey, text)
         }
+        store.setMeta(Self.healthSleepAnchorKey, addedSleep.anchor?.base64EncodedString())
+        store.setMeta(Self.healthWorkoutAnchorKey, addedWorkouts.anchor?.base64EncodedString())
         store.setMeta(Self.healthCursorKey, String(now.timeIntervalSince1970))
         return fresh.count
     }

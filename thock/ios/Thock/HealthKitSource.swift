@@ -28,20 +28,49 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
             predicates: [.categorySample(type: HKCategoryType(.sleepAnalysis), predicate: HKQuery.predicateForSamples(withStart: from, end: to))],
             sortDescriptors: [SortDescriptor(\.startDate)]
         )
-        return try await descriptor.result(for: store).compactMap { sample in
-            guard let value = HKCategoryValueSleepAnalysis(rawValue: sample.value) else { return nil }
-            let stage: SleepSample.Stage
-            switch value {
-            case .inBed: stage = .inBed
-            case .awake: stage = .awake
-            case .asleepCore: stage = .core
-            case .asleepDeep: stage = .deep
-            case .asleepREM: stage = .rem
-            case .asleepUnspecified: stage = .asleep
-            @unknown default: return nil
-            }
-            return SleepSample(start: sample.startDate, end: sample.endDate, stage: stage)
+        return try await descriptor.result(for: store).compactMap(Self.sleepSample)
+    }
+
+    private static func sleepSample(_ sample: HKCategorySample) -> SleepSample? {
+        guard let value = HKCategoryValueSleepAnalysis(rawValue: sample.value) else { return nil }
+        let stage: SleepSample.Stage
+        switch value {
+        case .inBed: stage = .inBed
+        case .awake: stage = .awake
+        case .asleepCore: stage = .core
+        case .asleepDeep: stage = .deep
+        case .asleepREM: stage = .rem
+        case .asleepUnspecified: stage = .asleep
+        @unknown default: return nil
         }
+        return SleepSample(start: sample.startDate, end: sample.endDate, stage: stage)
+    }
+
+    func sleepAdded(after anchor: Data?, since: Date) async throws -> (samples: [SleepSample], anchor: Data?) {
+        let descriptor = HKAnchoredObjectQueryDescriptor(
+            predicates: [.categorySample(type: HKCategoryType(.sleepAnalysis), predicate: HKQuery.predicateForSamples(withStart: since, end: nil))],
+            anchor: Self.anchor(anchor)
+        )
+        let result = try await descriptor.result(for: store)
+        return (result.addedSamples.compactMap(Self.sleepSample), Self.data(result.newAnchor))
+    }
+
+    func workoutsAdded(after anchor: Data?, since: Date) async throws -> (samples: [WorkoutSample], anchor: Data?) {
+        let descriptor = HKAnchoredObjectQueryDescriptor(
+            predicates: [.workout(HKQuery.predicateForSamples(withStart: since, end: nil))],
+            anchor: Self.anchor(anchor)
+        )
+        let result = try await descriptor.result(for: store)
+        return (result.addedSamples.map(Self.workoutSample), Self.data(result.newAnchor))
+    }
+
+    /// HealthKit's anchor, kept in the phone's store as bytes.
+    private static func anchor(_ data: Data?) -> HKQueryAnchor? {
+        data.flatMap { try? NSKeyedUnarchiver.unarchivedObject(ofClass: HKQueryAnchor.self, from: $0) }
+    }
+
+    private static func data(_ anchor: HKQueryAnchor?) -> Data? {
+        anchor.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
     }
 
     func workouts(from: Date, to: Date) async throws -> [WorkoutSample] {
@@ -49,11 +78,14 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
             predicates: [.workout(HKQuery.predicateForSamples(withStart: from, end: to))],
             sortDescriptors: [SortDescriptor(\.startDate)]
         )
-        return try await descriptor.result(for: store).map { workout in
-            let energy = workout.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: .kilocalorie())
-            return WorkoutSample(id: workout.uuid.uuidString, activity: Self.name(workout.workoutActivityType), start: workout.startDate,
-                                 end: workout.endDate, energyKcal: energy)
-        }
+        return try await descriptor.result(for: store).map(Self.workoutSample)
+    }
+
+    /// `duration` is the time worked out, pauses left out.
+    private static func workoutSample(_ workout: HKWorkout) -> WorkoutSample {
+        let energy = workout.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?.doubleValue(for: .kilocalorie())
+        return WorkoutSample(id: workout.uuid.uuidString, activity: name(workout.workoutActivityType), start: workout.startDate,
+                             end: workout.endDate, duration: workout.duration, energyKcal: energy)
     }
 
     func figures(days: [VaultDay], calendar: Calendar) async throws -> [VaultDay: DayFigures] {

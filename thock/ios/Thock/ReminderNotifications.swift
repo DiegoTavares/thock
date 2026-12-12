@@ -57,21 +57,29 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// identifier is not in `open` (the reminder closed, or moved to another
     /// due). Without permission there is nothing to hand over. Refreshes run
     /// one after another.
-    func refresh(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?) async {
+    /// `checkInDone` says whether a delivered check-in notification that
+    /// rang at a given moment is done with (its day answered or passed).
+    func refresh(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?, checkInDone: @escaping (Date) -> Bool) async {
         let previous = refreshing
         let task = Task { @MainActor in
             await previous?.value
-            await self.apply(alerts: alerts, open: open, health: health)
+            await self.apply(alerts: alerts, open: open, health: health, checkInDone: checkInDone)
         }
         refreshing = task
         await task.value
     }
 
-    private func apply(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?) async {
+    private func apply(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?, checkInDone: (Date) -> Bool) async {
         let status = await authorization()
         guard status == .authorized || status == .provisional || status == .ephemeral else { return }
-        let delivered = await center.deliveredNotifications().map(\.request.identifier)
-        let stale = ReminderSchedule.staleDelivered(delivered, open: open)
+        let deliveredNotifications = await center.deliveredNotifications()
+        let delivered = deliveredNotifications.map(\.request.identifier)
+        var stale = ReminderSchedule.staleDelivered(delivered, open: open)
+        // A check-in rung for a day since answered, or gone by, takes its
+        // live *Nothing unusual* off the lock screen.
+        if deliveredNotifications.contains(where: { $0.request.identifier == HealthSchedule.identifier && checkInDone($0.date) }) {
+            stale.append(HealthSchedule.identifier)
+        }
         if !stale.isEmpty {
             center.removeDeliveredNotifications(withIdentifiers: stale)
         }
@@ -83,11 +91,13 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
             let time = moment.flatMap { parts in parts.hour.flatMap { hour in parts.minute.flatMap { ClockTime(hour: hour, minute: $0) } } }
             return ReminderSchedule.Pending(identifier: request.identifier, title: request.content.title, body: request.content.body, date: date, time: time)
         }
-        await applyHealth(health, pending: pending.first { $0.identifier == HealthSchedule.identifier })
         let changes = ReminderSchedule.changes(pending: pending, wanted: alerts)
+        // Reminders that no longer fit go first, so the check-in never makes
+        // a 65th request that iOS would drop by its own rule.
         if !changes.remove.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: changes.remove)
         }
+        await applyHealth(health, pending: pending.first { $0.identifier == HealthSchedule.identifier })
         for alert in changes.add {
             let content = UNMutableNotificationContent()
             content.title = alert.title
@@ -148,10 +158,12 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         let identifier = response.notification.request.identifier
         Task { @MainActor in
             if identifier == HealthSchedule.identifier {
+                // The day it rang for, however much later it is answered.
+                let ringAt = response.notification.date
                 if action == HealthAnswer.nothingUnusual.rawValue {
-                    await AppDelegate.model.answerCheckInNothingUnusual()
+                    await AppDelegate.model.answerCheckInNothingUnusual(ringAt: ringAt)
                 } else if action == HealthAnswer.something.rawValue || action == UNNotificationDefaultActionIdentifier {
-                    await AppDelegate.model.openCheckInFromNotification()
+                    await AppDelegate.model.openCheckInFromNotification(ringAt: ringAt)
                 }
                 completionHandler()
                 return

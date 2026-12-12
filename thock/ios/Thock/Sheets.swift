@@ -326,6 +326,7 @@ struct YouSheet: View {
     @State private var confirmingDisconnect = false
     @State private var reporting = false
     @State private var busy = false
+    @State private var healthError: String?
 
     private var status: String {
         let waiting = model.waitingForDesk
@@ -414,10 +415,10 @@ struct YouSheet: View {
                                     .font(.system(size: 13))
                                     .foregroundStyle(Theme.dim)
                             } else {
-                                deskButton("Add sleep and exercise from Health") { await model.connectHealth() }
-                                Text("Thock reads your nights, workouts and daily figures into your notes. It never writes to Health.")
+                                deskButton("Add sleep and exercise from Health") { healthError = await model.connectHealth() }
+                                Text(healthError ?? "Thock reads your nights, workouts and daily figures into your notes. It never writes to Health.")
                                     .font(.system(size: 13))
-                                    .foregroundStyle(Theme.dim)
+                                    .foregroundStyle(healthError == nil ? Theme.dim : Theme.warn)
                             }
                         }
                     }

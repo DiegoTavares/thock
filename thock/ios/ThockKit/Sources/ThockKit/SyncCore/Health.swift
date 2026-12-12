@@ -122,8 +122,8 @@ public enum Schedule: Hashable, Sendable {
             break
         }
         var days: [Weekday] = []
-        for part in value.split(separator: ",", omittingEmptySubsequences: false) {
-            let text = Bytes.trimmed(String(part))
+        for part in Health.commaParts(value) {
+            let text = Bytes.trimmed(part)
             guard text.utf8.count >= 3, let index = Weekday.names.firstIndex(where: { $0.hasPrefix(text) }),
                   let day = Weekday(rawValue: index)
             else {
@@ -345,18 +345,34 @@ public enum Health {
     /// A label's key: lowercased, every run of characters that are not
     /// letters or digits turned into one `-`, with none at either end.
     public static func key(_ label: String) -> String {
-        var key = ""
+        // Built and trimmed scalar by scalar: `String`'s `hasSuffix` and
+        // `removeLast` see grapheme clusters, which a Prepend letter or a
+        // combining mark would glue to the dash.
+        var key = String.UnicodeScalarView()
         for scalar in label.unicodeScalars {
             if Tags.isAlphanumeric(scalar) {
-                key += scalar.properties.lowercaseMapping
-            } else if !key.isEmpty, !key.hasSuffix("-") {
-                key += "-"
+                key.append(contentsOf: scalar.properties.lowercaseMapping.unicodeScalars)
+            } else if let last = key.last, last != "-" {
+                key.append("-")
             }
         }
-        while key.hasSuffix("-") {
+        while key.last == "-" {
             key.removeLast()
         }
-        return key
+        return String(key)
+    }
+
+    /// Rust's `str ==`: the same bytes. Swift's `==` and `contains` use
+    /// canonical equivalence, which would merge a precomposed letter with
+    /// its decomposed spelling.
+    static func sameBytes(_ left: String, _ right: String) -> Bool {
+        left.utf8.elementsEqual(right.utf8)
+    }
+
+    /// `text` split on commas, by bytes: a comma followed by a combining
+    /// mark is still a separator, as on the desk.
+    static func commaParts(_ text: String) -> [String] {
+        Array(text.utf8).split(separator: UInt8(ascii: ","), omittingEmptySubsequences: false).map { Bytes.string($0[...]) }
     }
 
     // MARK: check-in.md
@@ -395,7 +411,7 @@ public enum Health {
         for index in section.own where content[index] {
             guard let label = bulletText(file.lines[index].text) else { continue }
             let key = Health.key(label)
-            if key.isEmpty || items.contains(where: { $0.key == key }) {
+            if key.isEmpty || items.contains(where: { sameBytes($0.key, key) }) {
                 continue
             }
             items.append(CheckInItem(label: label, key: key))
@@ -443,7 +459,7 @@ public enum Health {
         var medications: [Medication] = []
         for heading in file.headings() where heading.level == 2 {
             let key = Health.key(heading.text)
-            if key.isEmpty || medications.contains(where: { $0.key == key }) {
+            if key.isEmpty || medications.contains(where: { sameBytes($0.key, key) }) {
                 continue
             }
             var medication = Medication(name: Bytes.trimmed(heading.text), key: key)
@@ -540,7 +556,7 @@ public enum Health {
         var best: HealthEntry?
         var other: [String] = []
         for version in versions {
-            var added = version.other.filter { isBlank($0) || !other.contains($0) }
+            var added = version.other.filter { line in isBlank(line) || !other.contains { sameBytes($0, line) } }
             trimBlankLines(&added)
             if !added.isEmpty {
                 if !other.isEmpty {
@@ -649,9 +665,9 @@ public enum Health {
             return []
         }
         var keys: [String] = []
-        for part in value.split(separator: ",", omittingEmptySubsequences: false) {
-            let key = Health.key(String(part))
-            if !key.isEmpty, !keys.contains(key) {
+        for part in commaParts(value) {
+            let key = Health.key(part)
+            if !key.isEmpty, !keys.contains(where: { sameBytes($0, key) }) {
                 keys.append(key)
             }
         }

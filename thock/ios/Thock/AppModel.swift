@@ -444,7 +444,8 @@ final class AppModel {
     /// delivered ones for reminders since closed or moved.
     private func refreshAlerts() async {
         guard let session else { return }
-        await AppDelegate.notifier.refresh(alerts: session.reminderAlerts(), open: session.openReminderIdentifiers(), health: session.healthAlert())
+        await AppDelegate.notifier.refresh(alerts: session.reminderAlerts(), open: session.openReminderIdentifiers(), health: session.healthAlert(),
+                                           checkInDone: { session.isCheckInNotificationDone(ringAt: $0) })
         await askToRingForCheckIn()
     }
 
@@ -496,27 +497,50 @@ final class AppModel {
     // MARK: The bedtime check-in (V59 §11)
 
     /// The notification's *Nothing unusual*, which may have launched the app
-    /// in the background: the section with no `Had:`, then the Health
-    /// import and one round, as a reminder's answer is.
-    func answerCheckInNothingUnusual() async {
-        await boot()
-        await writeNothingUnusual()
+    /// in the background: the section with no `Had:` for the day the
+    /// notification rang for, then the Health import and one round, all
+    /// inside one background task, as a reminder's answer is.
+    func answerCheckInNothingUnusual(ringAt: Date) async {
+        await withBackgroundTime {
+            await boot()
+            await writeNothingUnusual(ringAt: ringAt)
+        }
     }
 
     /// `answerCheckInNothingUnusual` once the notebook is open. The launch
     /// arguments run inside the opening, so the smoke script calls this
-    /// directly.
-    private func writeNothingUnusual() async {
+    /// directly. A day that already has a check-in keeps it.
+    private func writeNothingUnusual(ringAt: Date) async {
         guard phase == .ready else { return }
-        guard perform({ try $0.answerNothingUnusual() }) else { return }
+        guard perform({ try $0.answerNothingUnusual(ringAt: ringAt) }) else { return }
+        await refreshAlerts()
         await importHealth()
         await syncInBackground()
     }
 
-    /// *Something…*, or a tap on the notification: the sheet, once the
-    /// app has greeted its person.
-    func openCheckInFromNotification() async {
+    /// Time to finish from a background launch: iOS suspends the app when
+    /// the notification's handler returns unless a task holds it.
+    private func withBackgroundTime(_ work: () async -> Void) async {
+        var grace = UIBackgroundTaskIdentifier.invalid
+        grace = UIApplication.shared.beginBackgroundTask {
+            UIApplication.shared.endBackgroundTask(grace)
+            grace = .invalid
+        }
+        await work()
+        if grace != .invalid {
+            UIApplication.shared.endBackgroundTask(grace)
+        }
+    }
+
+    /// The day the next check-in sheet opens for, when the notification
+    /// that asked for it rang on another check-in day.
+    @ObservationIgnored private var requestedCheckInDay: VaultDay?
+
+    /// *Something…*, or a tap on the notification: the sheet for the day it
+    /// rang for, once the app has greeted its person.
+    func openCheckInFromNotification(ringAt: Date) async {
         await boot()
+        requestedCheckInDay = session?.checkInDay(now: ringAt)
         EntryPoint.leave(.healthCheckIn)
         if phase == .ready, !needsGreeting {
             takePendingEntry()
@@ -562,27 +586,41 @@ final class AppModel {
     /// Reads Apple Health since the last time (V59 §11.3). Denied or
     /// unavailable reads find nothing; nothing here is the person's to fix,
     /// so a failure is logged, not shown.
+    /// Imports run one after another: a return from Face ID and an answer
+    /// can both ask while one is reading.
+    @ObservationIgnored private var importing: Task<Void, Never>?
+
     func importHealth() async {
-        guard phase == .ready, let session, !isReadOnly else { return }
-        do {
-            try await session.importHealth(from: Self.health)
-        } catch {
-            NSLog("Thock could not import from Health: \(error)")
+        let previous = importing
+        let task = Task { @MainActor in
+            await previous?.value
+            guard phase == .ready, let session, !isReadOnly else { return }
+            do {
+                try await session.importHealth(from: Self.health)
+            } catch {
+                NSLog("Thock could not import from Health: %@", String(describing: error))
+            }
         }
+        importing = task
+        await task.value
     }
 
     /// The footer of the check-in sheet and the You screen: iOS's Health
-    /// sheet, once; then the first import.
-    func connectHealth() async {
-        guard let session else { return }
+    /// sheet, once; then the first import. Only a request iOS answered
+    /// counts as asked; a failure is returned in a sentence and the button
+    /// stays.
+    func connectHealth() async -> String? {
+        guard let session else { return nil }
         do {
             try await Self.health.requestAuthorization()
         } catch {
-            NSLog("Thock could not ask for Health: \(error)")
+            NSLog("Thock could not ask for Health: %@", String(describing: error))
+            return "Health didn't open from Thock. Try again, or check that Health is set up on this iPhone."
         }
         session.noteHealthAsked()
         revision += 1
         await importHealth()
+        return nil
     }
 
     /// Every wake that may come while the app is in the background ends
@@ -743,6 +781,10 @@ final class AppModel {
         scheduleReminderRefresh()
         session?.noteHealthRoutineSeen()
         Task { await importHealth() }
+        if let text = toastForLater {
+            toastForLater = nil
+            show(text, action: "")
+        }
         // A new day draws without a store change.
         scheduleWatchSnapshot()
         // Reopens the feed the background let go of, starting with a round;
@@ -828,7 +870,9 @@ final class AppModel {
         case .journal: openJournal()
         case .clip: sheet = .clip
         case .ask: sheet = .ask
-        case .healthCheckIn: openCheckIn()
+        case .healthCheckIn:
+            openCheckIn(day: requestedCheckInDay)
+            requestedCheckInDay = nil
         }
     }
 
@@ -1359,7 +1403,7 @@ final class AppModel {
                 await healthAtTheDesk()
             case "checkin-nothing":
                 // The notification's *Nothing unusual* (V59 §11.1).
-                await writeNothingUnusual()
+                await writeNothingUnusual(ringAt: Date())
             case "checkin" where parts.count >= 2:
                 // `checkin:<symptom keys>:<exposure keys>`, comma-separated:
                 // the sheet ticked and saved (V59 §11.2).
@@ -1421,7 +1465,15 @@ final class AppModel {
 
     // MARK: Doing things
 
+    /// What went wrong while the app was in the background (a notification's
+    /// answer refused), said when the person next opens it.
+    @ObservationIgnored private var toastForLater: String?
+
     func show(_ text: String, action: String = "Undo", undo: (() -> Void)? = nil) {
+        if undo == nil, UIApplication.shared.applicationState == .background {
+            toastForLater = text
+            return
+        }
         toastTask?.cancel()
         let toast = Toast(text: text, action: action, undo: undo)
         withAnimation(.snappy) { self.toast = toast }

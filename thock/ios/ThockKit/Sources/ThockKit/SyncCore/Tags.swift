@@ -53,7 +53,7 @@ public enum Tags {
         return scanNote(file).map { found in
             let line = found.line < file.lines.count ? file.lines[found.line].text : ""
             var names: [String] = []
-            for tag in found.tags where !names.contains(tag.tag) {
+            for tag in found.tags where !names.contains(where: { Health.sameBytes($0, tag.tag) }) {
                 names.append(tag.tag)
             }
             return TaggedLine(line: found.line, tags: names, heading: found.heading, text: taggedText(line),

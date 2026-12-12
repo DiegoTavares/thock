@@ -240,12 +240,27 @@ extension VaultSession {
     }
 
     /// *Nothing unusual* from the notification: the section with no `Had:`
-    /// and no `Took:`, for the check-in day of `now`. Opening the app
-    /// afterwards offers what was had and taken, once.
-    public func answerNothingUnusual(now: Date = Date()) throws {
-        let day = checkInDay(now: now)
+    /// and no `Took:`, for the check-in day the notification rang for
+    /// (`ringAt`), however much later it is answered. A day that already
+    /// has a check-in keeps it: a button on the lock screen never replaces
+    /// what the person wrote. Opening the app afterwards offers what was had
+    /// and taken, once. Returns the day written, or `nil` when it kept the
+    /// answer that was there.
+    @discardableResult
+    public func answerNothingUnusual(ringAt: Date, now: Date = Date()) throws -> VaultDay? {
+        let day = checkInDay(now: ringAt)
+        guard !hasCheckIn(day) else { return nil }
         try saveCheckIn(HealthEntry(checkIn: .nothingUnusual, answered: LocalMinute(now, calendar: calendar)), day: day, now: now)
         store.setMeta(Self.healthStepTwoKey, day.iso)
+        return day
+    }
+
+    /// Whether a delivered check-in notification that rang at `ringAt` is
+    /// done with: its day has a check-in, or that day has passed (the desk
+    /// puts its prompt away then too, §8.4).
+    public func isCheckInNotificationDone(ringAt: Date, now: Date = Date()) -> Bool {
+        let day = checkInDay(now: ringAt)
+        return hasCheckIn(day) || day < checkInDay(now: now)
     }
 
     /// The day whose step 2 is still to offer after a *Nothing unusual*

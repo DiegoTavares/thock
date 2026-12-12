@@ -10,8 +10,12 @@ struct HealthCheckInSheet: View {
     let day: VaultDay
     let stepTwo: Bool
     @State private var form: HealthCheckInForm?
+    /// The day's answer when the form was filled in, to notice one that
+    /// arrived from the desk while the sheet was open.
+    @State private var loadedEntry: HealthEntry?
     @State private var error: String?
     @State private var connecting = false
+    @State private var healthError: String?
 
     private var when: String {
         let today = model.session?.checkInDay() ?? .today()
@@ -56,6 +60,7 @@ struct HealthCheckInSheet: View {
                             Text(error)
                                 .font(.system(size: 14))
                                 .foregroundStyle(Theme.warn)
+                                .onAppear { UIAccessibility.post(notification: .announcement, argument: error) }
                         }
                         footer
                     }
@@ -71,11 +76,8 @@ struct HealthCheckInSheet: View {
         }
         .padding(.horizontal, 20)
         .onAppear {
-            guard form == nil, var loaded = model.session?.checkInForm(day: day) else { return }
-            if stepTwo {
-                loaded.step = .hadAndTook
-            }
-            form = loaded
+            guard form == nil else { return }
+            load(step: stepTwo ? .hadAndTook : .symptoms)
         }
     }
 
@@ -87,7 +89,7 @@ struct HealthCheckInSheet: View {
                 Button {
                     connecting = true
                     Task {
-                        await model.connectHealth()
+                        healthError = await model.connectHealth()
                         connecting = false
                     }
                 } label: {
@@ -97,9 +99,9 @@ struct HealthCheckInSheet: View {
                 }
                 .disabled(connecting)
                 .padding(.top, 8)
-                Text("Thock reads your nights, workouts and daily figures into your notes. It never writes to Health.")
+                Text(healthError ?? "Thock reads your nights, workouts and daily figures into your notes. It never writes to Health.")
                     .font(.system(size: 13))
-                    .foregroundStyle(Theme.dim)
+                    .foregroundStyle(healthError == nil ? Theme.dim : Theme.warn)
             }
         }
     }
@@ -114,6 +116,7 @@ struct HealthCheckInSheet: View {
                         Image(systemName: ticked.contains(item.key) ? "checkmark.circle.fill" : "circle")
                             .font(.system(size: 20))
                             .foregroundStyle(ticked.contains(item.key) ? Theme.amber : Theme.dim)
+                            .accessibilityHidden(true)
                         Text(item.label)
                             .font(.system(size: 17))
                             .foregroundStyle(Theme.ink)
@@ -126,6 +129,13 @@ struct HealthCheckInSheet: View {
                 .accessibilityAddTraits(ticked.contains(item.key) ? .isSelected : [])
             }
         }
+    }
+
+    private func load(step: HealthCheckInForm.Step) {
+        guard let session = model.session, var loaded = session.checkInForm(day: day) else { return }
+        loaded.step = step
+        loadedEntry = session.healthEntry(day)
+        form = loaded
     }
 
     private func back() {
@@ -143,6 +153,12 @@ struct HealthCheckInSheet: View {
             return
         }
         guard let session = model.session else { return }
+        if session.healthEntry(day) != loadedEntry {
+            // Saving would replace an answer the person hasn't seen.
+            load(step: .symptoms)
+            error = "This day was answered from your desk while this was open. Here is that answer; change it or save it again."
+            return
+        }
         do {
             try session.saveCheckIn(form.entry(answered: LocalMinute(Date())), day: day)
             model.checkInSaved()
