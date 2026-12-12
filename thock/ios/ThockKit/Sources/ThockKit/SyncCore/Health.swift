@@ -628,11 +628,13 @@ public enum Health {
                 trimBlankLines(&versions[versions.count - 1].other)
                 versions.append(HealthEntry())
             }
-            // A known line that repeats a field after `Answered:` begins a
-            // second answer: a phone append that couldn't see this section
-            // lands below it.
+            // A repeated `- Check-in:` after `Answered:` begins a second
+            // answer: a phone append that couldn't see this section lands
+            // below it. Every built answer starts with that line; other
+            // repeats are the person's.
             let known = Bytes.string(Bytes.trimEnd(Array(text.utf8)[...]))
-            if !isProtected, versions[versions.count - 1].answered != nil, repeatsKnownLine(versions[versions.count - 1], known) {
+            let current = versions[versions.count - 1]
+            if !isProtected, current.answered != nil, current.checkIn != nil, startsAnAnswer(known) {
                 trimBlankLines(&versions[versions.count - 1].other)
                 versions.append(HealthEntry())
             }
@@ -646,11 +648,10 @@ public enum Health {
         return versions
     }
 
-    /// Whether `line` is a known line whose field `entry` already holds.
-    private static func repeatsKnownLine(_ entry: HealthEntry, _ line: String) -> Bool {
-        var empty = HealthEntry()
-        var copy = entry
-        return readKnownLine(&empty, line) && !readKnownLine(&copy, line)
+    /// Whether `line` is a readable `- Check-in:` line.
+    private static func startsAnAnswer(_ line: String) -> Bool {
+        var entry = HealthEntry()
+        return readKnownLine(&entry, line) && entry.checkIn != nil
     }
 
     /// Fills one known field of `entry` from `line`; `false` when the line
