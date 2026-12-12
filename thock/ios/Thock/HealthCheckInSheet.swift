@@ -60,7 +60,7 @@ struct HealthCheckInSheet: View {
                             Text(error)
                                 .font(.system(size: 14))
                                 .foregroundStyle(Theme.warn)
-                                .onAppear { UIAccessibility.post(notification: .announcement, argument: error) }
+
                         }
                         footer
                     }
@@ -75,6 +75,10 @@ struct HealthCheckInSheet: View {
             }
         }
         .padding(.horizontal, 20)
+        .onChange(of: error) { _, text in
+            // Said each time it changes, not only when it first appears.
+            if let text { UIAccessibility.post(notification: .announcement, argument: text) }
+        }
         .onAppear {
             guard form == nil else { return }
             load(step: stepTwo ? .hadAndTook : .symptoms)

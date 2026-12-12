@@ -40,16 +40,27 @@ enum EntryPoint: String, Sendable {
     case healthCheckIn = "checkin"
 
     private static let key = "pending-entry"
+    private static let dayKey = "pending-entry-day"
 
     /// Left by a control or shortcut for the app to pick up when it opens.
-    static func leave(_ entry: EntryPoint) {
-        ThockEnvironment.defaults.set(entry.rawValue, forKey: key)
+    /// `day` travels with it: the check-in day a notification rang for.
+    /// Leaving an entry without one clears any left before.
+    static func leave(_ entry: EntryPoint, day: VaultDay? = nil) {
+        let defaults = ThockEnvironment.defaults
+        defaults.set(entry.rawValue, forKey: key)
+        if let day {
+            defaults.set(day.iso, forKey: dayKey)
+        } else {
+            defaults.removeObject(forKey: dayKey)
+        }
     }
 
-    static func take() -> EntryPoint? {
+    static func take() -> (entry: EntryPoint, day: VaultDay?)? {
         let defaults = ThockEnvironment.defaults
+        let day = defaults.string(forKey: dayKey).flatMap(VaultDay.init(iso:))
+        defaults.removeObject(forKey: dayKey)
         guard let raw = defaults.string(forKey: key) else { return nil }
         defaults.removeObject(forKey: key)
-        return EntryPoint(rawValue: raw)
+        return EntryPoint(rawValue: raw).map { ($0, day) }
     }
 }

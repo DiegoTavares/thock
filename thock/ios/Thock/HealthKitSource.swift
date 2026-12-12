@@ -48,7 +48,7 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
 
     func sleepAdded(after anchor: Data?, since: Date) async throws -> (samples: [SleepSample], anchor: Data?) {
         let descriptor = HKAnchoredObjectQueryDescriptor(
-            predicates: [.categorySample(type: HKCategoryType(.sleepAnalysis), predicate: HKQuery.predicateForSamples(withStart: since, end: nil))],
+            predicates: [.categorySample(type: HKCategoryType(.sleepAnalysis), predicate: HKQuery.predicateForSamples(withStart: since, end: nil, options: .strictStartDate))],
             anchor: Self.anchor(anchor)
         )
         let result = try await descriptor.result(for: store)
@@ -57,7 +57,7 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
 
     func workoutsAdded(after anchor: Data?, since: Date) async throws -> (samples: [WorkoutSample], anchor: Data?) {
         let descriptor = HKAnchoredObjectQueryDescriptor(
-            predicates: [.workout(HKQuery.predicateForSamples(withStart: since, end: nil))],
+            predicates: [.workout(HKQuery.predicateForSamples(withStart: since, end: nil, options: .strictStartDate))],
             anchor: Self.anchor(anchor)
         )
         let result = try await descriptor.result(for: store)

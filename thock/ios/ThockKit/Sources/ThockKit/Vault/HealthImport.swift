@@ -82,6 +82,16 @@ public protocol HealthSource: Sendable {
     func figures(days: [VaultDay], calendar: Calendar) async throws -> [VaultDay: DayFigures]
 }
 
+/// A log line and what it stands for, independent of the phone's time
+/// zone: its instants and values. A record is written again only when this
+/// changes, so a flight to another zone doesn't rewrite last night in the
+/// new zone's clock (§12: records keep the wall-clock time they were
+/// written with).
+public struct ImportedRecord: Equatable, Sendable {
+    public var line: HealthLogLine
+    public var identity: String
+}
+
 /// What the import turns HealthKit's samples into. Pure.
 public enum HealthRecords {
     /// The first run reads this many days back.
@@ -108,7 +118,7 @@ public enum HealthRecords {
     /// One `sleep` line per night that ended in the window: the samples of
     /// every source merged into sessions, and for each wake day the session
     /// with the most sleep. Dated by the wake day.
-    public static func nights(_ samples: [SleepSample], windowStart: Date, now: Date, calendar: Calendar) -> [HealthLogLine] {
+    public static func nights(_ samples: [SleepSample], windowStart: Date, now: Date, calendar: Calendar) -> [ImportedRecord] {
         let sorted = samples.filter { $0.end > $0.start }.sorted { $0.start < $1.start }
         var sessions: [[SleepSample]] = []
         var sessionEnd = Date.distantPast
@@ -122,7 +132,7 @@ public enum HealthRecords {
                 sessionEnd = sample.end
             }
         }
-        var best: [VaultDay: (asleep: TimeInterval, line: HealthLogLine)] = [:]
+        var best: [VaultDay: (asleep: TimeInterval, record: ImportedRecord)] = [:]
         for session in sessions {
             guard let start = session.map(\.start).min(), let end = session.map(\.end).max(),
                   end >= windowStart, now.timeIntervalSince(end) >= settleTime
@@ -139,27 +149,32 @@ public enum HealthRecords {
                 return parts.isEmpty ? nil : minutes(covered(parts))
             }
             let wake = VaultDay(end, calendar: calendar)
-            let line = HealthLogLine(date: wake, record: .sleep(Sleep(
-                start: clock(start, calendar), end: clock(end, calendar), asleep: minutes(asleep),
-                deep: stage(.deep), rem: stage(.rem), core: stage(.core), awake: stage(.awake)
-            )), marker: "sleep:\(wake.iso)")
+            let sleep = Sleep(start: clock(start, calendar), end: clock(end, calendar), asleep: minutes(asleep),
+                              deep: stage(.deep), rem: stage(.rem), core: stage(.core), awake: stage(.awake))
+            let line = HealthLogLine(date: wake, record: .sleep(sleep), marker: "sleep:\(wake.iso)")
+            let figures = [sleep.asleep, sleep.deep, sleep.rem, sleep.core, sleep.awake].map { $0.map(String.init) ?? "-" }
+            let identity = (["sleep", instant(start), instant(end)] + figures).joined(separator: "|")
             if let current = best[wake], current.asleep >= asleep { continue }
-            best[wake] = (asleep, line)
+            best[wake] = (asleep, ImportedRecord(line: line, identity: identity))
         }
-        return best.values.map(\.line).sorted { $0.date < $1.date }
+        return best.values.map(\.record).sorted { $0.line.date < $1.line.date }
     }
 
     /// One `workout` line per workout that started in the window and ended.
-    public static func workouts(_ samples: [WorkoutSample], windowStart: Date, now: Date, calendar: Calendar) -> [HealthLogLine] {
+    public static func workouts(_ samples: [WorkoutSample], windowStart: Date, now: Date, calendar: Calendar) -> [ImportedRecord] {
         samples.filter { $0.start >= windowStart && $0.end <= now }
             .sorted { $0.start < $1.start }
             .compactMap { sample in
                 let activity = Health.key(sample.activity)
                 guard !activity.isEmpty else { return nil }
-                return HealthLogLine(date: VaultDay(sample.start, calendar: calendar), record: .workout(Workout(
-                    activity: activity, start: clock(sample.start, calendar),
-                    minutes: minutes(sample.duration ?? sample.end.timeIntervalSince(sample.start)), energyKcal: sample.energyKcal.flatMap(rounded)
-                )), marker: sample.id)
+                // A zero duration (some third-party workouts) says nothing.
+                let duration = sample.duration.flatMap { $0 > 0 ? $0 : nil } ?? sample.end.timeIntervalSince(sample.start)
+                let workout = Workout(activity: activity, start: clock(sample.start, calendar), minutes: minutes(duration),
+                                      energyKcal: sample.energyKcal.flatMap(rounded))
+                let identity = ["workout", sample.id, activity, instant(sample.start), String(workout.minutes), workout.energyKcal.map(String.init) ?? "-"]
+                    .joined(separator: "|")
+                return ImportedRecord(line: HealthLogLine(date: VaultDay(sample.start, calendar: calendar), record: .workout(workout), marker: sample.id),
+                                      identity: identity)
             }
     }
 
@@ -177,14 +192,21 @@ public enum HealthRecords {
     }
 
     /// One `vitals` line per completed day with any figure.
-    public static func vitals(_ figures: [VaultDay: DayFigures], days: [VaultDay]) -> [HealthLogLine] {
+    public static func vitals(_ figures: [VaultDay: DayFigures], days: [VaultDay]) -> [ImportedRecord] {
         days.compactMap { day in
             guard let figures = figures[day] else { return nil }
             let vitals = Vitals(restingHeartRate: figures.restingHeartRate.flatMap(rounded), heartRateVariability: figures.heartRateVariability.flatMap(rounded),
                                 steps: figures.steps.flatMap(rounded), activeKcal: figures.activeKcal.flatMap(rounded))
             guard !vitals.isEmpty else { return nil }
-            return HealthLogLine(date: day, record: .vitals(vitals), marker: "vitals:\(day.iso)")
+            let values = [vitals.restingHeartRate, vitals.heartRateVariability, vitals.steps, vitals.activeKcal].map { $0.map(String.init) ?? "-" }
+            return ImportedRecord(line: HealthLogLine(date: day, record: .vitals(vitals), marker: "vitals:\(day.iso)"),
+                                  identity: (["vitals", day.iso] + values).joined(separator: "|"))
         }
+    }
+
+    /// An absolute time to the minute, the same in every zone.
+    static func instant(_ date: Date) -> String {
+        String(Int((date.timeIntervalSince1970 / 60).rounded()))
     }
 
     /// The seconds the intervals cover, overlaps counted once (sources
@@ -232,6 +254,7 @@ extension VaultSession {
     static let healthAskedKey = "health.asked"
     static let healthSleepAnchorKey = "health.anchor.sleep"
     static let healthWorkoutAnchorKey = "health.anchor.workouts"
+    static let healthAnchorSinceKey = "health.anchor.since"
     /// Markers are remembered this long past the window they could reappear
     /// in, then forgotten.
     static let markerMemoryDays = 60
@@ -248,12 +271,13 @@ extension VaultSession {
     }
 
     /// What was last queued for a marker: the day its record belongs to,
-    /// and a hash of the line, so a record that changed (a night that went
-    /// on, a day whose steps grew) is written again as a new line (§6.4)
-    /// and one that didn't is not.
+    /// and a hash of the record's identity (its instants and values), so a
+    /// record that changed (a night that went on, a day whose steps grew)
+    /// is written again as a new line (§6.4) and one that didn't is not,
+    /// whatever zone the phone is in now.
     struct WrittenRecord: Codable, Equatable {
         var day: String
-        var line: String
+        var record: String
     }
 
     func healthMarkers() -> [String: WrittenRecord] {
@@ -283,14 +307,20 @@ extension VaultSession {
     public func importHealth(from source: HealthSource, now: Date = Date()) async throws -> Int {
         guard hasHealthRoutine, source.isAvailable, hasAskedForHealth else { return 0 }
         let start = HealthRecords.windowStart(cursor: healthCursor, now: now, calendar: calendar)
-        let floor = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -(HealthRecords.firstRunDays + 1), to: now) ?? now)
-        let day = TimeInterval(24 * 60 * 60)
+        // The anchored queries keep the predicate they began with, the first
+        // run's `firstRunDays` back, so the anchor always answers the same
+        // question.
+        let floor = store.meta(Self.healthAnchorSinceKey).flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
+            ?? HealthRecords.windowStart(cursor: nil, now: now, calendar: calendar)
 
         let addedSleep = try await source.sleepAdded(after: anchor(Self.healthSleepAnchorKey), since: floor)
-        // Every night a newly received sample belongs to is rebuilt whole,
-        // and so is every night since the cursor (one still settling then).
-        let nightsFrom = min(start, addedSleep.samples.map(\.end).min() ?? start)
-        let sleepFrom = min(start, addedSleep.samples.map(\.start).min() ?? start).addingTimeInterval(-day)
+        // Every wake day a newly received sample touches is rebuilt whole, so
+        // that day's main night competes with a late nap; and so is every
+        // night since the cursor (one still settling then).
+        let touched = addedSleep.samples.map(\.end).min().map { calendar.startOfDay(for: $0) }
+        let nightsFrom = min(start, touched ?? start)
+        let earliest = min(nightsFrom, addedSleep.samples.map(\.start).min() ?? nightsFrom)
+        let sleepFrom = calendar.date(byAdding: .day, value: -1, to: earliest) ?? earliest
         var records = HealthRecords.nights(try await source.sleep(from: sleepFrom, to: now), windowStart: nightsFrom, now: now, calendar: calendar)
 
         let addedWorkouts = try await source.workoutsAdded(after: anchor(Self.healthWorkoutAnchorKey), since: floor)
@@ -304,13 +334,15 @@ extension VaultSession {
         }
 
         var markers = healthMarkers()
-        let fresh = records.filter { record in
-            guard let marker = record.marker else { return false }
-            let line = SyncCore.sha256Hex(Health.formatLogLine(record))
-            guard markers[marker]?.line != line else { return false }
-            markers[marker] = WrittenRecord(day: record.date.iso, line: line)
+        let fresh = records.filter { imported in
+            guard let marker = imported.line.marker else { return false }
+            let identity = SyncCore.sha256Hex(imported.identity)
+            // The same record under another marker is one a zone change
+            // moved across midnight (the wake day, the workout's date).
+            guard markers[marker]?.record != identity, !markers.values.contains(where: { $0.record == identity }) else { return false }
+            markers[marker] = WrittenRecord(day: imported.line.date.iso, record: identity)
             return true
-        }
+        }.map(\.line)
         if !fresh.isEmpty {
             try record(writes(now: now).healthLog(fresh))
         }
@@ -319,6 +351,7 @@ extension VaultSession {
         if let data = try? JSONEncoder().encode(markers), let text = String(data: data, encoding: .utf8) {
             store.setMeta(Self.healthMarkersKey, text)
         }
+        store.setMeta(Self.healthAnchorSinceKey, String(floor.timeIntervalSince1970))
         store.setMeta(Self.healthSleepAnchorKey, addedSleep.anchor?.base64EncodedString())
         store.setMeta(Self.healthWorkoutAnchorKey, addedWorkouts.anchor?.base64EncodedString())
         store.setMeta(Self.healthCursorKey, String(now.timeIntervalSince1970))

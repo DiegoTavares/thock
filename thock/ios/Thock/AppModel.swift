@@ -162,7 +162,9 @@ final class AppModel {
     private var isAuthenticating = false
     /// Set on launch and on every return from the background.
     private var needsGreeting = true
-    private var entryAfterUnlock: EntryPoint?
+    /// What to open once the person is in, with the check-in day a
+    /// notification asked for, when it asked for one.
+    @ObservationIgnored private var entryAfterUnlock: (entry: EntryPoint, day: VaultDay?)?
     /// Set by the open editor: commits what it holds and says where it is,
     /// so leaving the app loses nothing (V46 §5.3).
     @ObservationIgnored private var leaving: (() -> LiveEditor)?
@@ -532,16 +534,11 @@ final class AppModel {
         }
     }
 
-    /// The day the next check-in sheet opens for, when the notification
-    /// that asked for it rang on another check-in day.
-    @ObservationIgnored private var requestedCheckInDay: VaultDay?
-
     /// *Something…*, or a tap on the notification: the sheet for the day it
     /// rang for, once the app has greeted its person.
     func openCheckInFromNotification(ringAt: Date) async {
         await boot()
-        requestedCheckInDay = session?.checkInDay(now: ringAt)
-        EntryPoint.leave(.healthCheckIn)
+        EntryPoint.leave(.healthCheckIn, day: session?.checkInDay(now: ringAt))
         if phase == .ready, !needsGreeting {
             takePendingEntry()
         }
@@ -756,9 +753,9 @@ final class AppModel {
         isAuthenticating = true
         isUnlocked = await ownerIsPresent()
         isAuthenticating = false
-        if isUnlocked, let entry = entryAfterUnlock {
+        if isUnlocked, let pending = entryAfterUnlock {
             entryAfterUnlock = nil
-            open(entry)
+            open(pending.entry, day: pending.day)
         }
         if isUnlocked {
             offerStepTwo()
@@ -792,7 +789,8 @@ final class AppModel {
         Task { await engine?.start() }
         guard needsGreeting else { return }
         needsGreeting = false
-        let entry = EntryPoint.take()
+        let taken = EntryPoint.take()
+        let entry = taken?.entry
         let point = takeResumePoint()
         // Anywhere but today's canvas comes back as it was left (V46 §5.2);
         // a widget, a shortcut or a link asks for something else instead.
@@ -824,7 +822,7 @@ final class AppModel {
         }
         if let entry, entry != .journal {
             // Writing needs no unlock: the sheet rises over the locked canvas.
-            open(entry)
+            open(entry, day: taken?.day)
             if isPractice { Task { await unlock() } }
             return
         }
@@ -834,7 +832,7 @@ final class AppModel {
         case .capture?, .clip?: return
         default: break
         }
-        entryAfterUnlock = entry
+        entryAfterUnlock = entry.map { ($0, taken?.day) }
         Task { await unlock() }
     }
 
@@ -857,11 +855,13 @@ final class AppModel {
 
     // MARK: Entry points
 
-    func open(_ entry: EntryPoint) {
+    /// `day` is the check-in day a notification asked for; every other
+    /// entry ignores it.
+    func open(_ entry: EntryPoint, day: VaultDay? = nil) {
         guard phase == .ready else { return }
         if entry == .journal || entry == .ask || entry == .healthCheckIn, !isUnlocked {
             // Both show what the vault holds, so they wait.
-            entryAfterUnlock = entry
+            entryAfterUnlock = (entry, day)
             Task { await unlock() }
             return
         }
@@ -870,9 +870,7 @@ final class AppModel {
         case .journal: openJournal()
         case .clip: sheet = .clip
         case .ask: sheet = .ask
-        case .healthCheckIn:
-            openCheckIn(day: requestedCheckInDay)
-            requestedCheckInDay = nil
+        case .healthCheckIn: openCheckIn(day: day)
         }
     }
 
@@ -1236,8 +1234,8 @@ final class AppModel {
     }
 
     func takePendingEntry() {
-        if let entry = EntryPoint.take() {
-            open(entry)
+        if let taken = EntryPoint.take() {
+            open(taken.entry, day: taken.day)
         }
     }
 

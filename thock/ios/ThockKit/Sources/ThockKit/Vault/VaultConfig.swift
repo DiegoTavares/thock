@@ -268,7 +268,8 @@ public struct VaultConfig: Equatable, Sendable {
     public var reminders = ReminderSettings()
     /// The Routine registry (`[[routines.installed]]`, then the pre-V7
     /// `[[areas.installed]]` for ids not already listed): id and whether it
-    /// is enabled, which defaults to true as on the desk.
+    /// is enabled, which defaults to true as on the desk. A hand-edited
+    /// file may list an id twice; any enabled entry counts, as on the desk.
     public var installedRoutines: [InstalledRoutine] = []
 
     public init() {}
@@ -331,14 +332,20 @@ public struct VaultConfig: Equatable, Sendable {
             break
         }
 
-        for key in ["routines.installed", "areas.installed"] {
-            guard case .array(let entries)? = values[key] else { continue }
-            for case .table(let entry) in entries {
-                guard let id = entry["id"]?.string, !installedRoutines.contains(where: { $0.id == id }) else { continue }
+        // As the desk merges them: every `routines` entry, duplicates
+        // included, then the legacy `areas` entries whose id isn't there.
+        func entries(_ key: String) -> [InstalledRoutine] {
+            guard case .array(let tables)? = values[key] else { return [] }
+            return tables.compactMap { value in
+                guard case .table(let entry) = value, let id = entry["id"]?.string else { return nil }
                 var enabled = true
                 if case .bool(let flag)? = entry["enabled"] { enabled = flag }
-                installedRoutines.append(InstalledRoutine(id: id, enabled: enabled))
+                return InstalledRoutine(id: id, enabled: enabled)
             }
+        }
+        installedRoutines = entries("routines.installed")
+        for legacy in entries("areas.installed") where !installedRoutines.contains(where: { $0.id == legacy.id }) {
+            installedRoutines.append(legacy)
         }
 
         languageName = text("language.name")

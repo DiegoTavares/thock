@@ -646,10 +646,13 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
   Health") and from the You screen, never on launch. Denied or unavailable (iPad, no Health) is
   an empty state, never an error.
 - **When:** on app foreground and after any check-in answer. No background delivery.
-- **What:** everything since the cursor, at most 30 days back on first run. Each run reads from
-  the day before the cursor's day, and sleep and workouts also from what Health received since the
-  last run whatever day it is about (HealthKit's anchored queries, kept in the phone's store), so a
-  device that hands Health its data days late still comes in:
+- **What:** everything since the cursor, at most 30 days back on first run (and the evening
+  before, for a night that began then). Each run reads from the day before the cursor's day, and
+  sleep and workouts also from what Health received since the last run whatever day it is about
+  (HealthKit's anchored queries, kept in the phone's store, always asked from the first run's
+  30-day start), so a device that hands Health its data days late still comes in. Every wake day
+  such a late sample touches is rebuilt whole, so a nap handed over late competes with that day's
+  night instead of replacing it:
   - one `sleep` line per night that ended, built from the main in-bed/asleep session for the
     night (samples merged across sources, the longest sleep period ending that day). Samples less
     than an hour apart are one session; the session with the most time asleep (any asleep stage,
@@ -657,14 +660,16 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
     day. A night is written once it ended 30 minutes ago, since a watch hands its samples over
     after waking;
   - one `workout` line per workout sample that ended, its minutes the time worked out (pauses
-    left out);
+    left out; end minus start when Health records no duration);
   - one `vitals` line per **completed** day (never today), read once the day ended two hours
     ago so the watch's last hours are in.
-- **Dedup:** the cursor, the anchors, and for each marker the last line queued for it (as a hash)
-  are kept in the phone's store. A record whose line is what was last queued for its marker is not
-  written again; a record that changed (a night that went on, a day whose steps grew after it was
-  read) is written as a new line with the same marker, which the timeline reads as the record
-  (§6.4). The cursor, the anchors and the markers move only after the writes are queued; a run cut
+- **Dedup:** the cursor, the anchors, and for each marker a hash of the last record queued for it
+  are kept in the phone's store. The hash is of the record's instants and values (start and end as
+  absolute times, the minutes, the figures), never of the formatted line, which depends on the
+  phone's time zone. A record that is what was last queued, under its marker or under another (a
+  zone change can move a wake day across midnight), is not written again; a record that changed (a
+  night that went on, a day whose steps grew after it was read) is written as a new line with the
+  same marker, which the timeline reads as the record (§6.4). The cursor, the anchors and the markers move only after the writes are queued; a run cut
   short after queueing writes nothing twice, since a line already in the phone's copy is a no-op.
   A marker is forgotten 60 days before the window it could come back in.
 - HealthKit never says whether reading was allowed, so the phone imports once the person has been
@@ -693,9 +698,15 @@ text. The Ask system prompt includes the conventions file when the Routine is on
 - **Two symptoms with the same key:** the second is dropped from the sheet.
 - **The daily note has a hand-written `## Health`:** it is the check-in's section; unknown lines
   in it are preserved by the desk and phone builders as one block below the known ones (`Asked:`
-  lines too), paragraphs and blank lines as written (§6.3).
+  lines too), paragraphs and blank lines as written (§6.3). A hand-written section with no
+  `Answered:` line takes an answer the phone appended without seeing it as unknown lines, a known
+  choice: without an `Answered:` there is no first answer to tell apart from the second.
 - **Check-in after midnight:** see the 04:00 rule (§8.1).
-- **Time zone change:** records keep the local wall-clock time they were written with.
+- **Time zone change:** records keep the local wall-clock time they were written with. The phone
+  doesn't write a Health record again in the new zone's clock (§11.3).
+- **A Health record that returns to an earlier value** (steps 8000, then 9000, then 8000 again)
+  keeps its last different line (9000) in the log, a known limit: the phone appends the third line,
+  but a line already in the file is a no-op under V34's append rule.
 - **Phone answers for a day whose note the desk has not created:** the append creates it from the
   template (V33 §14 create-if-missing).
 - **Health log over 2 MB:** impossible in practice at ~100 bytes a line and a file per month.
