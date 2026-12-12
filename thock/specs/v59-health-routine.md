@@ -671,7 +671,8 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
   night that went on, a day whose steps grew after it was read) is written as a new line with the
   same marker, which the timeline reads as the record (§6.4). The cursor, the anchors and the markers move only after the writes are queued; a run cut
   short after queueing writes nothing twice, since a line already in the phone's copy is a no-op.
-  A marker is forgotten 60 days before the window it could come back in.
+  Markers are kept for every record from the first run's start on, since the anchored queries
+  can bring back any of them; a marker is forgotten only once it is 60 days older than that.
 - HealthKit never says whether reading was allowed, so the phone imports once the person has been
   through iOS's Health sheet from Thock; a denied read finds nothing. Like everything in V59, the
   import runs only with the Routine on the phone (G6).
@@ -703,7 +704,11 @@ text. The Ask system prompt includes the conventions file when the Routine is on
   choice: without an `Answered:` there is no first answer to tell apart from the second.
 - **Check-in after midnight:** see the 04:00 rule (§8.1).
 - **Time zone change:** records keep the local wall-clock time they were written with. The phone
-  doesn't write a Health record again in the new zone's clock (§11.3).
+  doesn't write a sleep or workout record again in the new zone's clock (§11.3). A day's vitals
+  still inside the re-read window are summed over the new zone's day, so they may get a new line
+  there. Two different nights can share a wake day across zones (one ended in the old zone's
+  morning, the next in the new zone's): both lines stay in the log, and the timeline reads the
+  later.
 - **A Health record that returns to an earlier value** (steps 8000, then 9000, then 8000 again)
   keeps its last different line (9000) in the log, a known limit: the phone appends the third line,
   but a line already in the file is a no-op under V34's append rule.
