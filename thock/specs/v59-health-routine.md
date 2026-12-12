@@ -336,9 +336,12 @@ says so, and edits by hand are overwritten.
   (to compute `Missed:`); exam sidecars (`- Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L
   · [[…]]`); and tag-service lines for `health` and its sub-tags.
 - **Days:** newest first. A day appears when it has any entry, and every day from the Routine's
-  first check-in to yesterday appears at least as `- Check-in: none` (G2), at most 366 days back.
-  Today appears once it has an entry. This month's file always exists (header only when empty),
-  so the quick link opens. The day is looked at every minute, so a laptop that slept through
+  first check-in to yesterday appears at least as `- Check-in: none` (G2). The start is fixed: the
+  first check-in on or after the Routine's recorded install date (the first check-in ever when no
+  date is recorded), so a check-in hand-written into an old note fills nothing and old months stop
+  changing. Today appears once it has an entry. This month's file always exists (header only when
+  empty), for the check-in day and for the calendar month, so the quick link opens between 00:00
+  and 04:00 on the 1st too. The day is looked at every minute, so a laptop that slept through
   04:00 catches up on waking.
 - **`Missed:`** lists medications expected that day (§6.2) and not in `Took:`, after `Took:`. On a
   `Check-in: none` day medication is unknown and `Missed:` is omitted, and so it is on a day whose
