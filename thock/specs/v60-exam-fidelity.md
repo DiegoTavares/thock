@@ -220,9 +220,7 @@ code).
 - [ ] `conventions.md`, `health-check.md`, `Health.md` (§6)
 - [ ] V59 §6.5, §7 and §9.3 point here; VISION.md §12 when shipped
 
-## 10. Open questions
+## 10. Decided
 
-- Should a doubtful row also hold back the `high:`/`low:` it carries, or show both? This draft
-  shows both.
-- `at limit` is exact equality. A band (within 2% of a bound) would also catch a value just
-  inside its range; it would also make noise on every panel.
+- A doubtful row shows both: its `high:`/`low:` flag and its `check:` entry.
+- `at limit` is exact equality with a bound. No band.

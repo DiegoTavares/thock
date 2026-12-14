@@ -345,7 +345,11 @@ says so, and edits by hand are overwritten.
 
 - **Sources:** `## Health` sections of daily notes; `health/log/*.md`; `health/medications.md`
   (to compute `Missed:`); exam sidecars (`- Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L
-  · [[…]]`); and tag-service lines for `health` and its sub-tags.
+  · [[…]]`); and tag-service lines for `health` and its sub-tags from the person's own notes.
+  A tagged line under `routines/`, `skills/`, `templates/` or `memory/` (compared without case) is
+  never listed: those folders hold Routine docs, rituals, templates and agent memory, whose
+  mentions of the tag are examples, not records. The tag index itself stays generic and indexes
+  them as before.
 - **Days:** newest first. A day appears when it has any entry, and every day from the Routine's
   first check-in to yesterday appears at least as `- Check-in: none` (G2). The start is fixed: the
   first check-in on or after the Routine's recorded install date (the first check-in ever when no
@@ -365,8 +369,8 @@ says so, and edits by hand are overwritten.
   index links are (`[[daily/20261211_Dec-Fri]]`); the example above shortens them.
 - **Lines per source:** sleep shows deep and rem only; workouts are in start order; vitals show
   rhr, hrv and steps; an exam shows its title without the trailing date and every row with a
-  `Flag`. Tagged lines from `templates/` and from the daily note's own `## Health` section are left
-  out; a tagged line's reminder token is left out (a copy would be a second reminder), and the
+  `Flag`. Tagged lines from the folders above and from the daily note's own `## Health` section
+  are left out; a tagged line's reminder token is left out (a copy would be a second reminder), and the
   same words on one day show once.
 - **Rewrites** are whole-file for a generated file, through the project `Fs`, and only when the
   content changed. Old months stop changing, so sync stays quiet. A month file whose days are all
@@ -448,6 +452,17 @@ timeline sections, under the same "if the Routine exists" condition. (`###`, so 
 review's `## Week Review` section; the wall removes a Health section at any level.) The Timeline
 Routine's manifest goes to version 14 for the new reads and writes.
 
+These steps reach a vault through V29: an untouched Wrap is replaced on the next reconcile, an
+edited one is staged under `.thock/pending/` and offered by the rail's "rituals to update" row.
+A person may have declined that update before Health mattered to them, and V29 never offers a
+declined version again. So enabling the Health Routine (first install or re-enable) calls
+`offer_health_rituals`, which re-offers the shipped Wrap Today, Week Review, Reflect and Rebuild
+Memory through the same pending folder when the vault's copy differs, ignoring the updates lock
+for that one pass. An untouched older copy is replaced in place; an edited one is only staged;
+a ritual missing from the vault is left to its Routine. Set Up Health then reads the vault's
+`wrap-today.md` and, when it has no "Tag the day's health lines" heading, tells the person in one
+sentence that Wrap won't tag yet and that **rituals to update** in the rail merges the step in.
+
 ### 8.4 The bedtime prompt
 
 `health_prompt.rs`, on the reminder notifier's 60-second clock:
@@ -503,6 +518,13 @@ other computers read. When `routines/health/` exists, Reflect and Rebuild Memory
 into `memory/`; a durable health fact goes to `health/notes.md` instead, appended as one dated
 line with its source, and walled by its path.
 
+Whether or not the Routine is installed, no line a ritual writes under `memory/` carries a
+`#health` tag, including a line that only talks about the feature (a project adding health
+tags): the ritual writes "health tag" in words. The wall removes any tagged line (§10), so a
+tagged memory line would vanish for bridge agents. Reflect states this as a ground rule (**No
+health tag in memory, ever**); Rebuild Memory, Reading Week (`memory/inbox.md`), Refresh Inbox
+Policy (`memory/work.md`) and `conventions.md` repeat it.
+
 ### 9.2 Health Check (ritual)
 
 `health-check.md`: ask what the person is feeling (one `ask`), read the timeline as above, the
@@ -521,7 +543,9 @@ ritual tells the agent to write.
 ### 9.4 Set Up Health (onboarding)
 
 Three questions (`ask`): the bedtime hour; which symptoms and exposures to track (editing the
-default lists); medications. Writes `check-in.md` and `medications.md`.
+default lists); medications. Writes `check-in.md` and `medications.md`. Then it checks that the
+vault's Wrap has the health step and, when it doesn't, says so in a sentence and points at
+**rituals to update** (§8.3).
 
 ## 10. Privacy: the bridge wall
 
@@ -790,6 +814,21 @@ doesn't start before that.
 - [x] Ask includes the conventions (§11.4)
 - [x] V33 §14 rows; `script/test` and `script/smoke` pass; TestFlight build uploaded (build 29,
       2026-12-11)
+
+**Found in use (2026-12-14)**
+
+The first days in a real vault showed three gaps, fixed on this branch:
+
+- The timeline listed two `Tagged:` lines the person never wrote: a wrapped example sentence in
+  the Routine's own `Health.md` and a `memory/projects/` line that mentioned the tag. The
+  timeline now takes tagged lines only from the person's notes (§7), and `Health.md` shows its
+  example in a code block; a test checks that no shipped asset carries a health tag outside code.
+- That memory line was walled from bridge agents, as designed. The cause was a ritual writing the
+  tag into `memory/`; the memory-writing rituals now write "health tag" in words (§9.1).
+- Wrap never tagged: the vault's Wrap was edited, so V29 had staged the health step under
+  `.thock/pending/`, and the rail's "rituals to update" row offered it, but nothing pointed at it
+  when Health was enabled. Enabling Health now re-offers the health-aware rituals and Set Up Health
+  says when Wrap has no health step (§8.3, §9.4).
 
 ## 14. Follow-ups
 
