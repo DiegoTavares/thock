@@ -105,17 +105,25 @@ impl ExamRow {
     /// The flag without the person's `ok`: `low`, `high`, other text, or
     /// empty.
     pub fn shown_flag(&self) -> String {
-        self.flag
-            .split_whitespace()
+        if !self.is_ok() {
+            return self.flag.clone();
+        }
+        // `high, ok` and `high (ok)` show as `high`.
+        self.flag_words()
             .filter(|word| !word.eq_ignore_ascii_case("ok"))
             .collect::<Vec<_>>()
             .join(" ")
     }
 
     fn is_ok(&self) -> bool {
-        self.flag
-            .split_whitespace()
+        self.flag_words()
             .any(|word| word.eq_ignore_ascii_case("ok"))
+    }
+
+    fn flag_words(&self) -> impl Iterator<Item = &str> {
+        self.flag
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
     }
 
     /// `Vitamin D (25-OH) 48 nmol/L`.
@@ -240,18 +248,18 @@ fn check_rows(rows: &mut [ExamRow]) {
         };
         let flag = row.shown_flag();
         let flagged = flag.eq_ignore_ascii_case("low") || flag.eq_ignore_ascii_case("high");
-        let flag_disagrees = Range::parse(&row.range).is_some_and(|range| {
-            match (range.compare(&value), flag.to_lowercase().as_str()) {
-                (Comparison::Low, "low") | (Comparison::High, "high") => false,
-                (Comparison::Low | Comparison::High, _) => flag.is_empty() || flagged,
-                (Comparison::Inside | Comparison::AtLimit, _) => flagged,
-            }
-        });
+        let comparison = Range::parse(&row.range).and_then(|range| range.compare(&value));
+        let flag_disagrees =
+            comparison.is_some_and(
+                |comparison| match (comparison, flag.to_lowercase().as_str()) {
+                    (Comparison::Low, "low") | (Comparison::High, "high") => false,
+                    (Comparison::Low | Comparison::High, _) => flag.is_empty() || flagged,
+                    (Comparison::Inside | Comparison::AtLimit, _) => flagged,
+                },
+            );
         let missing_range = most_have_a_range && !row.unit.is_empty() && row.range.is_empty();
         row.doubtful = (flag_disagrees || missing_range) && !row.is_ok();
-        row.at_limit = flag.is_empty()
-            && Range::parse(&row.range)
-                .is_some_and(|range| range.compare(&value) == Comparison::AtLimit);
+        row.at_limit = flag.is_empty() && comparison == Some(Comparison::AtLimit);
     }
 }
 
@@ -284,13 +292,31 @@ impl Decimal {
         })
     }
 
-    /// A range bound: commas inside the number are dropped (`100,000`).
+    /// A range bound. A comma is read only as a thousands separator: a
+    /// first group of one to three digits not starting with `0`, then
+    /// groups of exactly three (`1,000`, `100,000`). Any other comma (`5,9`,
+    /// `0,4`, `0,125`) may be a decimal comma, so the bound is not read.
     fn parse_bound(text: &str) -> Option<Self> {
         let text = text.trim();
-        if text.starts_with(',') || text.ends_with(',') {
+        if !text.contains(',') {
+            return Self::parse(text);
+        }
+        let (whole, fraction) = match text.split_once('.') {
+            Some((whole, fraction)) => (whole, Some(fraction)),
+            None => (text, None),
+        };
+        let mut groups = whole.split(',');
+        let first = groups.next()?;
+        let first_ok = (1..=3).contains(&first.len()) && !first.starts_with('0');
+        let digits = |group: &str| group.chars().all(|c| c.is_ascii_digit());
+        if !first_ok || !digits(first) || !groups.all(|group| group.len() == 3 && digits(group)) {
             return None;
         }
-        Self::parse(&text.replace(',', ""))
+        let joined = whole.replace(',', "");
+        match fraction {
+            Some(fraction) => Self::parse(&format!("{joined}.{fraction}")),
+            None => Self::parse(&joined),
+        }
     }
 }
 
@@ -313,14 +339,19 @@ enum Comparison {
     High,
 }
 
+/// The dashes a range is split on: en dash, hyphen, em dash.
+const RANGE_DASHES: [char; 3] = ['–', '-', '—'];
+
 impl Range {
     fn parse(text: &str) -> Option<Self> {
         let text = text.trim();
         for (prefix, below, inclusive) in [
             ("<=", true, true),
+            ("=<", true, true),
             ("≤", true, true),
             ("<", true, false),
             (">=", false, true),
+            ("=>", false, true),
             ("≥", false, true),
             (">", false, false),
         ] {
@@ -333,41 +364,61 @@ impl Range {
                 });
             }
         }
-        let (low, high) = text.split_once(['–', '-'])?;
+        let (low, high) = text
+            .split_once(RANGE_DASHES)
+            .or_else(|| text.split_once(" to "))?;
         let (low, high) = (Decimal::parse_bound(low)?, Decimal::parse_bound(high)?);
         (low < high).then_some(Self::Between(low, high))
     }
 
-    fn compare(&self, value: &Decimal) -> Comparison {
-        match self {
+    /// Where `value` sits, or `None` when it equals a strict bound: labs
+    /// print `>60` for "60 or more" as well as "above 60", so that value
+    /// can't be told either way.
+    fn compare(&self, value: &Decimal) -> Option<Comparison> {
+        use std::cmp::Ordering;
+        Some(match self {
             Self::Between(low, _) if value < low => Comparison::Low,
             Self::Between(_, high) if value > high => Comparison::High,
             Self::Between(low, high) if value == low || value == high => Comparison::AtLimit,
             Self::Between(..) => Comparison::Inside,
             Self::Below { bound, inclusive } => match (value.cmp(bound), inclusive) {
-                (std::cmp::Ordering::Less, _) => Comparison::Inside,
-                (std::cmp::Ordering::Equal, true) => Comparison::AtLimit,
-                _ => Comparison::High,
+                (Ordering::Less, _) => Comparison::Inside,
+                (Ordering::Equal, true) => Comparison::AtLimit,
+                (Ordering::Equal, false) => return None,
+                (Ordering::Greater, _) => Comparison::High,
             },
             Self::Above { bound, inclusive } => match (value.cmp(bound), inclusive) {
-                (std::cmp::Ordering::Greater, _) => Comparison::Inside,
-                (std::cmp::Ordering::Equal, true) => Comparison::AtLimit,
-                _ => Comparison::Low,
+                (Ordering::Greater, _) => Comparison::Inside,
+                (Ordering::Equal, true) => Comparison::AtLimit,
+                (Ordering::Equal, false) => return None,
+                (Ordering::Less, _) => Comparison::Low,
             },
-        }
+        })
     }
 }
 
-/// The cells of a `| a | b |` table row, trimmed.
+/// The cells of a `| a | b |` table row, trimmed. `\|` is a pipe inside a
+/// cell, as Markdown tables write it.
 fn table_cells(line: &str) -> Option<Vec<String>> {
     let inner = line.strip_prefix('|')?;
-    let inner = inner.strip_suffix('|').unwrap_or(inner);
-    Some(
-        inner
-            .split('|')
-            .map(|cell| cell.trim().to_string())
-            .collect(),
-    )
+    let mut cells = Vec::new();
+    let mut cell = String::new();
+    let mut characters = inner.chars().peekable();
+    while let Some(character) = characters.next() {
+        match character {
+            '\\' if characters.peek() == Some(&'|') => {
+                cell.push('|');
+                characters.next();
+            }
+            '|' => cells.push(std::mem::take(&mut cell).trim().to_string()),
+            other => cell.push(other),
+        }
+    }
+    // A row may leave out its closing pipe.
+    if !cell.trim().is_empty() {
+        cells.push(cell.trim().to_string());
+    }
+    Some(cells)
 }
 
 // ---------------------------------------------------------------------------
@@ -394,8 +445,19 @@ pub struct Sources {
 
 /// The timeline's files for `today` (the check-in day, so before 04:00 it is
 /// yesterday): `health/timeline/YYYY-MM.md` → text, one per month that has a
-/// day.
+/// day. `today`'s month always has a file and opens with the latest exams.
 pub fn render_timeline(sources: &Sources, today: NaiveDate) -> BTreeMap<String, String> {
+    render_months(sources, today, &[today])
+}
+
+/// [`render_timeline`], with the latest exams in the month of each of
+/// `current`, which always have a file: between 00:00 and 04:00 on the 1st
+/// the calendar month and the check-in day's month are both current.
+fn render_months(
+    sources: &Sources,
+    today: NaiveDate,
+    current: &[NaiveDate],
+) -> BTreeMap<String, String> {
     let mut days: BTreeMap<NaiveDate, Day> = BTreeMap::new();
     // A fixed start, so an old month stops changing: a check-in
     // hand-written into a note from before the Routine fills nothing.
@@ -461,10 +523,13 @@ pub fn render_timeline(sources: &Sources, today: NaiveDate) -> BTreeMap<String, 
     // This month's file always exists, so its quick link opens. Only it
     // opens with the latest exams, whose ages move with the day.
     let mut months: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    months.insert(
-        format!("{TIMELINE_DIR}/{}.md", today.format("%Y-%m")),
-        latest_exams(&sources.exams, today),
-    );
+    let latest = latest_exams(&sources.exams, today);
+    for month in current {
+        months.insert(
+            format!("{TIMELINE_DIR}/{}.md", month.format("%Y-%m")),
+            latest.clone(),
+        );
+    }
     for (day, content) in days.iter().rev() {
         let lines = content.lines(*day, today, &sources.medications);
         if lines.is_empty() {
@@ -631,16 +696,20 @@ impl Day {
 }
 
 /// The `## Latest exams` block (V60 §5.1): the newest note of each kind,
-/// newest first, or nothing when there are no exam notes.
+/// newest first, or nothing when there are no exam notes. A note dated
+/// after `today` is listed besides the newest of its kind, never in its
+/// place, so a mistyped year can't hide the real latest exam.
 fn latest_exams(exams: &[(String, Exam)], today: NaiveDate) -> Vec<String> {
     let mut newest: HashMap<String, NaiveDate> = HashMap::new();
-    for (path, exam) in exams {
+    for (path, exam) in exams.iter().filter(|(_, exam)| exam.date <= today) {
         let date = newest.entry(exam_kind(path, exam)).or_insert(exam.date);
         *date = (*date).max(exam.date);
     }
     let mut latest: Vec<&(String, Exam)> = exams
         .iter()
-        .filter(|(path, exam)| newest.get(&exam_kind(path, exam)) == Some(&exam.date))
+        .filter(|(path, exam)| {
+            exam.date > today || newest.get(&exam_kind(path, exam)) == Some(&exam.date)
+        })
         .collect();
     if latest.is_empty() {
         return Vec::new();
@@ -705,11 +774,11 @@ fn exam_findings(exam: &Exam) -> Vec<String> {
     parts
 }
 
-/// The exam's `kind:`, or its title for a note without one, which is then
-/// a kind of its own.
+/// The exam's `kind:` in lowercase, or its title for a note without one,
+/// which is then a kind of its own.
 fn exam_kind(path: &str, exam: &Exam) -> String {
     match &exam.kind {
-        Some(kind) => format!("kind:{kind}"),
+        Some(kind) => format!("kind:{}", kind.to_lowercase()),
         None => format!("title:{}", exam_title(path, exam)),
     }
 }
@@ -1272,13 +1341,10 @@ impl HealthTimeline {
         };
         let sources = self.collect(tagged);
         let now = ReminderClock::global(cx).now();
-        let mut rendered = render_timeline(&sources, check_in_day(now));
         // The quick link names the calendar month, which differs from the
         // check-in day's between 00:00 and 04:00 on the 1st.
-        let calendar_month = now.date().format("%Y-%m").to_string();
-        rendered
-            .entry(format!("{TIMELINE_DIR}/{calendar_month}.md"))
-            .or_insert_with(|| month_header(&calendar_month));
+        let today = check_in_day(now);
+        let mut rendered = render_months(&sources, today, &[today, now.date()]);
         for month in read.months.iter().chain(self.written.keys()) {
             if !rendered.contains_key(month)
                 && let Some(name) = month_of(month)
@@ -1967,6 +2033,11 @@ mod tests {
             (">=60", above("60", true)),
             ("<100,000", below("100000", false)),
             ("1,000–2,500", between("1000", "2500")),
+            ("1,000.5–2,000", between("1000.5", "2000")),
+            ("5—10", between("5", "10")),
+            ("5 to 10", between("5", "10")),
+            ("=<5", below("5", true)),
+            ("=>60", above("60", true)),
         ] {
             assert_eq!(Range::parse(text), Some(range), "{text}");
         }
@@ -1979,23 +2050,40 @@ mod tests {
             "<",
             "<,5",
             "",
+            // A comma that may be a decimal comma.
+            "0,4–4,0",
+            "3,5–5,9",
+            "<5,9",
+            "13,5–20",
+            "0,125–1",
+            "1,00–2",
+            "01,000–2,000",
+            "1,0000–2",
+            // A minus sign or spaces between thousands are never read.
+            "−5–5",
+            "1 000–2 000",
         ] {
             assert_eq!(Range::parse(text), None, "{text}");
         }
 
         let compare =
             |range: &str, value: &str| Range::parse(range).unwrap().compare(&number(value));
-        assert_eq!(compare("30–400", "29.9"), Comparison::Low);
-        assert_eq!(compare("30–400", "30.0"), Comparison::AtLimit);
-        assert_eq!(compare("30–400", "110"), Comparison::Inside);
-        assert_eq!(compare("30–400", "400"), Comparison::AtLimit);
-        assert_eq!(compare("30–400", "401"), Comparison::High);
-        assert_eq!(compare("<5", "5"), Comparison::High);
-        assert_eq!(compare("≤5", "5"), Comparison::AtLimit);
-        assert_eq!(compare("≤5", "5.1"), Comparison::High);
-        assert_eq!(compare(">60", "60"), Comparison::Low);
-        assert_eq!(compare("≥60", "60"), Comparison::AtLimit);
-        assert_eq!(compare("≥60", "61"), Comparison::Inside);
+        assert_eq!(compare("30–400", "29.9"), Some(Comparison::Low));
+        assert_eq!(compare("30–400", "30.0"), Some(Comparison::AtLimit));
+        assert_eq!(compare("30–400", "110"), Some(Comparison::Inside));
+        assert_eq!(compare("30–400", "400"), Some(Comparison::AtLimit));
+        assert_eq!(compare("30–400", "401"), Some(Comparison::High));
+        assert_eq!(compare("<5", "4.9"), Some(Comparison::Inside));
+        assert_eq!(compare("<5", "5.1"), Some(Comparison::High));
+        assert_eq!(compare("≤5", "5"), Some(Comparison::AtLimit));
+        assert_eq!(compare("≤5", "5.1"), Some(Comparison::High));
+        assert_eq!(compare(">60", "59"), Some(Comparison::Low));
+        assert_eq!(compare("≥60", "60"), Some(Comparison::AtLimit));
+        assert_eq!(compare("≥60", "61"), Some(Comparison::Inside));
+        // Labs print `>60` for "60 or more" too: a value equal to a strict
+        // bound can't be told either way.
+        assert_eq!(compare("<5", "5"), None);
+        assert_eq!(compare(">60", "60.0"), None);
     }
 
     #[test]
@@ -2015,12 +2103,16 @@ mod tests {
                 "| Text value | <0.5 | mg/L | <1 | |",
                 "| Text range | 12 | U/L | see comment | |",
                 "| Words | negative | | negative | |",
+                "| On a strict bound | 60 | mL/min | >60 | |",
+                "| Flagged on a strict bound | 3.5 | mmol/L | <3.5 | high |",
+                "| Decimal comma | 40 | mUI/L | 0,4–4,0 | |",
+                "| Thousands | 1000 | /µL | 1,000–4,000 | |",
             ],
         ))
         .unwrap();
         assert_eq!(
             rows_where(&exam, |row| row.at_limit),
-            vec!["Low edge", "High edge"]
+            vec!["Low edge", "High edge", "Thousands"]
         );
         assert_eq!(
             rows_where(&exam, |row| row.doubtful),
@@ -2072,6 +2164,97 @@ mod tests {
                 "| Silenced | 1 | g/L | | ok |",
             ])
             .is_empty()
+        );
+
+        // Every way of writing `ok` silences the row; a near miss doesn't.
+        let exam = parse_exam(&exam_note(
+            "date: 2026-10-14",
+            &[
+                "| A | 1 | g/L | 1–2 | |",
+                "| B | 1 | g/L | 1–2 | |",
+                "| C | 1 | g/L | 1–2 | |",
+                "| Upper case | 7.2 | mmol/L | 3.5–5.0 | OK |",
+                "| Flag and upper case | 4.0 | mmol/L | 3.5–5.0 | high OK |",
+                "| Alone outside | 7.2 | mmol/L | 3.5–5.0 | ok |",
+                "| Alone on an edge | 3.5 | mmol/L | 3.5–5.0 | ok |",
+                "| With a comma | 4.0 | mmol/L | 3.5–5.0 | high, ok |",
+                "| In brackets | 4.0 | mmol/L | 3.5–5.0 | high (ok) |",
+                "| Not the word | 500 | mL | | okay |",
+            ],
+        ))
+        .unwrap();
+        assert_eq!(rows_where(&exam, |row| row.doubtful), vec!["Not the word"]);
+        assert_eq!(
+            rows_where(&exam, |row| row.at_limit),
+            vec!["A", "B", "C", "Alone on an edge"]
+        );
+        let shown: Vec<String> = exam.rows.iter().map(ExamRow::shown_flag).collect();
+        assert_eq!(
+            shown.get(3..),
+            Some(
+                ["", "high", "", "", "high", "high", "okay"]
+                    .map(String::from)
+                    .as_slice()
+            )
+        );
+    }
+
+    #[test]
+    fn an_escaped_pipe_stays_inside_its_cell() {
+        let exam = parse_exam(&exam_note(
+            "date: 2026-10-14",
+            &["| C \\| D | 3 | g | 1–2 | |", "| E | 1 | g | 1–2 |"],
+        ))
+        .unwrap();
+        let [escaped, short] = exam.rows.as_slice() else {
+            panic!("two rows: {:?}", exam.rows);
+        };
+        assert_eq!(
+            (
+                escaped.marker.as_str(),
+                escaped.value.as_str(),
+                escaped.range.as_str()
+            ),
+            ("C | D", "3", "1–2")
+        );
+        assert_eq!(escaped.flag, "");
+        assert!(escaped.doubtful);
+        // A row without its Flag cell reads as an empty flag.
+        assert_eq!((short.range.as_str(), short.flag.as_str()), ("1–2", ""));
+        assert!(short.at_limit);
+    }
+
+    #[test]
+    fn a_future_date_or_a_capital_kind_hides_no_exam() {
+        let blood = |date: &str, kind: &str| {
+            exam_note(&format!("date: {date}\nkind: {kind}"), &[])
+                .replace("Blood panel, 2026-10-14", &format!("Blood panel, {date}"))
+        };
+        let sources = sources(&[
+            (
+                "health/exams/2026-06-01 blood panel.md",
+                &blood("2026-06-01", "Blood"),
+            ),
+            (
+                "health/exams/2026-10-14 blood panel.md",
+                &blood("2026-10-14", "blood"),
+            ),
+            (
+                "health/exams/2062-10-14 blood panel.md",
+                &blood("2062-10-14", "blood"),
+            ),
+        ]);
+        let months = render_timeline(&sources, day("2026-12-14"));
+        let latest: Vec<&str> = months["health/timeline/2026-12.md"]
+            .lines()
+            .filter(|line| line.starts_with("- Blood panel"))
+            .collect();
+        assert_eq!(
+            latest,
+            vec![
+                "- Blood panel, 2062-10-14 · not checked · [[health/exams/2062-10-14 blood panel]]",
+                "- Blood panel, 2026-10-14 (2 months ago) · not checked · [[health/exams/2026-10-14 blood panel]]",
+            ]
         );
     }
 
@@ -2509,7 +2692,7 @@ mod tests {
             items,
             vec![
                 "- Sample: 12 hours after a meal",
-                "- Vitamin B12: 150-220 pmol/L Borderline, deficiency is possible."
+                "- Vitamin B12: 140-210 pmol/L Low normal, a repeat test may help."
             ]
         );
         for item in items {
@@ -2564,15 +2747,33 @@ mod tests {
             "*note says → original says*",
             "**change it only after the person says yes**",
             "the note can't be checked",
+            "the\nperson can add `checked:`",
+            "A marker the original has and the\nnote doesn't, and a row the note has and the original doesn't, are listed the same way.",
+            "**When no row differs, say so and add `checked:`**",
+            "import that report as in steps 3 and 4",
             "every row with a value and no range;",
             "every row whose value isn't a number;",
+            // Thock compares only what the range grammar reads.
+            "at both ends of a range, with `.` as the decimal mark",
+            "`3,5–5,1` is written `3.5–5.1`",
         ] {
             assert!(skill.contains(rule), "the ritual keeps: {rule}");
         }
-        // The second reading comes between writing and answering.
+        // The rule on what can't be read governs writing; the second
+        // reading comes between writing and answering.
         let position = |text: &str| skill.find(text).unwrap();
+        assert!(position("**Leave out what you can't read.**") < position("## 4. Read it again"));
         assert!(position("## 3. Write the note") < position("**Second reading.**"));
-        assert!(position("**Second reading.**") < position("## 7. Answer"));
+        assert!(position("**Second reading.**") < position("## 6. Answer"));
+        // What the ritual tells the agent to write is what Thock reads.
+        assert_eq!(
+            Range::parse("3.5–5.1"),
+            Some(Range::Between(
+                Decimal::parse("3.5").unwrap(),
+                Decimal::parse("5.1").unwrap()
+            ))
+        );
+        assert_eq!(Range::parse("3,5–5,1"), None);
         let manifest = include_str!("../assets/routines/health/routine.toml");
         assert!(manifest.contains("only after the person's yes"));
     }
@@ -2988,22 +3189,48 @@ mod tests {
             "{december}"
         );
 
+        // Between 00:00 and 04:00 on the 1st the check-in day is still
+        // December, and the quick link already opens January: both open
+        // with the exams.
+        let latest = "## Latest exams\n\n- Blood panel, 2026-10-14 (2 months ago) · at limit: Ferritin 30 µg/L · not checked · [[health/exams/2026-10-14 blood panel]]\n";
+        cx.update(|cx| {
+            TestClock::install(at("2027-01-01 01:00"), cx);
+        });
+        cx.executor().advance_clock(DAY_CHECK_INTERVAL);
+        settle(cx);
+        let december = read(&setup, "health/timeline/2026-12.md").await.unwrap();
+        assert!(december.contains(latest), "{december}");
+        let january = format!("{HEADER}\n# Health timeline 2027-01\n\n{latest}");
+        assert_eq!(
+            read(&setup, "health/timeline/2027-01.md").await.as_deref(),
+            Some(january.as_str())
+        );
+
         cx.update(|cx| {
             TestClock::install(at("2027-01-01 10:00"), cx);
         });
         cx.executor().advance_clock(DAY_CHECK_INTERVAL);
         settle(cx);
+        let writes = setup
+            .timeline
+            .read_with(cx, |timeline, _| timeline.writes());
         let december = read(&setup, "health/timeline/2026-12.md").await.unwrap();
         assert!(!december.contains("## Latest exams"), "{december}");
         assert!(december.starts_with(&format!(
             "{HEADER}\n# Health timeline 2026-12\n\n## 2026-12-31 Thu\n"
         )));
-        let january = read(&setup, "health/timeline/2027-01.md").await.unwrap();
         assert_eq!(
-            january,
-            format!(
-                "{HEADER}\n# Health timeline 2027-01\n\n## Latest exams\n\n- Blood panel, 2026-10-14 (2 months ago) · at limit: Ferritin 30 µg/L · not checked · [[health/exams/2026-10-14 blood panel]]\n"
-            )
+            read(&setup, "health/timeline/2027-01.md").await.as_deref(),
+            Some(january.as_str())
+        );
+        // December was written once without the block, and is left alone.
+        cx.executor().advance_clock(DAY_CHECK_INTERVAL);
+        settle(cx);
+        assert_eq!(
+            setup
+                .timeline
+                .read_with(cx, |timeline, _| timeline.writes()),
+            writes
         );
     }
 
