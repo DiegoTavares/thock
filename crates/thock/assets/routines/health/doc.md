@@ -54,9 +54,18 @@ matter lists `health` among its `tags` is treated as a health note as a whole.
 ## Exams
 
 Drop exam results (PDFs, photos) in `health/exams/` and run **Import Exam**. It reads each
-new file and writes a note next to it with the date, the kind of exam and a table of the
-values, flagging those outside the range. The originals are never moved or changed, and
-they stay on this computer.
+new file and writes a note next to it with the date, the kind of exam, a table of the
+values, flagging those outside the range, and the lab's comments. A file holding several
+reports gets one note per report. The originals are never moved or changed, and they stay on
+this computer.
+
+Import Exam reads every row a second time against the original, adds `checked:` with the
+date, and ends with a short list of rows to look at. Look at them against the original
+yourself: a transcription can still be wrong. The timeline shows `check:` next to a row whose
+flag, value and range don't agree, and `not checked` for a note nobody has compared yet. If a
+row is right as written (a lab that flags a value inside its own range), add the word `ok` to
+its `Flag` cell (`high ok`) and the timeline stops asking. This month's timeline opens with
+the latest exam of each kind and how old it is.
 
 ## The timeline
 
