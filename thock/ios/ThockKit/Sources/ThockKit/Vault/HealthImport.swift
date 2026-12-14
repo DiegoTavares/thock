@@ -80,12 +80,17 @@ public protocol HealthSource: Sendable {
     func workoutsAdded(after anchor: Data?, since: Date) async throws -> (samples: [WorkoutSample], anchor: Data?)
     /// The figures of each day in `days`, in `calendar`'s time zone.
     func figures(days: [VaultDay], calendar: Calendar) async throws -> [VaultDay: DayFigures]
-    /// Watches sleep and workouts and has iOS wake the app when Health
-    /// receives new ones, even with Thock closed. `update` is called on
-    /// every wake with the handler iOS waits for, which must be called once.
-    func startObserving(_ update: @escaping @Sendable (_ done: @escaping @Sendable () -> Void) -> Void) async throws
-    /// Stops the watching and the wakes, including those an earlier launch
-    /// asked for: iOS keeps them across launches.
+    /// Runs the queries that watch sleep and workouts, now, without
+    /// waiting: iOS hands a wake only to an observer the running launch has
+    /// already started. `update` is called on every wake with the handler
+    /// iOS waits for, which must be called once. Starting again replaces the
+    /// running queries.
+    func startObserving(_ update: @escaping @Sendable (_ done: @escaping @Sendable () -> Void) -> Void)
+    /// Has iOS wake the app when Health receives a night or a workout, even
+    /// with Thock closed. iOS keeps this across launches.
+    func enableBackgroundDelivery() async throws
+    /// Stops the queries and the wakes, including those an earlier launch
+    /// asked for.
     func stopObserving() async throws
 }
 
@@ -99,51 +104,110 @@ public final class HealthDelivery {
     /// iOS gives a background launch about thirty seconds, and stops waking
     /// an app that keeps it waiting; the work goes on under its own
     /// background task after this.
-    public static let answerWithin: TimeInterval = 25
+    nonisolated public static let answerWithin: TimeInterval = 25
+    /// The last decision, kept on the device (a yes or a no, nothing from
+    /// Health) so the next launch can start the queries before the notebook
+    /// opens.
+    nonisolated static let rememberedKey = "health.delivery"
+
+    /// What the phone knows about its notebook when it decides.
+    public enum Notebook {
+        /// Not opened (the store is locked before the first unlock, or the
+        /// opening failed): nothing is decided, iOS's wakes are left as
+        /// they are.
+        case unknown
+        /// Not paired, or revoked at the desk.
+        case unpaired
+        case open(VaultSession)
+    }
 
     public let source: HealthSource
-    /// `nil` until this launch decided, since iOS remembers an earlier
-    /// launch's wakes.
+    /// `nil` until this launch decided, or after a start or stop failed,
+    /// so the next `update` reconciles in either direction.
     public private(set) var isObserving: Bool?
+    private var queriesRunning = false
+    private let defaults: UserDefaults
     private let answerWithin: TimeInterval
     private let wake: @MainActor () async -> Void
     private var waking: Task<Void, Never>?
+    private var updating: Task<Void, Never>?
 
-    public init(source: HealthSource, answerWithin: TimeInterval = HealthDelivery.answerWithin, wake: @escaping @MainActor () async -> Void) {
+    public init(source: HealthSource, defaults: UserDefaults, answerWithin: TimeInterval = HealthDelivery.answerWithin,
+                wake: @escaping @MainActor () async -> Void) {
         self.source = source
+        self.defaults = defaults
         self.answerWithin = answerWithin
         self.wake = wake
     }
 
-    public static func wanted(for session: VaultSession?, source: HealthSource) -> Bool {
-        guard let session, source.isAvailable else { return false }
-        return session.hasHealthRoutine && session.hasAskedForHealth
+    public static func wanted(for notebook: Notebook, source: HealthSource) -> Bool? {
+        switch notebook {
+        case .unknown:
+            return nil
+        case .unpaired:
+            return false
+        case .open(let session):
+            // A lapsed phone can't queue the lines, so a wake would be spent.
+            return source.isAvailable && session.hasHealthRoutine && session.hasAskedForHealth && !session.store.isReadOnly
+        }
     }
 
-    /// Starts or stops the watching to match the phone's copy of the vault:
-    /// after the notebook opens, after every change to it, and when the
-    /// phone is unpaired (`nil`). A failure is logged and tried again on the
-    /// next call; the import still runs when the app is opened.
-    public func update(for session: VaultSession?) async {
-        let wanted = Self.wanted(for: session, source: source)
-        guard wanted != isObserving else { return }
+    /// At launch, before anything is awaited: the queries start at once if
+    /// the last launch left them on, so a wake that launched the app finds
+    /// its observer. `update` then confirms or undoes it once the notebook
+    /// is open.
+    public func resumeAtLaunch() {
+        guard defaults.bool(forKey: Self.rememberedKey), source.isAvailable, !queriesRunning else { return }
+        startQueries()
+    }
+
+    /// Starts or stops the watching to match the notebook: after it opens,
+    /// after every change to it, and when the phone is unpaired. Calls run
+    /// one after another, each deciding from its own notebook, so the last
+    /// one wins. A failure is logged and tried again on the next call; the
+    /// import still runs when the app is opened.
+    public func update(for notebook: Notebook) async {
+        let previous = updating
+        let task = Task { @MainActor in
+            await previous?.value
+            await self.apply(notebook)
+        }
+        updating = task
+        await task.value
+    }
+
+    private func apply(_ notebook: Notebook) async {
+        guard let wanted = Self.wanted(for: notebook, source: source), wanted != isObserving else { return }
+        defaults.set(wanted, forKey: Self.rememberedKey)
         do {
             if wanted {
-                try await source.startObserving { [weak self] done in
-                    Task { @MainActor in
-                        if let self {
-                            await self.woke(done: done)
-                        } else {
-                            done()
-                        }
-                    }
+                if !queriesRunning {
+                    startQueries()
                 }
-            } else if source.isAvailable {
-                try await source.stopObserving()
+                try await source.enableBackgroundDelivery()
+            } else {
+                queriesRunning = false
+                if source.isAvailable {
+                    try await source.stopObserving()
+                }
             }
             isObserving = wanted
         } catch {
+            isObserving = nil
             NSLog("Thock could not %@ Health's background delivery: %@", wanted ? "start" : "stop", String(describing: error))
+        }
+    }
+
+    private func startQueries() {
+        queriesRunning = true
+        source.startObserving { [weak self] done in
+            Task { @MainActor in
+                if let self {
+                    await self.woke(done: done)
+                } else {
+                    done()
+                }
+            }
         }
     }
 
@@ -198,10 +262,6 @@ public enum HealthRecords {
     public static let firstRunDays = 30
     /// Samples closer together than this are one night.
     static let sessionGap: TimeInterval = 60 * 60
-    /// A night is written once it ended this long ago, so a watch still
-    /// handing over its samples doesn't leave a short night behind (its
-    /// marker is never written twice).
-    static let settleTime: TimeInterval = 30 * 60
     /// A day's vitals are read this long after it ended, so the watch's last
     /// hours are in. A day that still grows after that gets a new line.
     static let vitalsSettleTime: TimeInterval = 2 * 60 * 60
@@ -215,9 +275,11 @@ public enum HealthRecords {
         return cursor == nil ? start : calendar.date(byAdding: .day, value: -1, to: start) ?? start
     }
 
-    /// One `sleep` line per night that ended in the window: the samples of
-    /// every source merged into sessions, and for each wake day the session
-    /// with the most sleep. Dated by the wake day.
+    /// One `sleep` line per night in the window, as Health has it now: the
+    /// samples of every source merged into sessions, and for each wake day
+    /// the session with the most sleep. Dated by the wake day. A night a
+    /// watch is still handing over is written as it stands; the import that
+    /// sees the rest writes a corrected line under the same marker (§6.4).
     public static func nights(_ samples: [SleepSample], windowStart: Date, now: Date, calendar: Calendar) -> [ImportedRecord] {
         let sorted = samples.filter { $0.end > $0.start }.sorted { $0.start < $1.start }
         var sessions: [[SleepSample]] = []
@@ -235,7 +297,7 @@ public enum HealthRecords {
         var best: [VaultDay: (asleep: TimeInterval, record: ImportedRecord)] = [:]
         for session in sessions {
             guard let start = session.map(\.start).min(), let end = session.map(\.end).max(),
-                  end >= windowStart, now.timeIntervalSince(end) >= settleTime
+                  end >= windowStart, end <= now
             else { continue }
             let asleepStages: Set<SleepSample.Stage> = [.asleep, .core, .deep, .rem]
             var asleep = covered(session.filter { asleepStages.contains($0.stage) })
@@ -416,7 +478,7 @@ extension VaultSession {
         let addedSleep = try await source.sleepAdded(after: anchor(Self.healthSleepAnchorKey), since: floor)
         // Every wake day a newly received sample touches is rebuilt whole, so
         // that day's main night competes with a late nap; and so is every
-        // night since the cursor (one still settling then).
+        // night since the cursor (one that went on since).
         let touched = addedSleep.samples.map(\.end).min().map { calendar.startOfDay(for: $0) }
         let nightsFrom = min(start, touched ?? start)
         let earliest = min(nightsFrom, addedSleep.samples.map(\.start).min() ?? nightsFrom)

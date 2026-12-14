@@ -264,7 +264,12 @@ final class AppModel {
         let engine = SyncEngine(store: store, transport: transport, secrets: secrets)
         await install(engine)
         if !isPractice, let pushToken {
-            await engine.updatePushToken(pushToken)
+            // Not awaited: the opening is on the way to Health's observers
+            // at a background launch, and must not wait on the network.
+            Task {
+                await engine.updatePushToken(pushToken)
+                await refreshSyncState()
+            }
         }
         await refreshSyncState()
     }
@@ -365,6 +370,8 @@ final class AppModel {
         diagnostics = await engine.diagnostics
         // Going read-only, or back, changes what every screen offers.
         revision += 1
+        // So does it Health's wakes, and so does a revocation at the desk.
+        await updateHealthDelivery()
     }
 
     // MARK: Connecting
@@ -449,7 +456,7 @@ final class AppModel {
         await AppDelegate.notifier.refresh(alerts: session.reminderAlerts(), open: session.openReminderIdentifiers(), health: session.healthAlert(),
                                            checkInDone: { session.isCheckInNotificationDone(ringAt: $0) })
         // Health's wakes follow the Routine, as its notification does.
-        await Self.healthDelivery.update(for: phase == .ready ? session : nil)
+        await updateHealthDelivery()
         await askToRingForCheckIn()
     }
 
@@ -575,30 +582,60 @@ final class AppModel {
 
     /// Health's background delivery (V59 §11.3): iOS wakes the app when
     /// Health receives a night or a workout.
-    static let healthDelivery = HealthDelivery(source: health) {
+    static let healthDelivery = HealthDelivery(source: health, defaults: ThockEnvironment.defaults) {
         await AppDelegate.model.healthWoke()
     }
 
-    /// At every launch, in the foreground or the background: iOS hands a
-    /// Health wake only to an observer this launch started, so the notebook
-    /// opens here to learn whether the Routine is on.
+    /// At every launch, in the foreground or the background, after
+    /// `resumeAtLaunch` started the queries the last launch left on: the
+    /// notebook opens (no network on the way) and confirms or undoes that,
+    /// under background time.
     func startHealthDelivery() async {
-        if phase == .loading {
-            await boot()
+        await withBackgroundTime {
+            if phase == .loading {
+                await boot()
+            }
+            await updateHealthDelivery()
+            // Opening the notebook took the feed, which a background launch
+            // with nothing else to do would leave open (SyncEngine.start).
+            if UIApplication.shared.applicationState == .background {
+                await engine?.stop()
+            }
         }
-        await Self.healthDelivery.update(for: phase == .ready ? session : nil)
+    }
+
+    /// What Health's wakes are decided from. A notebook that didn't open
+    /// (locked before the first unlock) decides nothing: turning the wakes
+    /// off then would leave them off until Thock is next opened.
+    private var healthNotebook: HealthDelivery.Notebook {
+        guard let store else { return .unknown }
+        if !store.isConnected || syncState == .disconnected {
+            return .unpaired
+        }
+        guard phase == .ready, let session else { return .unknown }
+        return .open(session)
+    }
+
+    private func updateHealthDelivery() async {
+        await Self.healthDelivery.update(for: healthNotebook)
     }
 
     /// A wake from Health, which may have launched the app in the
-    /// background: the import and one round, inside one background task, as
-    /// a notification's answer is (V50 §6.2). Never asks for anything.
+    /// background: the import, then one round if there is something to
+    /// send, inside one background task, as a notification's answer is (V50
+    /// §6.2). The two observers each call once when they start, so a wake
+    /// that finds nothing new spends no round. Never asks for anything.
     func healthWoke() async {
         await withBackgroundTime {
             if phase == .loading {
                 await boot()
             }
-            await importHealth()
-            await syncInBackground()
+            let queued = await importHealth()
+            if queued > 0 || store?.hasUnsentWrites == true {
+                await syncInBackground()
+            } else if UIApplication.shared.applicationState == .background {
+                await engine?.stop()
+            }
         }
     }
 
@@ -616,21 +653,24 @@ final class AppModel {
     /// so a failure is logged, not shown.
     /// Imports run one after another: a return from Face ID and an answer
     /// can both ask while one is reading.
-    @ObservationIgnored private var importing: Task<Void, Never>?
+    @ObservationIgnored private var importing: Task<Int, Never>?
 
-    func importHealth() async {
+    /// Returns the number of lines queued.
+    @discardableResult
+    func importHealth() async -> Int {
         let previous = importing
         let task = Task { @MainActor in
-            await previous?.value
-            guard phase == .ready, let session, !isReadOnly else { return }
+            _ = await previous?.value
+            guard phase == .ready, let session, !isReadOnly else { return 0 }
             do {
-                try await session.importHealth(from: Self.health)
+                return try await session.importHealth(from: Self.health)
             } catch {
                 NSLog("Thock could not import from Health: %@", String(describing: error))
+                return 0
             }
         }
         importing = task
-        await task.value
+        return await task.value
     }
 
     /// The footer of the check-in sheet and the You screen: iOS's Health
@@ -648,7 +688,7 @@ final class AppModel {
         session.noteHealthAsked()
         revision += 1
         await importHealth()
-        await Self.healthDelivery.update(for: session)
+        await updateHealthDelivery()
         return nil
     }
 
@@ -754,7 +794,7 @@ final class AppModel {
 
     func disconnect() async {
         await AppDelegate.notifier.clear()
-        await Self.healthDelivery.update(for: nil)
+        await Self.healthDelivery.update(for: .unpaired)
         askTask?.cancel()
         askTurns = []
         await engine?.disconnect()

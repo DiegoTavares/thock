@@ -3,7 +3,12 @@ import XCTest
 
 /// A HealthKit store that answers with what the test gives it.
 final class FakeHealthSource: HealthSource, @unchecked Sendable {
+    struct Locked: Error {}
+    enum Read { case sleep, sleepAdded, workouts, figures }
+
     var isAvailable = true
+    /// The reads that throw, as HealthKit does while the phone is locked.
+    var failing: Set<Read> = []
     var sleepSamples: [SleepSample] = []
     var workoutSamples: [WorkoutSample] = []
     var dayFigures: [VaultDay: DayFigures] = [:]
@@ -16,17 +21,20 @@ final class FakeHealthSource: HealthSource, @unchecked Sendable {
     }
 
     func sleep(from: Date, to: Date) async throws -> [SleepSample] {
+        if failing.contains(.sleep) { throw Locked() }
         sleepReads.append((from, to))
         return sleepSamples.filter { $0.end >= from && $0.start <= to }
     }
 
     func workouts(from: Date, to: Date) async throws -> [WorkoutSample] {
-        workoutSamples.filter { $0.start >= from && $0.start <= to }
+        if failing.contains(.workouts) { throw Locked() }
+        return workoutSamples.filter { $0.start >= from && $0.start <= to }
     }
 
     /// The anchor is how many samples had been handed over: the arrays'
     /// order is the order HealthKit received them in.
     func sleepAdded(after anchor: Data?, since: Date) async throws -> (samples: [SleepSample], anchor: Data?) {
+        if failing.contains(.sleepAdded) { throw Locked() }
         let seen = anchor.flatMap { Int(String(decoding: $0, as: UTF8.self)) } ?? 0
         return (Array(sleepSamples.dropFirst(seen)).filter { $0.start >= since }, Data(String(sleepSamples.count).utf8))
     }
@@ -37,23 +45,42 @@ final class FakeHealthSource: HealthSource, @unchecked Sendable {
     }
 
     func figures(days: [VaultDay], calendar: Calendar) async throws -> [VaultDay: DayFigures] {
+        if failing.contains(.figures) { throw Locked() }
         figureReads.append(days)
         return dayFigures.filter { days.contains($0.key) }
     }
 
     private(set) var observerStarts = 0
     private(set) var observerStops = 0
+    private(set) var deliveryEnables = 0
+    /// Delivery is on with iOS, which keeps it across launches.
+    private(set) var deliveryEnabled = false
+    var failEnable = false
+    var failStop = false
+    /// How long enabling takes, so two calls can overlap.
+    var enableDelay: UInt64 = 0
     private var update: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     var isObserving: Bool { update != nil }
 
-    func startObserving(_ update: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void) async throws {
+    func startObserving(_ update: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void) {
         observerStarts += 1
         self.update = update
+    }
+
+    func enableBackgroundDelivery() async throws {
+        if enableDelay > 0 {
+            try await Task.sleep(nanoseconds: enableDelay)
+        }
+        if failEnable { throw Locked() }
+        deliveryEnables += 1
+        deliveryEnabled = true
     }
 
     func stopObserving() async throws {
         observerStops += 1
         update = nil
+        if failStop { throw Locked() }
+        deliveryEnabled = false
     }
 
     /// What iOS does when Health receives a sample with Thock observing.
@@ -497,7 +524,7 @@ final class HealthTests: XCTestCase {
         XCTAssertEqual(session.store.pending().first?.document.createFromTemplate, true)
     }
 
-    func testANightStillSettlingWaitsAndOnlyCompletedDaysGetVitals() async throws {
+    func testANightIsWrittenAsItStandsAndOnlyCompletedDaysGetVitals() async throws {
         let source = FakeHealthSource()
         source.sleepSamples = samples(night: "2026-12-10 23:00", "2026-12-11 07:00")
         source.dayFigures = [
@@ -506,12 +533,14 @@ final class HealthTests: XCTestCase {
         ]
         let session = try vault([:])
         session.noteHealthAsked()
-        try await session.importHealth(from: source, now: at("2026-12-11 07:10"))
-        XCTAssertEqual(logLines(session).filter { $0.contains("sleep") }, [], "ended ten minutes ago")
+        // The wake two minutes after the watch handed the night over.
+        try await session.importHealth(from: source, now: at("2026-12-11 07:02"))
+        XCTAssertEqual(logLines(session).filter { $0.contains("sleep") }, ["- 2026-12-11 sleep 23:00–07:00 asleep 8h00 core 8h00 <!--hk:sleep:2026-12-11-->"],
+                       "no wait for the night to settle")
         XCTAssertFalse(source.figureReads.last?.contains(VaultDay(year: 2026, month: 12, day: 11)) ?? true, "never today")
         XCTAssertTrue(logLines(session).contains("- 2026-12-10 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-10-->"))
         try await session.importHealth(from: source, now: at("2026-12-11 08:00"))
-        XCTAssertEqual(logLines(session).filter { $0.contains("sleep") }, ["- 2026-12-11 sleep 23:00–07:00 asleep 8h00 core 8h00 <!--hk:sleep:2026-12-11-->"])
+        XCTAssertEqual(logLines(session).filter { $0.contains("sleep") }.count, 1, "an unchanged night is not written again")
     }
 
     func testTheCursorAndTheMarkersKeepARecordFromBeingWrittenTwice() async throws {
@@ -565,7 +594,8 @@ final class HealthTests: XCTestCase {
         source.sleepSamples = [SleepSample(start: at("2026-12-10 23:00"), end: at("2026-12-11 02:50"), stage: .core)]
         let session = try vault([:])
         session.noteHealthAsked()
-        try await session.importHealth(from: source, now: at("2026-12-11 03:25"))
+        // Written as it stands, five minutes after the watch handed it over.
+        try await session.importHealth(from: source, now: at("2026-12-11 02:55"))
         source.sleepSamples.append(SleepSample(start: at("2026-12-11 03:10"), end: at("2026-12-11 07:00"), stage: .core))
         try await session.importHealth(from: source, now: at("2026-12-11 08:00"))
         XCTAssertEqual(logLines(session), [
@@ -746,29 +776,42 @@ final class HealthTests: XCTestCase {
 
     // MARK: Background delivery
 
+    /// A device's own defaults, empty, as on a fresh install.
+    func freshDefaults() throws -> UserDefaults {
+        let name = "thock.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        addTeardownBlock { defaults.removePersistentDomain(forName: name) }
+        return defaults
+    }
+
     @MainActor
     func testDeliveryIsOnOnlyWithTheRoutineOnAndThePersonAsked() async throws {
         let source = FakeHealthSource()
-        let delivery = HealthDelivery(source: source) {}
+        let delivery = HealthDelivery(source: source, defaults: try freshDefaults()) {}
         let without = try vault([:], routine: false)
         without.noteHealthAsked()
-        await delivery.update(for: without)
+        await delivery.update(for: .open(without))
         XCTAssertEqual(delivery.isObserving, false, "no Routine")
         XCTAssertEqual(source.observerStops, 1, "an earlier launch's wakes are let go")
 
         let session = try vault([:])
-        await delivery.update(for: session)
+        await delivery.update(for: .open(session))
         XCTAssertEqual(source.observerStarts, 0, "never asks for Health from here")
         XCTAssertEqual(source.authorizationRequests, 0)
         session.noteHealthAsked()
         source.isAvailable = false
-        await delivery.update(for: session)
+        await delivery.update(for: .open(session))
         XCTAssertEqual(source.observerStarts, 0, "no Health on this device")
-
         source.isAvailable = true
-        await delivery.update(for: session)
-        await delivery.update(for: session)
+        session.store.setMeta("status", "lapsed")
+        await delivery.update(for: .open(session))
+        XCTAssertEqual(source.observerStarts, 0, "a lapsed phone can't queue the lines")
+        session.store.setMeta("status", nil)
+
+        await delivery.update(for: .open(session))
+        await delivery.update(for: .open(session))
         XCTAssertEqual(source.observerStarts, 1, "started once")
+        XCTAssertEqual(source.deliveryEnables, 1)
         XCTAssertEqual(delivery.isObserving, true)
         XCTAssertTrue(source.isObserving)
     }
@@ -776,27 +819,140 @@ final class HealthTests: XCTestCase {
     @MainActor
     func testDeliveryStopsWhenTheRoutineGoesOffOrThePhoneIsUnpaired() async throws {
         let source = FakeHealthSource()
-        let delivery = HealthDelivery(source: source) {}
+        let delivery = HealthDelivery(source: source, defaults: try freshDefaults()) {}
         let session = try vault([:])
         session.noteHealthAsked()
-        await delivery.update(for: session)
+        await delivery.update(for: .open(session))
         XCTAssertTrue(source.isObserving)
 
         // The desk deactivates the Routine and the phone syncs the registry.
         try session.store.applySnapshot(path: VaultConfig.configPath, version: 100,
                                         content: "schema = 1\n\n[[routines.installed]]\nid = \"health\"\nenabled = false\n", contentHash: "off", blobID: "off")
-        await delivery.update(for: session)
+        await delivery.update(for: .open(session))
         XCTAssertFalse(source.isObserving)
+        XCTAssertFalse(source.deliveryEnabled)
         XCTAssertEqual(source.observerStops, 1)
         XCTAssertEqual(delivery.isObserving, false)
 
         try session.store.applySnapshot(path: VaultConfig.configPath, version: 101,
                                         content: "schema = 1\n\n[[routines.installed]]\nid = \"health\"\n", contentHash: "on", blobID: "on")
-        await delivery.update(for: session)
+        await delivery.update(for: .open(session))
         XCTAssertTrue(source.isObserving)
-        await delivery.update(for: nil)
-        XCTAssertFalse(source.isObserving, "unpaired")
+        await delivery.update(for: .unpaired)
+        XCTAssertFalse(source.isObserving, "unpaired, or revoked at the desk")
         XCTAssertEqual(source.observerStarts, 2)
+    }
+
+    @MainActor
+    func testANotebookThatDidNotOpenLeavesTheWakesAsTheyAre() async throws {
+        let source = FakeHealthSource()
+        let defaults = try freshDefaults()
+        let session = try vault([:])
+        session.noteHealthAsked()
+        await HealthDelivery(source: source, defaults: defaults) {}.update(for: .open(session))
+        XCTAssertTrue(source.deliveryEnabled)
+
+        // The next launch, before the phone's first unlock: the store is
+        // locked, so the notebook can't say whether the Routine is on.
+        let relaunched = HealthDelivery(source: source, defaults: defaults) {}
+        relaunched.resumeAtLaunch()
+        await relaunched.update(for: .unknown)
+        XCTAssertNil(relaunched.isObserving)
+        XCTAssertEqual(source.observerStops, 0, "not turned off")
+        XCTAssertTrue(source.deliveryEnabled)
+        XCTAssertTrue(source.isObserving, "the queries the last launch left on run")
+    }
+
+    @MainActor
+    func testALaunchStartsTheQueriesItRemembersBeforeTheNotebookOpens() async throws {
+        let source = FakeHealthSource()
+        let defaults = try freshDefaults()
+        let fresh = HealthDelivery(source: source, defaults: defaults) {}
+        fresh.resumeAtLaunch()
+        XCTAssertEqual(source.observerStarts, 0, "nothing remembered on a fresh install")
+
+        let session = try vault([:])
+        session.noteHealthAsked()
+        await fresh.update(for: .open(session))
+        XCTAssertEqual(source.observerStarts, 1)
+
+        // Relaunched by Health: the queries start without waiting on anything.
+        let relaunched = HealthDelivery(source: source, defaults: defaults) {}
+        relaunched.resumeAtLaunch()
+        XCTAssertEqual(source.observerStarts, 2, "started synchronously")
+        await relaunched.update(for: .open(session))
+        XCTAssertEqual(source.observerStarts, 2, "confirmed, not started twice")
+        XCTAssertEqual(relaunched.isObserving, true)
+
+        // The Routine went off at the desk while the phone was closed.
+        let off = try vault([:], routine: false)
+        let third = HealthDelivery(source: source, defaults: defaults) {}
+        third.resumeAtLaunch()
+        await third.update(for: .open(off))
+        XCTAssertFalse(source.isObserving, "undone once the notebook opened")
+        let fourth = HealthDelivery(source: source, defaults: defaults) {}
+        fourth.resumeAtLaunch()
+        XCTAssertFalse(source.isObserving, "and not started at the launch after")
+    }
+
+    @MainActor
+    func testUpdatesStartedTogetherStartOnceAndTheLastWins() async throws {
+        let source = FakeHealthSource()
+        source.enableDelay = 50_000_000
+        let delivery = HealthDelivery(source: source, defaults: try freshDefaults()) {}
+        let session = try vault([:])
+        session.noteHealthAsked()
+        async let first: Void = delivery.update(for: .open(session))
+        async let second: Void = delivery.update(for: .open(session))
+        _ = await (first, second)
+        XCTAssertEqual(source.observerStarts, 1)
+        XCTAssertEqual(source.deliveryEnables, 1)
+
+        // Unpaired while a start is still enabling: the stop isn't skipped.
+        let other = HealthDelivery(source: FakeHealthSource(), defaults: try freshDefaults()) {}
+        let otherSource = try XCTUnwrap(other.source as? FakeHealthSource)
+        otherSource.enableDelay = 50_000_000
+        async let starting: Void = other.update(for: .open(session))
+        async let stopping: Void = other.update(for: .unpaired)
+        _ = await (starting, stopping)
+        XCTAssertFalse(otherSource.isObserving)
+        XCTAssertFalse(otherSource.deliveryEnabled)
+        XCTAssertEqual(other.isObserving, false)
+    }
+
+    @MainActor
+    func testAFailedStartIsRetriedAndAFollowingOffStillStops() async throws {
+        let source = FakeHealthSource()
+        source.failEnable = true
+        let delivery = HealthDelivery(source: source, defaults: try freshDefaults()) {}
+        let session = try vault([:])
+        session.noteHealthAsked()
+        await delivery.update(for: .open(session))
+        XCTAssertNil(delivery.isObserving, "undecided after a failure")
+        source.failEnable = false
+        await delivery.update(for: .open(session))
+        XCTAssertEqual(delivery.isObserving, true, "retried")
+        XCTAssertEqual(source.observerStarts, 1, "the queries already ran")
+
+        source.failEnable = true
+        let again = HealthDelivery(source: source, defaults: try freshDefaults()) {}
+        await again.update(for: .unpaired)
+        XCTAssertEqual(again.isObserving, false)
+        // The queries ran and enabling failed part way.
+        await again.update(for: .open(session))
+        XCTAssertNil(again.isObserving, "undecided, not still off")
+        XCTAssertTrue(source.isObserving)
+        await again.update(for: .unpaired)
+        XCTAssertEqual(again.isObserving, false, "a half-done start is still stopped")
+        XCTAssertFalse(source.isObserving)
+
+        source.failStop = true
+        let stuck = HealthDelivery(source: source, defaults: try freshDefaults()) {}
+        await stuck.update(for: .unpaired)
+        XCTAssertNil(stuck.isObserving)
+        source.failStop = false
+        await stuck.update(for: .unpaired)
+        XCTAssertEqual(stuck.isObserving, false, "a failed stop is retried")
     }
 
     /// Delivers one wake and waits until iOS's handler was called.
@@ -818,11 +974,11 @@ final class HealthTests: XCTestCase {
         let session = try vault([:])
         session.noteHealthAsked()
         var synced = 0
-        let delivery = HealthDelivery(source: source) {
-            _ = try? await session.importHealth(from: source, now: self.at("2026-12-11 08:00"))
+        let delivery = HealthDelivery(source: source, defaults: try freshDefaults()) {
+            _ = try? await session.importHealth(from: source, now: self.at("2026-12-11 07:02"))
             synced += 1
         }
-        await delivery.update(for: session)
+        await delivery.update(for: .open(session))
         await wake(source)
         XCTAssertEqual(synced, 1)
         XCTAssertEqual(logLines(session), [
@@ -837,14 +993,58 @@ final class HealthTests: XCTestCase {
         let source = FakeHealthSource()
         let session = try vault([:])
         session.noteHealthAsked()
-        let delivery = HealthDelivery(source: source) {
+        let delivery = HealthDelivery(source: source, defaults: try freshDefaults()) {
             _ = try? await session.importHealth(from: source, now: self.at("2026-12-11 08:00"))
         }
-        await delivery.update(for: session)
+        await delivery.update(for: .open(session))
         // A denied read finds nothing, as HealthKit answers it.
         await wake(source)
         XCTAssertTrue(session.store.pending().isEmpty)
         XCTAssertNil(session.store.content("health/log/2026-12.md"))
+    }
+
+    func testAnImportThatFailsMovesNothing() async throws {
+        for read in [FakeHealthSource.Read.sleepAdded, .figures] {
+            let source = FakeHealthSource()
+            source.sleepSamples = samples(night: "2026-12-10 23:00", "2026-12-11 07:00")
+            source.dayFigures = [VaultDay(year: 2026, month: 12, day: 10): DayFigures(steps: 8000)]
+            let session = try vault([:])
+            session.noteHealthAsked()
+            source.failing = [read]
+            do {
+                try await session.importHealth(from: source, now: at("2026-12-11 08:00"))
+                XCTFail("the read failed: \(read)")
+            } catch {
+                XCTAssertTrue(error is FakeHealthSource.Locked)
+            }
+            XCTAssertTrue(session.store.pending().isEmpty, "\(read)")
+            for key in [VaultSession.healthCursorKey, VaultSession.healthMarkersKey, VaultSession.healthSleepAnchorKey,
+                        VaultSession.healthWorkoutAnchorKey, VaultSession.healthAnchorSinceKey] {
+                XCTAssertNil(session.store.meta(key), "\(read): \(key)")
+            }
+        }
+    }
+
+    @MainActor
+    func testAWakeWhileThePhoneIsLockedWritesNothingAndTheNextWakeWritesOnce() async throws {
+        let source = FakeHealthSource()
+        source.sleepSamples = samples(night: "2026-12-10 23:00", "2026-12-11 07:00")
+        let session = try vault([:])
+        session.noteHealthAsked()
+        var now = at("2026-12-11 07:02")
+        let delivery = HealthDelivery(source: source, defaults: try freshDefaults()) {
+            _ = try? await session.importHealth(from: source, now: now)
+        }
+        await delivery.update(for: .open(session))
+        source.failing = [.sleep]
+        await wake(source)
+        XCTAssertTrue(session.store.pending().isEmpty, "answered, nothing written")
+        XCTAssertNil(session.healthCursor)
+
+        source.failing = []
+        now = at("2026-12-11 07:40")
+        await wake(source, times: 2)
+        XCTAssertEqual(logLines(session).filter { $0.contains("sleep:2026-12-11") }.count, 1)
     }
 
     @MainActor
@@ -855,13 +1055,13 @@ final class HealthTests: XCTestCase {
         session.noteHealthAsked()
         var running = 0
         var overlapped = false
-        let delivery = HealthDelivery(source: source) {
+        let delivery = HealthDelivery(source: source, defaults: try freshDefaults()) {
             running += 1
             overlapped = overlapped || running > 1
             _ = try? await session.importHealth(from: source, now: self.at("2026-12-11 08:00"))
             running -= 1
         }
-        await delivery.update(for: session)
+        await delivery.update(for: .open(session))
         // Sleep and workouts are watched apart, so one night can wake twice.
         await wake(source, times: 2)
         XCTAssertFalse(overlapped, "one wake at a time")
@@ -875,11 +1075,11 @@ final class HealthTests: XCTestCase {
         let session = try vault([:])
         session.noteHealthAsked()
         var finished = false
-        let delivery = HealthDelivery(source: source, answerWithin: 0.05) {
+        let delivery = HealthDelivery(source: source, defaults: try freshDefaults(), answerWithin: 0.05) {
             try? await Task.sleep(nanoseconds: 500_000_000)
             finished = true
         }
-        await delivery.update(for: session)
+        await delivery.update(for: .open(session))
         // Over-fulfilling the expectation fails the test: answered once.
         await wake(source)
         XCTAssertFalse(finished, "answered before the work ended")

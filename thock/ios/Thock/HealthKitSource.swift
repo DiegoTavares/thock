@@ -97,7 +97,7 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
         [HKCategoryType(.sleepAnalysis), HKObjectType.workoutType()]
     }
 
-    func startObserving(_ update: @escaping @Sendable (_ done: @escaping @Sendable () -> Void) -> Void) async throws {
+    func startObserving(_ update: @escaping @Sendable (_ done: @escaping @Sendable () -> Void) -> Void) {
         stopQueries()
         for type in Self.observedTypes {
             let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, error in
@@ -110,6 +110,11 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
             }
             observing.withLock { observers.append(query) }
             store.execute(query)
+        }
+    }
+
+    func enableBackgroundDelivery() async throws {
+        for type in Self.observedTypes {
             do {
                 try await store.enableBackgroundDelivery(for: type, frequency: .immediate)
             } catch {

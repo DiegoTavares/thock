@@ -64,7 +64,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         PhoneWatchLink.shared.activate()
         // A silent push needs no permission from the person, only the token.
         application.registerForRemoteNotifications()
-        // Health's observers start at every launch, or its wakes find no one (V59 §11.3).
+        // Health's observers start at every launch, before anything is
+        // awaited, or the wake that launched the app finds no one (V59 §11.3).
+        AppModel.healthDelivery.resumeAtLaunch()
         Task { @MainActor in await AppDelegate.model.startHealthDelivery() }
         return true
     }
