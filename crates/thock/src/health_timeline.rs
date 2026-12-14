@@ -69,7 +69,7 @@ pub fn health_enabled(vault: &Vault) -> bool {
 // ---------------------------------------------------------------------------
 // Exam notes (§6.5).
 
-/// An exam note Import Exam wrote (§6.5, §9.3).
+/// An exam note Import Exam wrote (V59 §6.5, V60 §3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Exam {
     pub date: NaiveDate,
@@ -77,6 +77,9 @@ pub struct Exam {
     pub lab: Option<String>,
     /// The original's file name.
     pub source: Option<String>,
+    /// The day the rows were last compared with the original; `None` means
+    /// never.
+    pub checked: Option<NaiveDate>,
     /// The `# ` title, or `None` when the note has none.
     pub title: Option<String>,
     pub rows: Vec<ExamRow>,
@@ -88,12 +91,51 @@ pub struct ExamRow {
     pub value: String,
     pub unit: String,
     pub range: String,
+    /// The `Flag` cell as written, `ok` included.
     pub flag: String,
+    /// A numeric value equal to an inclusive bound of a readable range, on a
+    /// row with no flag (V60 §3.1).
+    pub at_limit: bool,
+    /// The row may be mistranscribed: its flag disagrees with the numbers,
+    /// or it has a unit and no range where most rows have one (V60 §4.2).
+    pub doubtful: bool,
+}
+
+impl ExamRow {
+    /// The flag without the person's `ok`: `low`, `high`, other text, or
+    /// empty.
+    pub fn shown_flag(&self) -> String {
+        self.flag
+            .split_whitespace()
+            .filter(|word| !word.eq_ignore_ascii_case("ok"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn is_ok(&self) -> bool {
+        self.flag
+            .split_whitespace()
+            .any(|word| word.eq_ignore_ascii_case("ok"))
+    }
+
+    /// `Vitamin D (25-OH) 48 nmol/L`.
+    fn reading(&self) -> String {
+        [
+            self.marker.as_str(),
+            self.value.as_str(),
+            self.unit.as_str(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+    }
 }
 
 /// Reads an exam note: its front matter (`date:` required, `kind:`, `lab:`,
-/// `source:`), its first `# ` title, and the rows of its first table whose
-/// header starts with `Marker`. `None` without a readable `date:`.
+/// `source:`, `checked:`), its first `# ` title, and the rows of its first
+/// table whose header starts with `Marker`, each compared with its range.
+/// `None` without a readable `date:`.
 pub fn parse_exam(text: &str) -> Option<Exam> {
     let mut lines = text.lines();
     if lines.next().map(str::trim_end) != Some("---") {
@@ -110,9 +152,13 @@ pub fn parse_exam(text: &str) -> Option<Exam> {
             fields.insert(key.trim().to_lowercase(), value.to_string());
         }
     }
-    let date = fields
-        .get("date")
-        .and_then(|date| NaiveDate::parse_from_str(date.get(..10)?, "%Y-%m-%d").ok())?;
+    let field_date = |key: &str| {
+        fields
+            .get(key)
+            .and_then(|date| NaiveDate::parse_from_str(date.get(..10)?, "%Y-%m-%d").ok())
+    };
+    let date = field_date("date")?;
+    let checked = field_date("checked");
     let non_empty = |key: &str| fields.get(key).filter(|value| !value.is_empty()).cloned();
     let mut title = None;
     let mut rows = Vec::new();
@@ -159,16 +205,157 @@ pub fn parse_exam(text: &str) -> Option<Exam> {
             unit: cell(2),
             range: cell(3),
             flag: cell(4),
+            at_limit: false,
+            doubtful: false,
         });
     }
+    check_rows(&mut rows);
     Some(Exam {
         date,
         kind: non_empty("kind"),
         lab: non_empty("lab"),
         source: non_empty("source"),
+        checked,
         title,
         rows,
     })
+}
+
+/// Marks the rows at a limit and the doubtful ones (V60 §3.1, §4.2).
+fn check_rows(rows: &mut [ExamRow]) {
+    let numeric = rows
+        .iter()
+        .filter(|row| Decimal::parse(&row.value).is_some())
+        .count();
+    let with_range = rows
+        .iter()
+        .filter(|row| Decimal::parse(&row.value).is_some() && !row.range.is_empty())
+        .count();
+    // One numeric row with a unit and no range, among rows that mostly have
+    // one, is the shape a row shifted by one leaves behind.
+    let most_have_a_range = with_range * 2 > numeric;
+    for row in rows {
+        let Some(value) = Decimal::parse(&row.value) else {
+            continue;
+        };
+        let flag = row.shown_flag();
+        let flagged = flag.eq_ignore_ascii_case("low") || flag.eq_ignore_ascii_case("high");
+        let flag_disagrees = Range::parse(&row.range).is_some_and(|range| {
+            match (range.compare(&value), flag.to_lowercase().as_str()) {
+                (Comparison::Low, "low") | (Comparison::High, "high") => false,
+                (Comparison::Low | Comparison::High, _) => flag.is_empty() || flagged,
+                (Comparison::Inside | Comparison::AtLimit, _) => flagged,
+            }
+        });
+        let missing_range = most_have_a_range && !row.unit.is_empty() && row.range.is_empty();
+        row.doubtful = (flag_disagrees || missing_range) && !row.is_ok();
+        row.at_limit = flag.is_empty()
+            && Range::parse(&row.range)
+                .is_some_and(|range| range.compare(&value) == Comparison::AtLimit);
+    }
+}
+
+/// A non-negative decimal as written, compared exactly: `30` equals `30.0`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Decimal {
+    /// The integer digits without leading zeros. Ordering by length first,
+    /// then by digits, is numeric ordering.
+    whole_length: usize,
+    whole: String,
+    /// The fraction digits without trailing zeros; lexicographic order is
+    /// numeric order.
+    fraction: String,
+}
+
+impl Decimal {
+    /// `48`, `7.5`, `0.25`. Anything else (a sign, `<0.5`, `1,000`,
+    /// `negative`) is not a number.
+    fn parse(text: &str) -> Option<Self> {
+        let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
+        let digits = |part: &str| part.chars().all(|c| c.is_ascii_digit());
+        if whole.is_empty() || !digits(whole) || !digits(fraction) || text.ends_with('.') {
+            return None;
+        }
+        let whole = whole.trim_start_matches('0').to_string();
+        Some(Self {
+            whole_length: whole.len(),
+            whole,
+            fraction: fraction.trim_end_matches('0').to_string(),
+        })
+    }
+
+    /// A range bound: commas inside the number are dropped (`100,000`).
+    fn parse_bound(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.starts_with(',') || text.ends_with(',') {
+            return None;
+        }
+        Self::parse(&text.replace(',', ""))
+    }
+}
+
+/// A reference range Thock can compare a value with (V60 §3.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Range {
+    /// `a–b`, both ends inclusive.
+    Between(Decimal, Decimal),
+    /// `<x`, or `≤x` when inclusive.
+    Below { bound: Decimal, inclusive: bool },
+    /// `>x`, or `≥x` when inclusive.
+    Above { bound: Decimal, inclusive: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Comparison {
+    Low,
+    Inside,
+    AtLimit,
+    High,
+}
+
+impl Range {
+    fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        for (prefix, below, inclusive) in [
+            ("<=", true, true),
+            ("≤", true, true),
+            ("<", true, false),
+            (">=", false, true),
+            ("≥", false, true),
+            (">", false, false),
+        ] {
+            if let Some(rest) = text.strip_prefix(prefix) {
+                let bound = Decimal::parse_bound(rest)?;
+                return Some(if below {
+                    Self::Below { bound, inclusive }
+                } else {
+                    Self::Above { bound, inclusive }
+                });
+            }
+        }
+        let (low, high) = text.split_once(['–', '-'])?;
+        let (low, high) = (Decimal::parse_bound(low)?, Decimal::parse_bound(high)?);
+        (low < high).then_some(Self::Between(low, high))
+    }
+
+    fn compare(&self, value: &Decimal) -> Comparison {
+        match self {
+            Self::Between(low, _) if value < low => Comparison::Low,
+            Self::Between(_, high) if value > high => Comparison::High,
+            Self::Between(low, high) if value == low || value == high => Comparison::AtLimit,
+            Self::Between(..) => Comparison::Inside,
+            Self::Below { bound, inclusive } => match (value.cmp(bound), inclusive) {
+                (std::cmp::Ordering::Less, _) => Comparison::Inside,
+                (std::cmp::Ordering::Equal, true) => Comparison::AtLimit,
+                _ => Comparison::High,
+            },
+            Self::Above { bound, inclusive } => match (value.cmp(bound), inclusive) {
+                (std::cmp::Ordering::Greater, _) => Comparison::Inside,
+                (std::cmp::Ordering::Equal, true) => Comparison::AtLimit,
+                _ => Comparison::Low,
+            },
+        }
+    }
 }
 
 /// The cells of a `| a | b |` table row, trimmed.
@@ -271,11 +458,12 @@ pub fn render_timeline(sources: &Sources, today: NaiveDate) -> BTreeMap<String, 
         days.entry(line.date).or_default().tagged.push(line.clone());
     }
 
-    // This month's file always exists, so its quick link opens.
+    // This month's file always exists, so its quick link opens. Only it
+    // opens with the latest exams, whose ages move with the day.
     let mut months: BTreeMap<String, Vec<String>> = BTreeMap::new();
     months.insert(
         format!("{TIMELINE_DIR}/{}.md", today.format("%Y-%m")),
-        Vec::new(),
+        latest_exams(&sources.exams, today),
     );
     for (day, content) in days.iter().rev() {
         let lines = content.lines(*day, today, &sources.medications);
@@ -417,28 +605,10 @@ impl Day {
         }
 
         for (path, exam) in &self.exams {
-            let title = exam_title(path, exam);
-            let flagged: Vec<String> = exam
-                .rows
-                .iter()
-                .filter(|row| !row.flag.is_empty())
-                .map(|row| {
-                    let value = [row.value.as_str(), row.unit.as_str()]
-                        .into_iter()
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    format!("{}: {} {value}", row.flag, row.marker)
-                        .trim_end()
-                        .to_string()
-                })
-                .collect();
-            let mut text = format!("- Exam: {title}");
-            if !flagged.is_empty() {
-                text.push_str(&format!(" · {}", flagged.join(", ")));
-            }
-            text.push_str(&format!(" · [[{}]]", note_link(path)));
-            lines.push(text);
+            let mut parts = vec![format!("- Exam: {}", exam_title(path, exam))];
+            parts.extend(exam_findings(exam));
+            parts.push(format!("[[{}]]", note_link(path)));
+            lines.push(parts.join(" · "));
         }
 
         let mut tagged: Vec<&TaggedLine> = self.tagged.iter().collect();
@@ -458,6 +628,125 @@ impl Day {
         }
         lines
     }
+}
+
+/// The `## Latest exams` block (V60 §5.1): the newest note of each kind,
+/// newest first, or nothing when there are no exam notes.
+fn latest_exams(exams: &[(String, Exam)], today: NaiveDate) -> Vec<String> {
+    let mut newest: HashMap<String, NaiveDate> = HashMap::new();
+    for (path, exam) in exams {
+        let date = newest.entry(exam_kind(path, exam)).or_insert(exam.date);
+        *date = (*date).max(exam.date);
+    }
+    let mut latest: Vec<&(String, Exam)> = exams
+        .iter()
+        .filter(|(path, exam)| newest.get(&exam_kind(path, exam)) == Some(&exam.date))
+        .collect();
+    if latest.is_empty() {
+        return Vec::new();
+    }
+    latest.sort_by(|(left_path, left), (right_path, right)| {
+        right.date.cmp(&left.date).then(left_path.cmp(right_path))
+    });
+    let mut lines = vec![String::new(), "## Latest exams".to_string(), String::new()];
+    for (path, exam) in latest {
+        let mut heading = format!(
+            "- {}, {}",
+            exam_title(path, exam),
+            exam.date.format("%Y-%m-%d")
+        );
+        if let Some(age) = exam_age(exam.date, today) {
+            heading.push_str(&format!(" ({age})"));
+        }
+        let mut parts = vec![heading];
+        parts.extend(exam_findings(exam));
+        parts.push(format!("[[{}]]", note_link(path)));
+        lines.push(parts.join(" · "));
+    }
+    lines
+}
+
+/// What an exam's line says after its title: the flagged rows, the rows at
+/// a limit, the doubtful rows, and `not checked`, each when there is any.
+fn exam_findings(exam: &Exam) -> Vec<String> {
+    let mut parts = Vec::new();
+    let flagged: Vec<String> = exam
+        .rows
+        .iter()
+        .filter_map(|row| {
+            let flag = row.shown_flag();
+            (!flag.is_empty()).then(|| format!("{flag}: {}", row.reading()))
+        })
+        .collect();
+    if !flagged.is_empty() {
+        parts.push(flagged.join(", "));
+    }
+    let at_limit: Vec<String> = exam
+        .rows
+        .iter()
+        .filter(|row| row.at_limit)
+        .map(ExamRow::reading)
+        .collect();
+    if !at_limit.is_empty() {
+        parts.push(format!("at limit: {}", at_limit.join(", ")));
+    }
+    let doubtful: Vec<&str> = exam
+        .rows
+        .iter()
+        .filter(|row| row.doubtful)
+        .map(|row| row.marker.as_str())
+        .collect();
+    if !doubtful.is_empty() {
+        parts.push(format!("check: {}", doubtful.join(", ")));
+    }
+    if exam.checked.is_none() {
+        parts.push("not checked".to_string());
+    }
+    parts
+}
+
+/// The exam's `kind:`, or its title for a note without one, which is then
+/// a kind of its own.
+fn exam_kind(path: &str, exam: &Exam) -> String {
+    match &exam.kind {
+        Some(kind) => format!("kind:{kind}"),
+        None => format!("title:{}", exam_title(path, exam)),
+    }
+}
+
+/// How long before `today` the exam was: `today`, `N days ago` under a
+/// month, `N months ago` under a year, then `N years` or `N years M months
+/// ago`. `None` for a date in the future.
+fn exam_age(date: NaiveDate, today: NaiveDate) -> Option<String> {
+    use chrono::Datelike as _;
+    if date > today {
+        return None;
+    }
+    if date == today {
+        return Some("today".to_string());
+    }
+    let mut months = (today.year() - date.year()) * 12 + today.month() as i32 - date.month() as i32;
+    if today.day() < date.day() {
+        months -= 1;
+    }
+    let count = |number: i64, unit: &str| {
+        if number == 1 {
+            format!("1 {unit}")
+        } else {
+            format!("{number} {unit}s")
+        }
+    };
+    let age = match (months / 12, months % 12) {
+        (0, 0) => count((today - date).num_days(), "day"),
+        (0, months) => count(months.into(), "month"),
+        (years, 0) => count(years.into(), "year"),
+        (years, months) => format!(
+            "{} {}",
+            count(years.into(), "year"),
+            count(months.into(), "month")
+        ),
+    };
+    Some(format!("{age} ago"))
 }
 
 fn keys_or_nothing(keys: &[String]) -> String {
@@ -1317,6 +1606,10 @@ mod tests {
                 "<!-- Generated by Thock from your notes. Edits here are overwritten. -->\n\
                  # Health timeline 2026-12\n\
                  \n\
+                 ## Latest exams\n\
+                 \n\
+                 - Blood panel, 2026-12-11 (today) · low: Vitamin D (25-OH) 48 nmol/L · not checked · [[health/exams/2026-12-11 blood panel]]\n\
+                 \n\
                  ## 2026-12-11 Fri\n\
                  \n\
                  - Check-in: headache, brain-fog · [[daily/2026-12-11]]\n\
@@ -1328,7 +1621,7 @@ mod tests {
                  - Workout: yoga 06:10, 20 min\n\
                  - Workout: cycling 07:30, 48 min\n\
                  - Vitals: rhr 52, hrv 61, steps 8421\n\
-                 - Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L · [[health/exams/2026-12-11 blood panel]]\n\
+                 - Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L · not checked · [[health/exams/2026-12-11 blood panel]]\n\
                  - Tagged: Two glasses of wine at dinner #health/alcohol · [[daily/2026-12-11]]\n"
             )
         );
@@ -1619,6 +1912,347 @@ mod tests {
         assert_eq!(parse_exam("---\nkind: blood\n---\n"), None);
     }
 
+    /// An exam note with the given front matter lines and table rows.
+    fn exam_note(front_matter: &str, rows: &[&str]) -> String {
+        let mut note = format!(
+            "---\n{front_matter}\n---\n# Blood panel, 2026-10-14\n\n| Marker | Value | Unit | Range | Flag |\n| --- | --- | --- | --- | --- |\n"
+        );
+        for row in rows {
+            note.push_str(row);
+            note.push('\n');
+        }
+        note
+    }
+
+    fn rows_where(exam: &Exam, test: impl Fn(&ExamRow) -> bool) -> Vec<&str> {
+        exam.rows
+            .iter()
+            .filter(|row| test(row))
+            .map(|row| row.marker.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn exam_ranges_read_the_grammar_and_nothing_else() {
+        let number = |text: &str| Decimal::parse(text).unwrap();
+        assert_eq!(number("30"), number("30.0"));
+        assert_eq!(number("030"), number("30"));
+        assert!(number("7.5") < number("7.55"));
+        assert!(number("0.25") < number("0.5"));
+        assert!(number("9.9") < number("10"));
+        for not_a_number in [
+            "<0.5", ">2", "negative", "1,000", "-1", "7.", ".5", "", "1.2.3",
+        ] {
+            assert_eq!(Decimal::parse(not_a_number), None, "{not_a_number}");
+        }
+
+        let between = |low: &str, high: &str| Range::Between(number(low), number(high));
+        let below = |bound: &str, inclusive| Range::Below {
+            bound: number(bound),
+            inclusive,
+        };
+        let above = |bound: &str, inclusive| Range::Above {
+            bound: number(bound),
+            inclusive,
+        };
+        for (text, range) in [
+            ("75–250", between("75", "250")),
+            ("75-250", between("75", "250")),
+            ("3.5 – 5.0", between("3.5", "5")),
+            ("<5", below("5", false)),
+            ("≤5", below("5", true)),
+            ("<=5", below("5", true)),
+            (">60", above("60", false)),
+            ("≥ 60", above("60", true)),
+            (">=60", above("60", true)),
+            ("<100,000", below("100000", false)),
+            ("1,000–2,500", between("1000", "2500")),
+        ] {
+            assert_eq!(Range::parse(text), Some(range), "{text}");
+        }
+        for text in [
+            "negative",
+            "see comment",
+            "5–5",
+            "250–75",
+            "75–250 nmol/L",
+            "<",
+            "<,5",
+            "",
+        ] {
+            assert_eq!(Range::parse(text), None, "{text}");
+        }
+
+        let compare =
+            |range: &str, value: &str| Range::parse(range).unwrap().compare(&number(value));
+        assert_eq!(compare("30–400", "29.9"), Comparison::Low);
+        assert_eq!(compare("30–400", "30.0"), Comparison::AtLimit);
+        assert_eq!(compare("30–400", "110"), Comparison::Inside);
+        assert_eq!(compare("30–400", "400"), Comparison::AtLimit);
+        assert_eq!(compare("30–400", "401"), Comparison::High);
+        assert_eq!(compare("<5", "5"), Comparison::High);
+        assert_eq!(compare("≤5", "5"), Comparison::AtLimit);
+        assert_eq!(compare("≤5", "5.1"), Comparison::High);
+        assert_eq!(compare(">60", "60"), Comparison::Low);
+        assert_eq!(compare("≥60", "60"), Comparison::AtLimit);
+        assert_eq!(compare("≥60", "61"), Comparison::Inside);
+    }
+
+    #[test]
+    fn exam_rows_at_a_limit_and_doubtful_rows() {
+        let exam = parse_exam(&exam_note(
+            "date: 2026-10-14",
+            &[
+                "| Flagged low | 48 | nmol/L | 75–250 | low |",
+                "| Low edge | 30 | µg/L | 30–400 | |",
+                "| High edge | 5.0 | mmol/L | ≤5 | |",
+                "| Strict bound | 4.9 | mg/L | <5 | |",
+                "| Unflagged high | 7.2 | mmol/L | 3.5–5.0 | |",
+                "| Flagged inside | 4.0 | mmol/L | 3.5–5.0 | high |",
+                "| Wrong side | 2.0 | mmol/L | 3.5–5.0 | high |",
+                "| Lab flags inside | 4.9 | mmol/L | 3.5–5.0 | high ok |",
+                "| Edge flagged | 3.5 | mmol/L | 3.5–5.0 | low |",
+                "| Text value | <0.5 | mg/L | <1 | |",
+                "| Text range | 12 | U/L | see comment | |",
+                "| Words | negative | | negative | |",
+            ],
+        ))
+        .unwrap();
+        assert_eq!(
+            rows_where(&exam, |row| row.at_limit),
+            vec!["Low edge", "High edge"]
+        );
+        assert_eq!(
+            rows_where(&exam, |row| row.doubtful),
+            vec![
+                "Unflagged high",
+                "Flagged inside",
+                "Wrong side",
+                "Edge flagged"
+            ]
+        );
+        let lab_flag = &exam.rows[7];
+        assert_eq!(lab_flag.flag, "high ok");
+        assert_eq!(lab_flag.shown_flag(), "high");
+
+        // A unit and no range is doubtful only where more than half the
+        // numeric rows have a range: here three of five.
+        let shifted = |rows: &[&str]| {
+            let exam = parse_exam(&exam_note("date: 2026-10-14", rows)).unwrap();
+            rows_where(&exam, |row| row.doubtful)
+                .into_iter()
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shifted(&[
+                "| A | 1 | g/L | 1–2 | |",
+                "| B | 1 | g/L | 1–2 | |",
+                "| C | 1 | g/L | 1–2 | |",
+                "| Left without | 1 | g/L | | |",
+                "| No unit | 1 | | | |",
+                "| Not a number | positive | g/L | | |",
+            ]),
+            vec!["Left without"]
+        );
+        // Two of four is not more than half.
+        assert!(
+            shifted(&[
+                "| A | 1 | g/L | 1–2 | |",
+                "| B | 1 | g/L | 1–2 | |",
+                "| C | 1 | g/L | | |",
+                "| D | 1 | g/L | | |",
+            ])
+            .is_empty()
+        );
+        assert!(
+            shifted(&[
+                "| A | 1 | g/L | 1–2 | |",
+                "| B | 1 | g/L | 1–2 | |",
+                "| Silenced | 1 | g/L | | ok |",
+            ])
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_table_shifted_by_one_row_asks_for_a_check() {
+        // The last three markers each carry the next one's value, unit and
+        // range, so each row agrees with itself; the last, whose own
+        // neighbour had no range, is left with a unit and none.
+        let exam = parse_exam(&exam_note(
+            "date: 2026-10-14\nkind: blood\nlab: Example Labs\nsource: 2026-10 reports.pdf",
+            &[
+                "| Glucose | 5.1 | mmol/L | 3.9–6.1 | |",
+                "| Creatinine | 88 | µmol/L | 60–110 | |",
+                "| Potassium | 4.2 | mmol/L | 3.5–5.0 | |",
+                "| Sodium | 140 | mmol/L | 135–145 | |",
+                "| Albumin | 41 | g/L | 35–50 | |",
+                "| Calcium | 2.31 | mmol/L | 2.15–2.55 | |",
+                "| Magnesium | 1.10 | mmol/L | 0.80–1.50 | |",
+                "| Phosphate | 190 | pmol/L | 153–655 | |",
+                "| Vitamin B12 | 22 | nmol/L | | |",
+            ],
+        ))
+        .unwrap();
+        assert_eq!(rows_where(&exam, |row| row.doubtful), vec!["Vitamin B12"]);
+        let path = "health/exams/2026-10-14 blood panel.md";
+        let months = render_timeline(
+            &Sources {
+                exams: vec![(path.to_string(), exam)],
+                ..Sources::default()
+            },
+            day("2026-12-11"),
+        );
+        assert!(
+            months["health/timeline/2026-10.md"].contains(
+                "- Exam: Blood panel · check: Vitamin B12 · not checked · [[health/exams/2026-10-14 blood panel]]\n"
+            ),
+            "{months:?}"
+        );
+    }
+
+    #[test]
+    fn an_exam_age_reads_in_days_months_and_years() {
+        let today = day("2026-12-14");
+        for (date, age) in [
+            ("2026-12-14", Some("today")),
+            ("2026-12-13", Some("1 day ago")),
+            ("2026-11-15", Some("29 days ago")),
+            ("2026-11-14", Some("1 month ago")),
+            ("2026-10-14", Some("2 months ago")),
+            ("2025-12-15", Some("11 months ago")),
+            ("2025-12-14", Some("1 year ago")),
+            ("2024-12-14", Some("2 years ago")),
+            ("2024-03-02", Some("2 years 9 months ago")),
+            ("2025-11-14", Some("1 year 1 month ago")),
+            ("2026-12-15", None),
+        ] {
+            assert_eq!(exam_age(day(date), today).as_deref(), age, "{date}");
+        }
+        assert_eq!(
+            exam_age(day("2026-01-31"), day("2026-02-28")).as_deref(),
+            Some("28 days ago")
+        );
+    }
+
+    #[test]
+    fn this_month_opens_with_the_latest_exam_of_each_kind() {
+        let note = |kind: &str, date: &str, title: &str, extra: &str, rows: &[&str]| {
+            let mut front_matter = format!("date: {date}");
+            if !kind.is_empty() {
+                front_matter.push_str(&format!("\nkind: {kind}"));
+            }
+            if !extra.is_empty() {
+                front_matter.push('\n');
+                front_matter.push_str(extra);
+            }
+            exam_note(&front_matter, rows).replace("Blood panel, 2026-10-14", title)
+        };
+        let blood = [
+            "| Vitamin D (25-OH) | 48 | nmol/L | 75–250 | low |",
+            "| Ferritin | 30 | µg/L | 30–400 | |",
+            "| Vitamin B12 | 190 | pmol/L | 153–655 | |",
+        ];
+        let sources = sources(&[
+            (
+                "health/exams/2025-04-01 blood panel.md",
+                &note("blood", "2025-04-01", "Blood panel, 2025-04-01", "", &blood),
+            ),
+            (
+                "health/exams/2026-10-14 blood panel.md",
+                &note(
+                    "blood",
+                    "2026-10-14",
+                    "Blood panel, 2026-10-14",
+                    "checked: 2026-10-20",
+                    &blood,
+                ),
+            ),
+            (
+                "health/exams/2024-03-02 eye exam.md",
+                &note("vision", "2024-03-02", "Eye exam, 2024-03-02", "", &[]),
+            ),
+            (
+                "health/exams/2026-11-20 b urine.md",
+                &note(
+                    "urine",
+                    "2026-11-20",
+                    "Urine, 2026-11-20",
+                    "checked: 2026-11-21",
+                    &[],
+                ),
+            ),
+            (
+                "health/exams/2026-11-20 a urine.md",
+                &note(
+                    "urine",
+                    "2026-11-20",
+                    "Urine, 2026-11-20",
+                    "checked: 2026-11-21",
+                    &[],
+                ),
+            ),
+            (
+                "health/exams/2026-12-14 ecg.md",
+                &note(
+                    "",
+                    "2026-12-14",
+                    "Resting ECG, 2026-12-14",
+                    "checked: 2026-12-14",
+                    &[],
+                ),
+            ),
+            (
+                "health/exams/2027-01-05 dental.md",
+                &note(
+                    "dental",
+                    "2027-01-05",
+                    "Dental, 2027-01-05",
+                    "checked: 2027-01-05",
+                    &[],
+                ),
+            ),
+        ]);
+        let months = render_timeline(&sources, day("2026-12-14"));
+        let december = &months["health/timeline/2026-12.md"];
+        let expected = "<!-- Generated by Thock from your notes. Edits here are overwritten. -->\n\
+            # Health timeline 2026-12\n\
+            \n\
+            ## Latest exams\n\
+            \n\
+            - Dental, 2027-01-05 · [[health/exams/2027-01-05 dental]]\n\
+            - Resting ECG, 2026-12-14 (today) · [[health/exams/2026-12-14 ecg]]\n\
+            - Urine, 2026-11-20 (24 days ago) · [[health/exams/2026-11-20 a urine]]\n\
+            - Urine, 2026-11-20 (24 days ago) · [[health/exams/2026-11-20 b urine]]\n\
+            - Blood panel, 2026-10-14 (2 months ago) · low: Vitamin D (25-OH) 48 nmol/L · at limit: Ferritin 30 µg/L · [[health/exams/2026-10-14 blood panel]]\n\
+            - Eye exam, 2024-03-02 (2 years 9 months ago) · not checked · [[health/exams/2024-03-02 eye exam]]\n\
+            \n\
+            ## 2026-12-14 Mon\n";
+        assert!(december.starts_with(expected), "{december}");
+        // The day line carries the same parts, without an age.
+        assert!(
+            months["health/timeline/2025-04.md"].contains(
+                "- Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L · at limit: Ferritin 30 µg/L · not checked · [[health/exams/2025-04-01 blood panel]]\n"
+            ),
+            "{months:?}"
+        );
+        // Only this month's file has the block.
+        for (path, text) in &months {
+            assert_eq!(
+                text.contains("## Latest exams"),
+                path == "health/timeline/2026-12.md",
+                "{path}"
+            );
+        }
+
+        let months = render_timeline(&self::sources(&[]), day("2026-12-14"));
+        assert_eq!(
+            months["health/timeline/2026-12.md"],
+            "<!-- Generated by Thock from your notes. Edits here are overwritten. -->\n# Health timeline 2026-12\n"
+        );
+    }
+
     /// The fenced Markdown blocks of a skill's step, in order.
     pub(crate) fn fenced_blocks(text: &str, after: &str) -> Vec<String> {
         let start = text.find(after).expect("the step is in the skill");
@@ -1839,34 +2473,75 @@ mod tests {
     fn import_exam_writes_the_note_the_timeline_reads() {
         let skill = include_str!("../assets/routines/health/skills/import-exam.md");
         let blocks = fenced_blocks(skill, "## 3. Write the note");
-        let [note] = blocks.as_slice() else {
-            panic!("the step shows one note: {blocks:?}");
+        let [blood_note, urine_note] = blocks.as_slice() else {
+            panic!("the step shows two notes from one original: {blocks:?}");
         };
-        let exam = parse_exam(note).expect("the note Import Exam writes is read");
-        assert_eq!(exam.date, day("2026-10-14"));
-        assert_eq!(exam.kind.as_deref(), Some("blood"));
-        assert_eq!(exam.lab.as_deref(), Some("Example Labs"));
-        assert_eq!(exam.source.as_deref(), Some("2026-10-14 blood panel.pdf"));
+        let blood = parse_exam(blood_note).expect("the note Import Exam writes is read");
+        let urine = parse_exam(urine_note).expect("the second report's note is read");
+        assert_eq!(blood.date, day("2026-10-14"));
+        assert_eq!(blood.kind.as_deref(), Some("blood"));
+        assert_eq!(blood.lab.as_deref(), Some("Example Labs"));
+        assert_eq!(blood.checked, Some(day("2026-10-20")));
+        assert_eq!(urine.kind.as_deref(), Some("urine"));
+        // Both reports name the one original.
+        assert_eq!(blood.source.as_deref(), Some("2026-10 reports.pdf"));
+        assert_eq!(urine.source, blood.source);
         assert_eq!(
-            exam.rows
+            blood
+                .rows
                 .iter()
                 .map(|row| (row.marker.as_str(), row.flag.as_str()))
                 .collect::<Vec<_>>(),
-            vec![("Vitamin D (25-OH)", "low"), ("Ferritin", "")]
+            vec![
+                ("Vitamin D (25-OH)", "low"),
+                ("Ferritin", ""),
+                ("Vitamin B12", "")
+            ]
         );
-        // Named after its original, the note links back from the timeline.
+        assert!(!blood.rows.iter().chain(&urine.rows).any(|row| row.doubtful));
+        // The lab's comments sit under the table, one item each.
+        let lab_notes = blood_note
+            .split_once("\n## Lab notes\n\n")
+            .map(|(_, notes)| notes)
+            .expect("the note keeps the lab's comments");
+        let items: Vec<&str> = lab_notes.lines().collect();
+        assert_eq!(
+            items,
+            vec![
+                "- Sample: 12 hours after a meal",
+                "- Vitamin B12: 150-220 pmol/L Borderline, deficiency is possible."
+            ]
+        );
+        for item in items {
+            let (label, words) = item
+                .strip_prefix("- ")
+                .and_then(|item| item.split_once(": "))
+                .expect("`- <label>: <words>`");
+            assert!(!words.is_empty());
+            assert!(label == "Sample" || blood.rows.iter().any(|row| row.marker == label));
+        }
+
+        // Named after its original, or after the report when there are
+        // several, the note links back from the timeline.
         assert!(skill.contains("`2026-10-14 blood panel.pdf` → `2026-10-14 blood panel.md`"));
+        assert!(skill.contains("`2026-10 reports.pdf` → `2026-10-14 blood panel.md`"));
         let path = "health/exams/2026-10-14 blood panel.md";
         assert!(is_source(path, &DailyNotes::default()));
         let months = render_timeline(
             &Sources {
-                exams: vec![(path.to_string(), exam)],
+                exams: vec![
+                    (path.to_string(), blood),
+                    ("health/exams/2026-10-14 urinalysis.md".to_string(), urine),
+                ],
                 ..Sources::default()
             },
             day("2026-12-11"),
         );
         assert!(months["health/timeline/2026-10.md"].contains(
-            "## 2026-10-14 Wed\n\n- Check-in: none\n- Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L · [[health/exams/2026-10-14 blood panel]]\n"
+            "## 2026-10-14 Wed\n\n- Check-in: none\n- Exam: Blood panel · low: Vitamin D (25-OH) 48 nmol/L · at limit: Ferritin 30 µg/L · [[health/exams/2026-10-14 blood panel]]\n- Exam: Urinalysis · [[health/exams/2026-10-14 urinalysis]]\n"
+        ));
+        assert!(months["health/timeline/2026-12.md"].contains(
+            "## Latest exams\n\n- Blood panel, 2026-10-14 (1 month ago) · low: Vitamin D (25-OH) 48 nmol/L · at limit: Ferritin 30 µg/L · [[health/exams/2026-10-14 blood panel]]\n- Urinalysis, 2026-10-14 (1 month ago) · [[health/exams/2026-10-14 urinalysis]]\n"
         ));
         // The collection groups exam notes by the field it writes.
         let manifest = crate::routines::catalog_routine(crate::routines::HEALTH_ROUTINE_ID)
@@ -1874,6 +2549,32 @@ mod tests {
             .unwrap()
             .manifest;
         assert_eq!(manifest.collections[0].group_by.as_deref(), Some("kind"));
+    }
+
+    #[test]
+    fn import_exam_reads_every_row_twice_and_asks_before_a_change() {
+        let skill = include_str!("../assets/routines/health/skills/import-exam.md");
+        for rule in [
+            "**Second reading.**",
+            "read it from the\nlast marker to the first",
+            "**together** with what the note has",
+            "add `checked:` with today's date",
+            "**Count.**",
+            "Say both numbers.",
+            "*note says → original says*",
+            "**change it only after the person says yes**",
+            "the note can't be checked",
+            "every row with a value and no range;",
+            "every row whose value isn't a number;",
+        ] {
+            assert!(skill.contains(rule), "the ritual keeps: {rule}");
+        }
+        // The second reading comes between writing and answering.
+        let position = |text: &str| skill.find(text).unwrap();
+        assert!(position("## 3. Write the note") < position("**Second reading.**"));
+        assert!(position("**Second reading.**") < position("## 7. Answer"));
+        let manifest = include_str!("../assets/routines/health/routine.toml");
+        assert!(manifest.contains("only after the person's yes"));
     }
 
     #[test]
@@ -1944,8 +2645,8 @@ mod tests {
     fn the_conventions_show_a_day_as_the_timeline_writes_it() {
         let conventions = include_str!("../assets/routines/health/conventions.md");
         let blocks = fenced_blocks(conventions, "## How a day reads");
-        let [example] = blocks.as_slice() else {
-            panic!("one example day: {blocks:?}");
+        let [latest, example] = blocks.as_slice() else {
+            panic!("the latest exams and one example day: {blocks:?}");
         };
         let mut sources = sources(&[
             (
@@ -1965,9 +2666,41 @@ mod tests {
             Some("Journal"),
             "- Two glasses of wine at dinner #health/alcohol",
         )];
+        sources.exams = vec![
+            (
+                "health/exams/2026-10-14 blood panel.md".to_string(),
+                parse_exam(&exam_note(
+                    "date: 2026-10-14\nkind: blood\nchecked: 2026-10-20",
+                    &[
+                        "| Vitamin D (25-OH) | 48 | nmol/L | 75–250 | low |",
+                        "| Ferritin | 30 | µg/L | 30–400 | |",
+                    ],
+                ))
+                .unwrap(),
+            ),
+            (
+                "health/exams/2024-03-02 eye exam.md".to_string(),
+                parse_exam(
+                    &exam_note(
+                        "date: 2024-03-02\nkind: vision",
+                        &[
+                            "| Eye pressure, right | 15 | mmHg | 10–21 | |",
+                            "| Eye pressure, left | 16 | mmHg | 10–21 | |",
+                            "| Axis | 90 | ° | | |",
+                        ],
+                    )
+                    .replace("Blood panel, 2026-10-14", "Eye exam, 2024-03-02"),
+                )
+                .unwrap(),
+            ),
+        ];
         let months = render_timeline(&sources, day("2026-12-12"));
         let month = &months["health/timeline/2026-12.md"];
         assert!(month.contains(example.as_str()), "{month}\n---\n{example}");
+        assert!(
+            month.contains(&format!("\n{latest}\n## 2026-12-11 Fri")),
+            "{month}\n---\n{latest}"
+        );
     }
 
     // -----------------------------------------------------------------------
@@ -2237,6 +2970,40 @@ mod tests {
         assert!(
             text.contains("## 2026-12-12 Sat\n\n- Check-in: none\n- Tagged: Ran 5k"),
             "{text}"
+        );
+    }
+
+    #[gpui::test]
+    async fn the_latest_exams_move_to_the_new_month(cx: &mut TestAppContext) {
+        let mut tree = tree();
+        tree["health"]["exams"] = json!({
+            "2026-10-14 blood panel.md": "---\ndate: 2026-10-14\nkind: blood\n---\n# Blood panel, 2026-10-14\n\n| Marker | Value | Unit | Range | Flag |\n| --- | --- | --- | --- | --- |\n| Ferritin | 30 | µg/L | 30–400 | |\n",
+        });
+        let setup = setup(cx, tree, vault()).await;
+        let december = read(&setup, "health/timeline/2026-12.md").await.unwrap();
+        assert!(
+            december.starts_with(&format!(
+                "{HEADER}\n# Health timeline 2026-12\n\n## Latest exams\n\n- Blood panel, 2026-10-14 (1 month ago) · at limit: Ferritin 30 µg/L · not checked · [[health/exams/2026-10-14 blood panel]]\n\n## 2026-12-12 Sat\n"
+            )),
+            "{december}"
+        );
+
+        cx.update(|cx| {
+            TestClock::install(at("2027-01-01 10:00"), cx);
+        });
+        cx.executor().advance_clock(DAY_CHECK_INTERVAL);
+        settle(cx);
+        let december = read(&setup, "health/timeline/2026-12.md").await.unwrap();
+        assert!(!december.contains("## Latest exams"), "{december}");
+        assert!(december.starts_with(&format!(
+            "{HEADER}\n# Health timeline 2026-12\n\n## 2026-12-31 Thu\n"
+        )));
+        let january = read(&setup, "health/timeline/2027-01.md").await.unwrap();
+        assert_eq!(
+            january,
+            format!(
+                "{HEADER}\n# Health timeline 2027-01\n\n## Latest exams\n\n- Blood panel, 2026-10-14 (2 months ago) · at limit: Ferritin 30 µg/L · not checked · [[health/exams/2026-10-14 blood panel]]\n"
+            )
         );
     }
 
