@@ -455,13 +455,20 @@ Routine's manifest goes to version 14 for the new reads and writes.
 These steps reach a vault through V29: an untouched Wrap is replaced on the next reconcile, an
 edited one is staged under `.thock/pending/` and offered by the rail's "rituals to update" row.
 A person may have declined that update before Health mattered to them, and V29 never offers a
-declined version again. So enabling the Health Routine (first install or re-enable) calls
-`offer_health_rituals`, which re-offers the shipped Wrap Today, Week Review, Reflect and Rebuild
-Memory through the same pending folder when the vault's copy differs, ignoring the updates lock
-for that one pass. An untouched older copy is replaced in place; an edited one is only staged;
-a ritual missing from the vault is left to its Routine. Set Up Health then reads the vault's
-`wrap-today.md` and, when it has no "Tag the day's health lines" heading, tells the person in one
-sentence that Wrap won't tag yet and that **rituals to update** in the rail merges the step in.
+declined version again (V29 decision 4 now names this exception). So enabling the Health Routine
+(first install or re-enable) calls `offer_health_rituals`, which re-offers the shipped Wrap Today,
+Week Review, Reflect and Rebuild Memory through the same pending folder when the vault's copy
+lacks its health step, ignoring the updates lock for that one pass. Each ritual has a marker:
+Wrap's `Tag the day's health lines` heading, Week Review's `### Health`, and Reflect's and Rebuild
+Memory's **No health tag in memory, ever** (read across line wrapping). A copy that has its
+marker, merged earlier or written by hand, is left alone, so enabling again doesn't ask again. An
+untouched older copy is replaced in place; an edited one is only staged; a ritual missing from
+the vault is left to its Routine; Wrap and Week Review are offered only while Timeline is
+enabled. The offer runs after Health is registered, so a lock it can't read leaves Health on
+and shows the error. Set Up Health then reads the vault's `wrap-today.md` and, when it has no
+"Tag the day's health lines" heading, tells the person in one sentence that Wrap won't tag yet.
+When `.thock/pending/routines/timeline/skills/wrap-today.md` exists it points at **rituals to
+update** in the rail; when it doesn't, it says that turning Health off and on offers the new Wrap.
 
 ### 8.4 The bedtime prompt
 
@@ -523,7 +530,8 @@ Whether or not the Routine is installed, no line a ritual writes under `memory/`
 tags): the ritual writes "health tag" in words. The wall removes any tagged line (§10), so a
 tagged memory line would vanish for bridge agents. Reflect states this as a ground rule (**No
 health tag in memory, ever**); Rebuild Memory, Reading Week (`memory/inbox.md`), Refresh Inbox
-Policy (`memory/work.md`) and `conventions.md` repeat it.
+Policy (`memory/work.md`), `conventions.md`, and the agent instructions that append to
+`memory/inbox.md` (`AGENTS.md` rule 6, the hosted agent's `SYSTEM.md`) repeat it.
 
 ### 9.2 Health Check (ritual)
 

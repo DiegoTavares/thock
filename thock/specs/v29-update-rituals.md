@@ -35,7 +35,7 @@ V29 closes the gap in two halves, ordered by how much of the problem each solves
 | 1 | What upgrades mechanically | **Routine docs and skills, and the core files** (`AGENTS.md`, `routines/ROUTINES.md`, the core rituals, `guide/customize.md`). Not scaffold seeds (`weekly/site/data.js`, the dashboard page): once written they are the person's data. Not `routine.toml`, which keeps its existing unmodified-only upgrade. Not templates or notes, ever. |
 | 2 | Unmodified means | **On-disk hash equals the hash the app recorded when it last shipped the file.** Routines already keep that in `.thock/routines/<id>/files.lock`; core files gain `.thock/core-files.lock`. A vault with no core lock yet (first run after V29) cannot prove a core file is pristine, so it stages instead: safe, one-time. |
 | 3 | Where an edited file's update waits | **`.thock/pending/<vault-relative path>`**, holding the shipped version verbatim. App-owned state, never in the vault proper. |
-| 4 | Once per shipped version | **`.thock/updates.lock`** records the hash of every shipped version staged. A version the person declined is never staged again; the next release that changes the file is. |
+| 4 | Once per shipped version | **`.thock/updates.lock`** records the hash of every shipped version staged. A version the person declined is never staged again; the next release that changes the file is. One exception: enabling the Health Routine offers Wrap Today, Week Review, Reflect and Rebuild Memory once more when the vault's copy lacks their health step (V59 §8.3). |
 | 5 | Pending clears when | The vault file becomes identical to the shipped text (by hand or by the ritual taking the shipped version), or the ritual removes the pending file after handling it. |
 | 6 | The ritual | **`skills/thock/update-rituals.md`**, `thock::UpdateRituals`, default tier (merging is judgment). Their words win; shipped text they never touched may be replaced; new sections are added unless they deleted that section; `## Language` in `AGENTS.md` is carried over untouched; nothing is written without a yes per file. |
 | 7 | Surface | **One row in the Routines rail** under the addable Routines, "N rituals to update", with the pending paths in its tooltip; clicking or `thock::UpdateRituals` runs the ritual. No chat nudge. |
@@ -51,7 +51,9 @@ the ritual has the new step and its own edits both.**
 
 **G3 — `AGENTS.md` with a `## Language` section keeps that section through an update.**
 
-**G4 — Declining an update is respected until the next release changes that file.**
+**G4 — Declining an update is respected until the next release changes that file.** The one
+exception is enabling the Health Routine, which offers the four rituals carrying its steps again
+when the vault's copy lacks them (V59 §8.3).
 
 ## 4. Non-goals
 
@@ -73,7 +75,7 @@ the ritual has the new step and its own edits both.**
 | missing | write shipped |
 | equals shipped | nothing; clear any pending copy |
 | hash equals `previous_hash` | replace in place; clear any pending copy |
-| anything else | stage under `.thock/pending/` unless `updates.lock` already holds this shipped hash |
+| anything else | stage under `.thock/pending/` unless `updates.lock` already holds this shipped hash (enabling Health may stage it once more, V59 §8.3) |
 
 `materialize_routine` runs it for every declared file flagged `upgradeable` (docs, skills), with
 `previous_hash` from the Routine's files lock, before the lock is rewritten with the current
