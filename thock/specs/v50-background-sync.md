@@ -165,8 +165,9 @@ The payload, headers and token forgetting are `beb681031c`'s, unchanged.
   7. End the background task.
 
   The silent push handler, watch writes, watch refreshes (§6.3) and notification answers all go
-  through it, and so do Health's wakes when they have something to send (V59 §11.3). The push answers `.newData` when step 3 pulled anything and `.noData` otherwise, or
-  `.failed` if the tail is still running at 25 s, inside iOS's thirty.
+  through it, and so do Health's wakes when they have something to send (V59 §11.3). The push
+  answers `.newData` when step 3 pulled anything and `.noData` otherwise, or `.failed` if the tail
+  is still running at 25 s, inside iOS's thirty.
 - `aps-environment` stays on the app target only. Archives for TestFlight get `production` from
   automatic signing.
 

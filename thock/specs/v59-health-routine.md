@@ -712,9 +712,16 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
     others spend no round.
   - **A night the watch is still handing over** is written as it stands (no settle time for sleep).
     The import that sees the rest writes a corrected line under the same marker (§6.4), which the
-    timeline reads as the night. Nothing schedules that later import: it is the next wake or the
-    next foreground. There is no timer and no BGTaskScheduler, because V50 gives no hook for
-    scheduled work (its §3 and D2).
+    timeline reads as the night. A watch that hands a night over in several batches can give one
+    line per batch, the last one right. Nothing schedules that later import: it is the next wake or
+    the next foreground. There is no timer and no BGTaskScheduler, because V50 gives no hook for
+    scheduled work (its §3 and D2). Until then the last line can be a partial night, so a short
+    night read in the morning may be the start of one still coming in.
+  - **The start of a night before midnight waits.** A session that began and ended on the same day
+    less than an hour ago is not written yet. It may still run past midnight, which would move it
+    to the next day's marker and leave the short line as this day's night for good (the bedtime
+    check-in imports at exactly that moment). A morning night began the day before, so it is
+    written at once. A nap is written an hour after it ends.
 - **What:** everything since the cursor, at most 30 days back on first run (and the evening
   before, for a night that began then). Each run reads from the day before the cursor's day, and
   sleep and workouts also from what Health received since the last run whatever day it is about
@@ -726,7 +733,9 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
     night (samples merged across sources, the longest sleep period ending that day). Samples less
     than an hour apart are one session; the session with the most time asleep (any asleep stage,
     overlaps counted once; in bed less awake when Health has no asleep samples) wins its wake
-    day. A night is written as it stands, however recently it ended; a later import corrects it;
+    day. A night is written as it stands, however recently it ended, and a later import corrects
+    it. The exception is a session that began and ended on the same day less than an hour ago,
+    which waits (above);
   - one `workout` line per workout sample that ended, its minutes the time worked out (pauses
     left out; end minus start when Health records no duration);
   - one `vitals` line per **completed** day (never today), read once the day ended two hours
@@ -779,9 +788,11 @@ text. The Ask system prompt includes the conventions file when the Routine is on
   there. Two different nights can share a wake day across zones (one ended in the old zone's
   morning, the next in the new zone's): both lines stay in the log, and the timeline reads the
   later.
-- **A Health record that returns to an earlier value** (steps 8000, then 9000, then 8000 again)
-  keeps its last different line (9000) in the log, a known limit: the phone appends the third line,
-  but a line already in the file is a no-op under V34's append rule.
+- **A Health record that returns to an earlier value** (steps 8000, then 9000, then 8000 again; a
+  night whose source's samples were added, then deleted) keeps its last different line (9000) in
+  the log, a known limit: the phone appends the third line, but a line already in the file is a
+  no-op under V34's append rule. Writing nights as they stand makes intermediate states, so this
+  is a little likelier for nights than before. It is still rare.
 - **Phone answers for a day whose note the desk has not created:** the append creates it from the
   template (V33 §14 create-if-missing).
 - **Health wakes the app while the phone is locked:** HealthKit's data can't be read while the
@@ -789,8 +800,11 @@ text. The Ask system prompt includes the conventions file when the Routine is on
   wake writes nothing. Nothing retries it: the night comes in at the next wake (a new sample of
   either type) or the next time Thock is opened. The cursor, the anchors and the markers have not
   moved, so nothing is lost or written twice.
-- **Before the phone's first unlock after a restart:** Thock's store can't be opened, so a
-  background launch decides nothing about Health's wakes and leaves them on (§11.3).
+- **Before the phone's first unlock after a restart:** neither Thock's store nor the remembered
+  decision can be read. A background launch then starts the observer queries anyway, so a wake
+  that launched it is answered. That wake imports nothing, since the store is locked. The launch
+  decides nothing else and leaves iOS's registration as it was (§11.3). The process doesn't keep
+  that failed opening: opening Thock later opens the notebook again.
 - **Background App Refresh off, Low Power Mode, or the app swiped away:** iOS may hold Health's
   wakes back or not deliver them (V50 §3). The import on foreground is the backstop, as before.
 - **Health log over 2 MB:** impossible in practice at ~100 bytes a line and a file per month.
