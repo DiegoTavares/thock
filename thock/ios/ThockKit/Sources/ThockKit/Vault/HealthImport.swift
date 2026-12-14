@@ -80,6 +80,106 @@ public protocol HealthSource: Sendable {
     func workoutsAdded(after anchor: Data?, since: Date) async throws -> (samples: [WorkoutSample], anchor: Data?)
     /// The figures of each day in `days`, in `calendar`'s time zone.
     func figures(days: [VaultDay], calendar: Calendar) async throws -> [VaultDay: DayFigures]
+    /// Watches sleep and workouts and has iOS wake the app when Health
+    /// receives new ones, even with Thock closed. `update` is called on
+    /// every wake with the handler iOS waits for, which must be called once.
+    func startObserving(_ update: @escaping @Sendable (_ done: @escaping @Sendable () -> Void) -> Void) async throws
+    /// Stops the watching and the wakes, including those an earlier launch
+    /// asked for: iOS keeps them across launches.
+    func stopObserving() async throws
+}
+
+/// Health's background delivery (V59 §11.3): iOS wakes the app when Health
+/// receives a night or a workout, and the wake runs the whole import, so
+/// last night is in the vault before the app is opened. On only while the
+/// Routine is on and the person has been through iOS's Health sheet; it
+/// never asks for anything itself.
+@MainActor
+public final class HealthDelivery {
+    /// iOS gives a background launch about thirty seconds, and stops waking
+    /// an app that keeps it waiting; the work goes on under its own
+    /// background task after this.
+    public static let answerWithin: TimeInterval = 25
+
+    public let source: HealthSource
+    /// `nil` until this launch decided, since iOS remembers an earlier
+    /// launch's wakes.
+    public private(set) var isObserving: Bool?
+    private let answerWithin: TimeInterval
+    private let wake: @MainActor () async -> Void
+    private var waking: Task<Void, Never>?
+
+    public init(source: HealthSource, answerWithin: TimeInterval = HealthDelivery.answerWithin, wake: @escaping @MainActor () async -> Void) {
+        self.source = source
+        self.answerWithin = answerWithin
+        self.wake = wake
+    }
+
+    public static func wanted(for session: VaultSession?, source: HealthSource) -> Bool {
+        guard let session, source.isAvailable else { return false }
+        return session.hasHealthRoutine && session.hasAskedForHealth
+    }
+
+    /// Starts or stops the watching to match the phone's copy of the vault:
+    /// after the notebook opens, after every change to it, and when the
+    /// phone is unpaired (`nil`). A failure is logged and tried again on the
+    /// next call; the import still runs when the app is opened.
+    public func update(for session: VaultSession?) async {
+        let wanted = Self.wanted(for: session, source: source)
+        guard wanted != isObserving else { return }
+        do {
+            if wanted {
+                try await source.startObserving { [weak self] done in
+                    Task { @MainActor in
+                        if let self {
+                            await self.woke(done: done)
+                        } else {
+                            done()
+                        }
+                    }
+                }
+            } else if source.isAvailable {
+                try await source.stopObserving()
+            }
+            isObserving = wanted
+        } catch {
+            NSLog("Thock could not %@ Health's background delivery: %@", wanted ? "start" : "stop", String(describing: error))
+        }
+    }
+
+    /// One wake at a time, so two arriving together import once. `done` is
+    /// called exactly once: when the wake ends, or at `answerWithin`.
+    func woke(done: @escaping @Sendable () -> Void) async {
+        let answer = Answer(done)
+        let deadline = Task { @MainActor [answerWithin] in
+            try? await Task.sleep(nanoseconds: UInt64(answerWithin * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            answer.finish()
+        }
+        let previous = waking
+        let task = Task { @MainActor [wake] in
+            await previous?.value
+            await wake()
+        }
+        waking = task
+        await task.value
+        deadline.cancel()
+        answer.finish()
+    }
+
+    @MainActor
+    private final class Answer {
+        private var done: (@Sendable () -> Void)?
+
+        init(_ done: @escaping @Sendable () -> Void) {
+            self.done = done
+        }
+
+        func finish() {
+            done?()
+            done = nil
+        }
+    }
 }
 
 /// A log line and what it stands for, independent of the phone's time

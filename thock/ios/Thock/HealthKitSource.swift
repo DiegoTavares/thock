@@ -88,6 +88,52 @@ final class HealthKitSource: HealthSource, @unchecked Sendable {
                              end: workout.endDate, duration: workout.duration, energyKcal: energy)
     }
 
+    private let observing = NSLock()
+    private var observers: [HKObserverQuery] = []
+
+    /// The types whose arrival wakes the app (V59 §11.3). Vitals come in with
+    /// them, since every wake runs the whole import.
+    private static var observedTypes: [HKSampleType] {
+        [HKCategoryType(.sleepAnalysis), HKObjectType.workoutType()]
+    }
+
+    func startObserving(_ update: @escaping @Sendable (_ done: @escaping @Sendable () -> Void) -> Void) async throws {
+        stopQueries()
+        for type in Self.observedTypes {
+            let query = HKObserverQuery(sampleType: type, predicate: nil) { _, completion, error in
+                if let error {
+                    NSLog("Thock's Health observer failed: %@", String(describing: error))
+                    completion()
+                    return
+                }
+                update(completion)
+            }
+            observing.withLock { observers.append(query) }
+            store.execute(query)
+            do {
+                try await store.enableBackgroundDelivery(for: type, frequency: .immediate)
+            } catch {
+                // Some types are held to hourly wakes at most.
+                try await store.enableBackgroundDelivery(for: type, frequency: .hourly)
+            }
+        }
+    }
+
+    func stopObserving() async throws {
+        stopQueries()
+        try await store.disableAllBackgroundDelivery()
+    }
+
+    private func stopQueries() {
+        let running = observing.withLock {
+            defer { observers = [] }
+            return observers
+        }
+        for query in running {
+            store.stop(query)
+        }
+    }
+
     func figures(days: [VaultDay], calendar: Calendar) async throws -> [VaultDay: DayFigures] {
         guard let first = days.min(), let last = days.max(),
               let start = calendar.date(from: DateComponents(year: first.year, month: first.month, day: first.day)),

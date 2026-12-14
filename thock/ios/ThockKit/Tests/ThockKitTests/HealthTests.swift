@@ -40,6 +40,26 @@ final class FakeHealthSource: HealthSource, @unchecked Sendable {
         figureReads.append(days)
         return dayFigures.filter { days.contains($0.key) }
     }
+
+    private(set) var observerStarts = 0
+    private(set) var observerStops = 0
+    private var update: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
+    var isObserving: Bool { update != nil }
+
+    func startObserving(_ update: @escaping @Sendable (@escaping @Sendable () -> Void) -> Void) async throws {
+        observerStarts += 1
+        self.update = update
+    }
+
+    func stopObserving() async throws {
+        observerStops += 1
+        update = nil
+    }
+
+    /// What iOS does when Health receives a sample with Thock observing.
+    func deliver(done: @escaping @Sendable () -> Void) {
+        update?(done)
+    }
 }
 
 final class HealthTests: XCTestCase {
@@ -723,6 +743,149 @@ final class HealthTests: XCTestCase {
     }
 
     // MARK: Ask
+
+    // MARK: Background delivery
+
+    @MainActor
+    func testDeliveryIsOnOnlyWithTheRoutineOnAndThePersonAsked() async throws {
+        let source = FakeHealthSource()
+        let delivery = HealthDelivery(source: source) {}
+        let without = try vault([:], routine: false)
+        without.noteHealthAsked()
+        await delivery.update(for: without)
+        XCTAssertEqual(delivery.isObserving, false, "no Routine")
+        XCTAssertEqual(source.observerStops, 1, "an earlier launch's wakes are let go")
+
+        let session = try vault([:])
+        await delivery.update(for: session)
+        XCTAssertEqual(source.observerStarts, 0, "never asks for Health from here")
+        XCTAssertEqual(source.authorizationRequests, 0)
+        session.noteHealthAsked()
+        source.isAvailable = false
+        await delivery.update(for: session)
+        XCTAssertEqual(source.observerStarts, 0, "no Health on this device")
+
+        source.isAvailable = true
+        await delivery.update(for: session)
+        await delivery.update(for: session)
+        XCTAssertEqual(source.observerStarts, 1, "started once")
+        XCTAssertEqual(delivery.isObserving, true)
+        XCTAssertTrue(source.isObserving)
+    }
+
+    @MainActor
+    func testDeliveryStopsWhenTheRoutineGoesOffOrThePhoneIsUnpaired() async throws {
+        let source = FakeHealthSource()
+        let delivery = HealthDelivery(source: source) {}
+        let session = try vault([:])
+        session.noteHealthAsked()
+        await delivery.update(for: session)
+        XCTAssertTrue(source.isObserving)
+
+        // The desk deactivates the Routine and the phone syncs the registry.
+        try session.store.applySnapshot(path: VaultConfig.configPath, version: 100,
+                                        content: "schema = 1\n\n[[routines.installed]]\nid = \"health\"\nenabled = false\n", contentHash: "off", blobID: "off")
+        await delivery.update(for: session)
+        XCTAssertFalse(source.isObserving)
+        XCTAssertEqual(source.observerStops, 1)
+        XCTAssertEqual(delivery.isObserving, false)
+
+        try session.store.applySnapshot(path: VaultConfig.configPath, version: 101,
+                                        content: "schema = 1\n\n[[routines.installed]]\nid = \"health\"\n", contentHash: "on", blobID: "on")
+        await delivery.update(for: session)
+        XCTAssertTrue(source.isObserving)
+        await delivery.update(for: nil)
+        XCTAssertFalse(source.isObserving, "unpaired")
+        XCTAssertEqual(source.observerStarts, 2)
+    }
+
+    /// Delivers one wake and waits until iOS's handler was called.
+    @MainActor
+    func wake(_ source: FakeHealthSource, times: Int = 1) async {
+        let answered = expectation(description: "the wake answered iOS")
+        answered.expectedFulfillmentCount = times
+        for _ in 0..<times {
+            source.deliver { answered.fulfill() }
+        }
+        await fulfillment(of: [answered], timeout: 5)
+    }
+
+    @MainActor
+    func testAWakeImportsAndAnswersIOS() async throws {
+        let source = FakeHealthSource()
+        source.sleepSamples = samples(night: "2026-12-10 23:00", "2026-12-11 07:00")
+        source.dayFigures = [VaultDay(year: 2026, month: 12, day: 10): DayFigures(steps: 8000)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        var synced = 0
+        let delivery = HealthDelivery(source: source) {
+            _ = try? await session.importHealth(from: source, now: self.at("2026-12-11 08:00"))
+            synced += 1
+        }
+        await delivery.update(for: session)
+        await wake(source)
+        XCTAssertEqual(synced, 1)
+        XCTAssertEqual(logLines(session), [
+            "# Health log 2026-12",
+            "- 2026-12-11 sleep 23:00–07:00 asleep 8h00 core 8h00 <!--hk:sleep:2026-12-11-->",
+            "- 2026-12-10 vitals steps 8000 <!--hk:vitals:2026-12-10-->",
+        ])
+    }
+
+    @MainActor
+    func testAWakeWithHealthDeniedAnswersAndWritesNothing() async throws {
+        let source = FakeHealthSource()
+        let session = try vault([:])
+        session.noteHealthAsked()
+        let delivery = HealthDelivery(source: source) {
+            _ = try? await session.importHealth(from: source, now: self.at("2026-12-11 08:00"))
+        }
+        await delivery.update(for: session)
+        // A denied read finds nothing, as HealthKit answers it.
+        await wake(source)
+        XCTAssertTrue(session.store.pending().isEmpty)
+        XCTAssertNil(session.store.content("health/log/2026-12.md"))
+    }
+
+    @MainActor
+    func testTwoWakesTogetherWriteOnce() async throws {
+        let source = FakeHealthSource()
+        source.sleepSamples = samples(night: "2026-12-10 23:00", "2026-12-11 07:00")
+        let session = try vault([:])
+        session.noteHealthAsked()
+        var running = 0
+        var overlapped = false
+        let delivery = HealthDelivery(source: source) {
+            running += 1
+            overlapped = overlapped || running > 1
+            _ = try? await session.importHealth(from: source, now: self.at("2026-12-11 08:00"))
+            running -= 1
+        }
+        await delivery.update(for: session)
+        // Sleep and workouts are watched apart, so one night can wake twice.
+        await wake(source, times: 2)
+        XCTAssertFalse(overlapped, "one wake at a time")
+        XCTAssertEqual(session.store.pending().count, 1)
+        XCTAssertEqual(logLines(session).filter { $0.contains("sleep:2026-12-11") }.count, 1)
+    }
+
+    @MainActor
+    func testAWakeThatRunsLongAnswersIOSAtTheDeadlineOnce() async throws {
+        let source = FakeHealthSource()
+        let session = try vault([:])
+        session.noteHealthAsked()
+        var finished = false
+        let delivery = HealthDelivery(source: source, answerWithin: 0.05) {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            finished = true
+        }
+        await delivery.update(for: session)
+        // Over-fulfilling the expectation fails the test: answered once.
+        await wake(source)
+        XCTAssertFalse(finished, "answered before the work ended")
+        try await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertTrue(finished, "the work went on")
+    }
 
     func testAskReadsTheConventionsWhenTheRoutineIsThere() throws {
         let conventions = "# Health: how to read and reason\n\nStart with `health/timeline/`.\n"

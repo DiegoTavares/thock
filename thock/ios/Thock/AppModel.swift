@@ -448,6 +448,8 @@ final class AppModel {
         guard let session else { return }
         await AppDelegate.notifier.refresh(alerts: session.reminderAlerts(), open: session.openReminderIdentifiers(), health: session.healthAlert(),
                                            checkInDone: { session.isCheckInNotificationDone(ringAt: $0) })
+        // Health's wakes follow the Routine, as its notification does.
+        await Self.healthDelivery.update(for: phase == .ready ? session : nil)
         await askToRingForCheckIn()
     }
 
@@ -571,6 +573,35 @@ final class AppModel {
 
     static let health = HealthKitSource()
 
+    /// Health's background delivery (V59 §11.3): iOS wakes the app when
+    /// Health receives a night or a workout.
+    static let healthDelivery = HealthDelivery(source: health) {
+        await AppDelegate.model.healthWoke()
+    }
+
+    /// At every launch, in the foreground or the background: iOS hands a
+    /// Health wake only to an observer this launch started, so the notebook
+    /// opens here to learn whether the Routine is on.
+    func startHealthDelivery() async {
+        if phase == .loading {
+            await boot()
+        }
+        await Self.healthDelivery.update(for: phase == .ready ? session : nil)
+    }
+
+    /// A wake from Health, which may have launched the app in the
+    /// background: the import and one round, inside one background task, as
+    /// a notification's answer is (V50 §6.2). Never asks for anything.
+    func healthWoke() async {
+        await withBackgroundTime {
+            if phase == .loading {
+                await boot()
+            }
+            await importHealth()
+            await syncInBackground()
+        }
+    }
+
     /// Whether this phone can read Apple Health at all, and whether the
     /// person has been through iOS's Health sheet from Thock.
     var healthAvailable: Bool { Self.health.isAvailable }
@@ -617,6 +648,7 @@ final class AppModel {
         session.noteHealthAsked()
         revision += 1
         await importHealth()
+        await Self.healthDelivery.update(for: session)
         return nil
     }
 
@@ -722,6 +754,7 @@ final class AppModel {
 
     func disconnect() async {
         await AppDelegate.notifier.clear()
+        await Self.healthDelivery.update(for: nil)
         askTask?.cancel()
         askTurns = []
         await engine?.disconnect()
