@@ -31,7 +31,7 @@ Write exactly this shape:
 ---
 date: 2026-10-14
 kind: blood
-lab: LifeLabs
+lab: Example Labs
 source: 2026-10-14 blood panel.pdf
 ---
 # Blood panel, 2026-10-14

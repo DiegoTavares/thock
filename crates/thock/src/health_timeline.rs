@@ -1604,12 +1604,12 @@ mod tests {
     #[test]
     fn exam_notes_read_the_import_exam_shape() {
         let exam = parse_exam(
-            "---\ndate: \"2026-10-14\"\nkind: blood\nlab: LifeLabs\nsource: 2026-10-14 blood panel.pdf\n---\n# Blood panel, 2026-10-14\n\nSome prose.\n\n| Marker | Value | Unit | Range | Flag |\n| --- | --- | --- | --- | --- |\n| Vitamin D (25-OH) | 48 | nmol/L | 75–250 | low |\n| Ferritin | 110 | µg/L | 30–400 | |\n\n| Other | table |\n| --- | --- |\n| x | y |\n",
+            "---\ndate: \"2026-10-14\"\nkind: blood\nlab: Example Labs\nsource: 2026-10-14 blood panel.pdf\n---\n# Blood panel, 2026-10-14\n\nSome prose.\n\n| Marker | Value | Unit | Range | Flag |\n| --- | --- | --- | --- | --- |\n| Vitamin D (25-OH) | 48 | nmol/L | 75–250 | low |\n| Ferritin | 110 | µg/L | 30–400 | |\n\n| Other | table |\n| --- | --- |\n| x | y |\n",
         )
         .unwrap();
         assert_eq!(exam.date, day("2026-10-14"));
         assert_eq!(exam.kind.as_deref(), Some("blood"));
-        assert_eq!(exam.lab.as_deref(), Some("LifeLabs"));
+        assert_eq!(exam.lab.as_deref(), Some("Example Labs"));
         assert_eq!(exam.source.as_deref(), Some("2026-10-14 blood panel.pdf"));
         assert_eq!(exam.title.as_deref(), Some("Blood panel, 2026-10-14"));
         assert_eq!(exam.rows.len(), 2);
@@ -1845,7 +1845,7 @@ mod tests {
         let exam = parse_exam(note).expect("the note Import Exam writes is read");
         assert_eq!(exam.date, day("2026-10-14"));
         assert_eq!(exam.kind.as_deref(), Some("blood"));
-        assert_eq!(exam.lab.as_deref(), Some("LifeLabs"));
+        assert_eq!(exam.lab.as_deref(), Some("Example Labs"));
         assert_eq!(exam.source.as_deref(), Some("2026-10-14 blood panel.pdf"));
         assert_eq!(
             exam.rows
