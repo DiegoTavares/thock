@@ -545,7 +545,9 @@ Policy (`memory/work.md`), `conventions.md`, and the agent instructions that app
 `health-check.md`: ask what the person is feeling (one `ask`), read the timeline as above, the
 medications note and the latest exam sidecars, and answer in a few lines with the evidence. It
 writes nothing unless the person asks to keep the answer, and then appends it under `## Health`
-of today's note **below** the check-in lines as a `- Asked:` line.
+of today's note **below** the check-in lines as a `- Asked:` line. V60 (`v60-exam-fidelity.md`
+§6) replaces "the latest exam sidecars" with the timeline's `## Latest exams` block, opening a
+note only when a marker matters.
 
 ### 9.3 Import Exam (ritual)
 

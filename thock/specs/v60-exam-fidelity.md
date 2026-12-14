@@ -21,8 +21,8 @@ below use made-up values:
 3. **Nothing says how old an exam is.** A two-year-old value reads like a current one.
 4. **A value on the edge of its range is silent.** A ferritin of 30 with a range of 30–400 has no flag,
    which is correct, and is still what the person wants to see.
-5. **The lab's comments are dropped.** A sentence the lab prints under a value ("borderline,
-   deficiency is possible") is part of the result.
+5. **The lab's comments are dropped.** A sentence the lab prints under a value ("low normal,
+   a repeat test may help") is part of the result.
 
 V60 closes them: Import Exam checks its own transcription and Thock checks what it can by rule;
 the current month's timeline opens with the latest exam of each kind and its age; values at a
@@ -65,7 +65,7 @@ checked: 2026-10-20
 ## Lab notes
 
 - Sample: 12 hours after a meal
-- Vitamin B12: 150-220 pmol/L Borderline, deficiency is possible.
+- Vitamin B12: 140-210 pmol/L Low normal, a repeat test may help.
 ```
 
 - **`checked:`** is the day the rows were last compared with the original (§4). Absent means
@@ -78,6 +78,9 @@ checked: 2026-10-20
 - **Several reports in one original.** One note per report, each with the same `source:`. A note
   is then named `<date> <exam name>.md` instead of after the original. An original counts as
   imported when at least one note names it; Import Exam says how many reports it found in it.
+  It writes every report's note before the second reading, so a run that stops part way leaves
+  notes with no `checked:`; checking one of them (§4.1) re-reads the original and imports a
+  report no note names.
 
 ### 3.1 The range grammar
 
@@ -85,14 +88,24 @@ checked: 2026-10-20
 Anything outside this grammar is kept as text and never compared.
 
 - **Value:** a decimal number (`48`, `7.5`, `0.25`), with `.` as the decimal mark and no
-  thousands separator. A leading `<` or `>` (`<0.5`) or any other text (`negative`) is not a
-  number.
-- **Range:** `a–b` (en dash or hyphen, both ends inclusive), or one bound: `<x`, `>x`, `≤x`, `≥x`
-  (`<=` and `>=` read the same). Commas inside a number are dropped (`<100,000`).
+  thousands separator. A leading `<` or `>` (`<0.5`), a sign (`-1.2`, so a negative value is
+  never compared) or any other text (`negative`) is not a number.
+- **Range:** `a–b` (en dash, hyphen, em dash or ` to `, both ends inclusive), or one bound:
+  `<x`, `>x`, `≤x`, `≥x` (`<=`, `=<`, `>=` and `=>` read the same). A comma in a bound is read
+  only as a thousands separator: a first group of one to three digits not starting with `0`,
+  then groups of exactly three (`<100,000`, `1,000–4,000`). Any other comma (`5,9`, `0,4–4,0`,
+  `0,125`) may be a decimal comma, and the range is not read. A minus sign (`−5–5`) or spaces
+  between thousands (`1 000`) are not read either.
+- What no rule can settle: `1,250` from a report that uses a decimal comma reads as 1250, and
+  `1.000–2.000` meaning 1000–2000 reads as 1–2. Import Exam writes numbers with `.` and no
+  separator, and lists a cell it can't tell (§4.1); a hand-written note has no such help.
 - **Outside:** a numeric value below `a` or above `b`, or failing a one-sided bound.
 - **At a limit:** a numeric value equal to `a` or `b`, or equal to the bound of `≤x` / `≥x`.
-  Equality is on the written decimals (`30` equals `30.0`). A strict bound (`<x`, `>x`) has no
-  limit to sit on.
+  Equality is on the written decimals (`30` equals `30.0`).
+- **Not comparable:** a value equal to a strict bound (`60` with `>60`, `3.5` with `<3.5`).
+  Labs print `>60` for "60 or more" as well as "above 60", so the value is neither outside
+  nor at a limit, and never doubtful by rule 1.
+- A `\|` inside a cell is a pipe in that cell, as Markdown tables write it.
 
 ## 4. Checking the transcription
 
@@ -111,9 +124,14 @@ Anything outside this grammar is kept as text and never compared.
   it couldn't be read (V59's rule, unchanged). One line each, so the person's own check takes a
   minute.
 - **Notes that exist.** A note with no `checked:` is offered a check on the next run. The ritual
-  reads the original, lists each row that differs as *note says → original says*, and changes the
-  note only after the person says yes: it may hold their edits. With a yes it corrects those rows
-  and writes `checked:`. With no original on this computer, it says the note can't be checked.
+  reads the original, lists each row that differs as *note says → original says* (a marker only
+  one side has is listed the same way), and changes the note only after the person says yes: it
+  may hold their edits. With a yes it corrects those rows and writes `checked:`. When no row
+  differs it says so and writes `checked:`; the yes to the check covers it. With no original on
+  this computer, it says the note can't be checked and that the person can add `checked:`
+  themselves to stop the offer.
+- **Numbers.** The ritual writes every number, in `Value` and at both ends of a range, in the
+  §3.1 form (`3,5–5,1` is written `3.5–5.1`), and lists a cell whose decimal mark it can't tell.
 
 The "created only, never overwritten" rule of V59 §9.3 becomes: a new note is created only; an
 existing note changes only in this check, row by row, with the person's yes.
@@ -128,15 +146,21 @@ existing note changes only in this check, row by row, with the person's yes.
   half of the numeric rows. One such row is the shape a shifted row leaves behind.
 
 These rows are **doubtful**. Thock never changes the note; it says so where the exam is shown. A
-row that is right as written (a lab that flags inside its own range) is silenced by the person
-adding the word `ok` to the row's `Flag` cell: `high ok` or `ok`.
+row that is right as written (a lab that flags inside its own range, or a row that simply has
+no range, like a sample volume) is silenced by the person adding the word `ok` to the row's
+`Flag` cell: `high ok` or `ok`. The word is matched in any case and apart from punctuation
+(`high, ok`, `high (ok)`); `okay` is not it. The timeline shows the flag without the word:
+`high ok` shows as `high:`, and `ok` alone shows no flag (so a row at a limit is still listed
+under `at limit:`).
 
 ## 5. The timeline
 
 ### 5.1 Latest exams
 
 The current month's file (and only it) opens with a block, after the title and before the first
-day:
+day. Between 00:00 and 04:00 on the 1st the check-in day's month and the calendar month (the one
+the quick link opens) are both current, and both files carry the block; at 04:00 the old month
+loses it.
 
 ```markdown
 ## Latest exams
@@ -146,8 +170,8 @@ day:
 - Eye exam, 2024-03-02 (2 years 9 months ago) · not checked · [[health/exams/2024-03-02 eye exam]]
 ```
 
-- One line per `kind:`, the newest note of that kind, newest first. It is written on one line;
-  the example wraps for the page.
+- One line per `kind:` (compared without case: `Blood` and `blood` are one kind), the newest
+  note of that kind, newest first. It is written on one line; the example wraps for the page.
 - **Age** is whole years and months between the exam's date and the check-in day: `today`,
   `N days ago` under a month, `N months ago` under a year, then `N years` or `N years M months
   ago`. It moves with the day roll-over the timeline already watches.
@@ -187,12 +211,14 @@ parts, in that order after the flags. No age: the day is the heading.
 
 - **Two notes of one kind on the same date:** both are listed, in path order.
 - **A note with no `kind:`:** listed under its title, as its own kind.
-- **A date in the future:** shown with no age.
+- **A date in the future:** shown with no age, in addition to the newest past note of its kind,
+  never in its place, so a mistyped year can't hide the real latest exam.
 - **A range written as text** ("negative", "see comment"): never compared, never doubtful.
 - **Equal bounds or `a` above `b`:** the range is not read.
 - **A person's hand-written exam note:** treated the same; `not checked` shows until they add
   `checked:`.
-- **The original is gone:** the note stays; the ritual can't check it and says so once.
+- **The original is gone:** the note stays; the ritual can't check it, says so, and tells the
+  person they can add `checked:` themselves to stop being asked.
 
 ## 8. Tests
 
