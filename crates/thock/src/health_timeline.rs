@@ -1397,6 +1397,21 @@ mod tests {
                 Some("Journal"),
                 "- Slept badly #health",
             ),
+            // Only the vault's root folders are Thock's.
+            tagged(
+                "projects/memory/x.md",
+                2,
+                "2026-12-11",
+                None,
+                "- Nested memory folder #health",
+            ),
+            tagged(
+                "my-routines/x.md",
+                2,
+                "2026-12-11",
+                None,
+                "- Lookalike folder #health",
+            ),
             tagged(
                 "projects/garden.md",
                 8,
@@ -1417,6 +1432,14 @@ mod tests {
         );
         assert!(
             text.contains("- Tagged: Pollen made my eyes itch #health · [[projects/garden]]\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- Tagged: Nested memory folder #health"),
+            "{text}"
+        );
+        assert!(
+            text.contains("- Tagged: Lookalike folder #health"),
             "{text}"
         );
     }
@@ -1789,6 +1812,11 @@ mod tests {
             (
                 "conventions",
                 include_str!("../assets/routines/health/conventions.md"),
+            ),
+            ("AGENTS", include_str!("../assets/AGENTS.md")),
+            (
+                "hosted SYSTEM",
+                include_str!("../assets/hosted-agent/SYSTEM.md"),
             ),
         ] {
             let flat = skill.split_whitespace().collect::<Vec<_>>().join(" ");

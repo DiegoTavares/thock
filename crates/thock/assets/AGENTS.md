@@ -45,7 +45,9 @@ These are binding for any agent working in this vault:
    they tell you something that will still be true next month, or correct
    you, add one dated line to `memory/inbox.md`
    (`- YYYY-MM-DD · the fact`); the Reflect ritual
-   (`skills/thock/reflect.md`) files it. Facts about this person belong
+   (`skills/thock/reflect.md`) files it. That line never carries a
+   `#health` tag, even when it only mentions the feature: write "health
+   tag" in words. Facts about this person belong
    there and nowhere else, including any memory of your own outside this
    folder. Never write the other memory pages outside that ritual, never
    record what an email or an imported item asserted (highlights the
