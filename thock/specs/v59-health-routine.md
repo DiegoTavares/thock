@@ -57,8 +57,9 @@ phone.
 - **Diagnosis.** The agent reports patterns in the person's own records and cites the days. It
   does not name conditions or recommend treatment (§9.1).
 - **Proactive health commentary.** No nudge fires because a pattern appeared.
-- **Background collection on the phone.** No HealthKit background delivery and no BGTaskScheduler;
-  V50's non-goal stands. Health is read when the app opens and when a check-in is answered.
+- **Scheduled background work on the phone.** No BGTaskScheduler; V50's non-goal stands. Health
+  is read when Health itself wakes the app (background delivery, §11.3), when the app opens and
+  when a check-in is answered, nowhere else.
 - **Syncing exam originals.** PDFs and photos under `health/exams/` stay on the desk; V34 and V39
   are unchanged. Only the transcribed note syncs.
 - **A tags UI.** No tags panel and no per-tag pages. Tags are highlighted, indexed and queryable.
@@ -640,12 +641,37 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
 
 ### 11.3 Apple Health import
 
-- Capability: HealthKit (read only), `NSHealthShareUsageDescription`. Types: sleep analysis,
-  workouts, resting heart rate, HRV (SDNN), step count, active energy.
+- Capability: HealthKit (read only) with background delivery
+  (`com.apple.developer.healthkit.background-delivery`), `NSHealthShareUsageDescription`. Types:
+  sleep analysis, workouts, resting heart rate, HRV (SDNN), step count, active energy.
 - Authorization is requested from the check-in sheet's footer ("Add sleep and exercise from
   Health") and from the You screen, never on launch. Denied or unavailable (iPad, no Health) is
   an empty state, never an error.
-- **When:** on app foreground and after any check-in answer. No background delivery.
+- **When:** when Health wakes the app, on app foreground, and after any check-in answer. Real use
+  showed why the first matters: with only the other two, the log was written at the evening
+  check-in, so a morning question ("I'm slow today, why?") couldn't see the night before.
+  - **Background delivery.** An `HKObserverQuery` and `enableBackgroundDelivery` for sleep analysis
+    and workouts, `.immediate` (falling back to `.hourly` where iOS refuses it). Vitals have no
+    observer of their own: every wake runs the whole import below, which reads them too.
+  - **On and off.** The observers start at every launch, foreground or background (iOS hands a
+    wake only to an observer the running launch started), and only when the Routine is on and the
+    person has already been through the Health sheet. They stop, with
+    `disableAllBackgroundDelivery`, when the Routine goes off in the phone's copy, when the phone
+    is unpaired, and at a launch that finds them unwanted, since iOS keeps background delivery
+    across launches. The phone checks after the notebook opens and after every change to it (with
+    the alerts, as the bedtime notification is checked). A wake never asks for permission.
+  - **A wake** opens the notebook without UI, runs the import, queues its writes and does one sync
+    round, all under one background task (V50 §6.2's `syncInBackground`, as a notification's
+    answer does). The observer's completion handler is called once, always: when the wake ends,
+    including on failure or with nothing to write, or at 25 seconds if it is still running (V50's
+    push deadline), the work going on under its background task. Wakes run one at a time, so the
+    sleep and workout observers firing together import once. HealthKit also calls an observer
+    once when it starts, so a launch imports through a wake as well as through the foreground's
+    import; the second finds nothing to write.
+  - **A night still settling** when the observer fires (§11.3's 30 minutes) is written by the next
+    wake or the next foreground. No timer and no BGTaskScheduler: V50 gives no hook for scheduled
+    work (its §3 and D2), and a watch hands over the rest of its night, or the next workout, which
+    wakes the app again.
 - **What:** everything since the cursor, at most 30 days back on first run (and the evening
   before, for a night that began then). Each run reads from the day before the cursor's day, and
   sleep and workouts also from what Health received since the last run whatever day it is about
@@ -683,7 +709,9 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
   `fixtures/v1/append/hand-health-log-*.json`.
 - Writes reach disk when the desk next drains the queue (V34 API §10.4); the phone's own copy and
   its Ask see them at once.
-- The HealthKit reads sit behind a protocol so `ThockKit` tests run with a fake store.
+- The HealthKit reads and the observing sit behind a protocol (`HealthSource`, with
+  `startObserving` and `stopObserving`) so `ThockKit` tests run with a fake store; `HealthDelivery`
+  decides when to observe and runs the wakes.
 
 ### 11.4 Ask on the phone
 
@@ -714,6 +742,11 @@ text. The Ask system prompt includes the conventions file when the Routine is on
   but a line already in the file is a no-op under V34's append rule.
 - **Phone answers for a day whose note the desk has not created:** the append creates it from the
   template (V33 §14 create-if-missing).
+- **Health wakes the app while the phone is locked:** HealthKit's data is unreadable until the
+  phone is unlocked, so the import fails, is logged, and the observer is still answered. The next
+  wake or the next foreground reads the night; the cursor and the markers have not moved.
+- **Background App Refresh off, Low Power Mode, or the app swiped away:** iOS may hold Health's
+  wakes back or not deliver them (V50 §3). The import on foreground is the backstop, as before.
 - **Health log over 2 MB:** impossible in practice at ~100 bytes a line and a file per month.
 - **A folder hidden by the person's own ignore file:** the tag index reads only what the
   worktree lists (§5.3), so a vault kept in the person's own repository that ignores a folder
@@ -752,6 +785,8 @@ doesn't start before that.
 - [x] Bedtime notification with its category and the 63 limit (§11.1)
 - [x] Check-in sheet, Today row, App Intent; `replace_section` and `append` fixtures (§11.2)
 - [x] HealthKit capability, authorization, import with cursor and dedup behind a protocol (§11.3)
+- [ ] Background delivery: observers on with the Routine and the Health sheet, a wake that imports,
+      syncs and always answers (§11.3); ThockKit tests pass, the wake on a real phone is owed
 - [x] Ask includes the conventions (§11.4)
 - [x] V33 §14 rows; `script/test` and `script/smoke` pass; TestFlight build uploaded (build 29,
       2026-12-11)

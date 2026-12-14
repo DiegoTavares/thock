@@ -28,7 +28,7 @@ the same client code it uses against the real service.
 | `ThockWatch/` | The Apple Watch app (V48), embedded in the iPhone app: the day screen, capture with dictation, *Remind me*, the outbox. A satellite of the phone: it never holds the vault. |
 | `ThockWatchWidgets/` | The watch's complications (Today, Capture) and the watchOS 26 Capture control. |
 | `WatchShared/` | The watch's dark palette, its app group container, Petrona and the Capture intent, compiled into the watch app and its complications. |
-| `Config/` | Info.plists and the app group entitlements (`group.com.thethock.ios` for the phone, `group.com.thethock.ios.watch` for the watch). |
+| `Config/` | Info.plists and the entitlements: the app groups (`group.com.thethock.ios` for the phone, `group.com.thethock.ios.watch` for the watch), and on the phone app only push (`aps-environment`), HealthKit read access and HealthKit background delivery (V59 §11.3). |
 
 `Thock.xcodeproj` uses synchronized folders, so adding a file to a folder adds it to the target.
 
