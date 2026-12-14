@@ -65,6 +65,13 @@ often: at the end of Wrap Today, at the end of Week Review, or on its own.
   ```markdown
   - 2026-12-11 · Headaches tend to follow nights under six hours. ← daily/2026-12-11.md
   ```
+- **No health tag in memory, ever.** A line you write anywhere under
+  `memory/` never carries a `#health` tag, or one below it like
+  `#health/sleep`, whether or not the Health Routine is installed, and also
+  when the line only talks about the feature (a project that adds health
+  tags, a note that was tagged). Write "health tag" in words instead. The
+  Agents bridge hides every line that carries the tag, so agents on other
+  computers would lose that memory.
 - **Never copy conversation.** One line per fact, in your words.
 - **A deleted line stays deleted.** If the person removed something from a
   memory page, don't put it back, even if the notes still support it. When

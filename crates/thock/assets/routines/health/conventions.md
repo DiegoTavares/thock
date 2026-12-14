@@ -64,7 +64,9 @@ phone.
 
 Never pass health content to `remember`, `note_today`, or any tool that sends text off this
 computer. Never write it into `memory/` (agents on other computers read it): a durable health
-fact goes to `health/notes.md`, appended as one dated line with its source. In a review or a
+fact goes to `health/notes.md`, appended as one dated line with its source. No line under
+`memory/` carries a `#health` tag, even one that only mentions the feature: write "health tag"
+in words. In a review or a
 Daily Closure, a health line appears only under `## Health tags` (or a done task copied with its
 tag), and Week Review's `### Health`. Those two headings stay in English whatever the vault's
 language. Health stays in `health/`, in the `## Health` sections and in the tagged lines, where

@@ -1762,6 +1762,52 @@ mod tests {
     }
 
     #[test]
+    fn rituals_that_write_memory_never_tag_it() {
+        let reflect = include_str!("../assets/skills/reflect.md");
+        assert!(reflect.contains("- **No health tag in memory, ever.**"));
+        let rule = reflect
+            .split("- **No health tag in memory, ever.**")
+            .nth(1)
+            .and_then(|rest| rest.split("\n- **").next())
+            .expect("the rule is a ground rule");
+        // Unconditional: the wall is always on, so the rule is too.
+        assert!(!rule.contains("When `routines/health/` exists"), "{rule}");
+        assert!(rule.contains("Write \"health tag\" in words"), "{rule}");
+        for (name, skill) in [
+            (
+                "rebuild-memory",
+                include_str!("../assets/skills/rebuild-memory.md"),
+            ),
+            (
+                "reading-week",
+                include_str!("../assets/routines/reading/skills/reading-week.md"),
+            ),
+            (
+                "refresh-inbox-policy",
+                include_str!("../assets/routines/inbox/skills/refresh-inbox-policy.md"),
+            ),
+            (
+                "conventions",
+                include_str!("../assets/routines/health/conventions.md"),
+            ),
+        ] {
+            let flat = skill.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                flat.contains("carries a `#health` tag")
+                    && flat.contains("write \"health tag\" in words"),
+                "{name} states the rule"
+            );
+        }
+        // The words cross the wall; the tag would take the line with it.
+        let in_words =
+            "- 2026-12-11 · Thock is adding health tags to the timeline. ← daily/2026-12-11.md\n";
+        assert_eq!(thock_bridge::HealthWall::note(in_words), in_words);
+        let tagged =
+            "- 2026-12-11 · Thock is adding #health tags to the timeline. ← daily/2026-12-11.md\n";
+        assert_eq!(thock_bridge::HealthWall::note(tagged), "");
+    }
+
+    #[test]
     fn import_exam_writes_the_note_the_timeline_reads() {
         let skill = include_str!("../assets/routines/health/skills/import-exam.md");
         let blocks = fenced_blocks(skill, "## 3. Write the note");
