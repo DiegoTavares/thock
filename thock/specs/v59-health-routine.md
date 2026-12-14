@@ -288,8 +288,8 @@ that an append is never taken for a duplicate (V34 API §8.3):
 - `vitals` is one line per day; missing values are omitted. A later reading for the same day
   (steps grow through the day) is a **new line** with the same marker; the timeline uses the last
   line for a marker. The phone writes a day's vitals only once the day is over and has settled
-  (§11.3), so repeats are rare. A night that went on after it was written is a new line the same
-  way.
+  (§11.3), so repeats are rare. A night is written as it stands on any import, so a night the
+  watch was still handing over gets a corrected line the same way.
 - The grammar (parse and format) lives in `thock-sync-core` (`health.rs`) with fixtures.
 - The lines sit directly under the title: each record is a line-by-line `append`, which keeps no
   blank line between them (V34 rule 5), and a new file is made from the title line alone
@@ -677,25 +677,36 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
   - **Background delivery.** An `HKObserverQuery` and `enableBackgroundDelivery` for sleep analysis
     and workouts, `.immediate` (falling back to `.hourly` where iOS refuses it). Vitals have no
     observer of their own: every wake runs the whole import below, which reads them too.
-  - **On and off.** The observers start at every launch, foreground or background (iOS hands a
-    wake only to an observer the running launch started), and only when the Routine is on and the
-    person has already been through the Health sheet. They stop, with
-    `disableAllBackgroundDelivery`, when the Routine goes off in the phone's copy, when the phone
-    is unpaired, and at a launch that finds them unwanted, since iOS keeps background delivery
-    across launches. The phone checks after the notebook opens and after every change to it (with
-    the alerts, as the bedtime notification is checked). A wake never asks for permission.
-  - **A wake** opens the notebook without UI, runs the import, queues its writes and does one sync
-    round, all under one background task (V50 §6.2's `syncInBackground`, as a notification's
-    answer does). The observer's completion handler is called once, always: when the wake ends,
-    including on failure or with nothing to write, or at 25 seconds if it is still running (V50's
-    push deadline), the work going on under its background task. Wakes run one at a time, so the
-    sleep and workout observers firing together import once. HealthKit also calls an observer
-    once when it starts, so a launch imports through a wake as well as through the foreground's
-    import; the second finds nothing to write.
-  - **A night still settling** when the observer fires (§11.3's 30 minutes) is written by the next
-    wake or the next foreground. No timer and no BGTaskScheduler: V50 gives no hook for scheduled
-    work (its §3 and D2), and a watch hands over the rest of its night, or the next workout, which
-    wakes the app again.
+  - **On and off.** Observing is wanted when the Routine is on, the person has already been through
+    the Health sheet, Health is on the device and the phone isn't lapsed. A wake never asks for
+    permission. The phone keeps its last decision on the device (a yes or a no, nothing from
+    Health). At every launch, foreground or background, `didFinishLaunching` runs the observer
+    queries synchronously when the last decision was yes, because iOS hands a wake only to an
+    observer the running launch has started. Once the notebook opens (no network on that path, under
+    background time), the phone confirms or undoes that. After that it checks again after every
+    change to the notebook and every change of sync state (with the alerts, as the bedtime
+    notification is checked).
+  - **Turning off.** Observing stops, with `disableAllBackgroundDelivery` since iOS keeps background
+    delivery across launches, when the Routine goes off in the phone's copy, when the phone lapses,
+    when it is unpaired or revoked at the desk, and at a launch whose notebook says it isn't wanted.
+    A launch whose notebook can't be opened (its store is locked before the phone's first unlock)
+    decides nothing and leaves iOS's registration as it was. Decisions run one after another and
+    the last one wins. A start or stop that fails is logged and left undecided, so the next check
+    tries again in either direction.
+  - **A wake** opens the notebook without UI and runs the import, all under one background task.
+    When the import queued something, or writes are waiting, it does one sync round (V50 §6.2's
+    `syncInBackground`, as a notification's answer does). Otherwise it lets the feed go and ends
+    without a round. The observer's completion handler is called once, always: when the wake ends
+    (including on failure or with nothing to write), or at 25 seconds if the wake is still running
+    (V50's push deadline). In that case the work goes on under its background task. Wakes run one
+    at a time. HealthKit calls each observer once when it starts, so a launch runs three imports:
+    the foreground's and one wake per observer. Only the first can find anything new, and the
+    others spend no round.
+  - **A night the watch is still handing over** is written as it stands (no settle time for sleep).
+    The import that sees the rest writes a corrected line under the same marker (§6.4), which the
+    timeline reads as the night. Nothing schedules that later import: it is the next wake or the
+    next foreground. There is no timer and no BGTaskScheduler, because V50 gives no hook for
+    scheduled work (its §3 and D2).
 - **What:** everything since the cursor, at most 30 days back on first run (and the evening
   before, for a night that began then). Each run reads from the day before the cursor's day, and
   sleep and workouts also from what Health received since the last run whatever day it is about
@@ -703,12 +714,11 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
   30-day start), so a device that hands Health its data days late still comes in. Every wake day
   such a late sample touches is rebuilt whole, so a nap handed over late competes with that day's
   night instead of replacing it:
-  - one `sleep` line per night that ended, built from the main in-bed/asleep session for the
+  - one `sleep` line per night Health has, built from the main in-bed/asleep session for the
     night (samples merged across sources, the longest sleep period ending that day). Samples less
     than an hour apart are one session; the session with the most time asleep (any asleep stage,
     overlaps counted once; in bed less awake when Health has no asleep samples) wins its wake
-    day. A night is written once it ended 30 minutes ago, since a watch hands its samples over
-    after waking;
+    day. A night is written as it stands, however recently it ended; a later import corrects it;
   - one `workout` line per workout sample that ended, its minutes the time worked out (pauses
     left out; end minus start when Health records no duration);
   - one `vitals` line per **completed** day (never today), read once the day ended two hours
@@ -734,8 +744,8 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
 - Writes reach disk when the desk next drains the queue (V34 API §10.4); the phone's own copy and
   its Ask see them at once.
 - The HealthKit reads and the observing sit behind a protocol (`HealthSource`, with
-  `startObserving` and `stopObserving`) so `ThockKit` tests run with a fake store; `HealthDelivery`
-  decides when to observe and runs the wakes.
+  `startObserving`, `enableBackgroundDelivery` and `stopObserving`) so `ThockKit` tests run with a
+  fake store. `HealthDelivery` decides when to observe and runs the wakes.
 
 ### 11.4 Ask on the phone
 
@@ -766,9 +776,13 @@ text. The Ask system prompt includes the conventions file when the Routine is on
   but a line already in the file is a no-op under V34's append rule.
 - **Phone answers for a day whose note the desk has not created:** the append creates it from the
   template (V33 §14 create-if-missing).
-- **Health wakes the app while the phone is locked:** HealthKit's data is unreadable until the
-  phone is unlocked, so the import fails, is logged, and the observer is still answered. The next
-  wake or the next foreground reads the night; the cursor and the markers have not moved.
+- **Health wakes the app while the phone is locked:** HealthKit's data can't be read while the
+  phone is locked, so the import fails and is logged, and the observer is still answered. Such a
+  wake writes nothing. Nothing retries it: the night comes in at the next wake (a new sample of
+  either type) or the next time Thock is opened. The cursor, the anchors and the markers have not
+  moved, so nothing is lost or written twice.
+- **Before the phone's first unlock after a restart:** Thock's store can't be opened, so a
+  background launch decides nothing about Health's wakes and leaves them on (§11.3).
 - **Background App Refresh off, Low Power Mode, or the app swiped away:** iOS may hold Health's
   wakes back or not deliver them (V50 §3). The import on foreground is the backstop, as before.
 - **Health log over 2 MB:** impossible in practice at ~100 bytes a line and a file per month.
