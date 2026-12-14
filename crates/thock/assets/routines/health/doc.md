@@ -36,9 +36,14 @@ never counted as missed.
 
 ## Tagging a line
 
-Write `#health` at the end of any line in any note to add it to your health record: "Two
-glasses of wine at dinner #health". The `thock: toggle health tag` command (`ctrl-alt-shift-t`,
-`cmd-alt-shift-t` on a Mac) adds or removes the tag on the current line. When you run Wrap, it tags lines about your body, sleep, food,
+Write `#health` at the end of any line in any note to add it to your health record:
+
+```markdown
+- Two glasses of wine at dinner #health
+```
+
+The `thock: toggle health tag` command (`ctrl-alt-shift-t`, `cmd-alt-shift-t` on a Mac) adds or
+removes the tag on the current line. When you run Wrap, it tags lines about your body, sleep, food,
 drink, medication or mood that you didn't tag, and lists every tag it added in the Daily
 Closure. It never changes your words; it only appends the tag.
 
