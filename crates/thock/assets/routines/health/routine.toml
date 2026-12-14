@@ -90,7 +90,7 @@ name    = "Set Up Health"
 kind    = "setup"
 file    = "routines/health/skills/setup-health.md"
 summary = "Three questions: your bedtime, what to track, and what you take."
-reads   = ["health/check-in.md", "health/medications.md"]
+reads   = ["health/check-in.md", "health/medications.md", "routines/timeline/skills/wrap-today.md"]
 writes  = ["health/check-in.md", "health/medications.md"]
 
 [onboarding]

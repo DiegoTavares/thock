@@ -1044,17 +1044,84 @@ fn clear_pending(pending: &Path) -> Result<()> {
 /// a declined update stays declined until the next release changes the file.
 fn stage_pending(vault_root: &Path, relative: &str, pending: &Path, packaged: &str) -> Result<()> {
     let lock_path = updates_lock_path(vault_root);
-    let mut lock = load_lock_at(&lock_path)?.unwrap_or_default();
-    let hash = content_hash(packaged.as_bytes());
-    if lock.files.get(relative) == Some(&hash) {
+    let lock = load_lock_at(&lock_path)?.unwrap_or_default();
+    if lock.files.get(relative) == Some(&content_hash(packaged.as_bytes())) {
         return Ok(());
     }
+    write_pending(vault_root, relative, pending, packaged)
+}
+
+fn write_pending(vault_root: &Path, relative: &str, pending: &Path, packaged: &str) -> Result<()> {
+    let lock_path = updates_lock_path(vault_root);
+    let mut lock = load_lock_at(&lock_path)?.unwrap_or_default();
+    let hash = content_hash(packaged.as_bytes());
     if let Some(parent) = pending.parent() {
         fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
     }
     fs::write(pending, packaged).with_context(|| format!("writing {}", pending.display()))?;
     lock.files.insert(relative.to_string(), hash);
     write_lock_at(&lock_path, &lock)
+}
+
+/// The rituals that carry the Health Routine's steps: Wrap tags the day's
+/// lines, Week Review writes `### Health`, Reflect and Rebuild Memory keep
+/// health out of `memory/`.
+pub const HEALTH_RITUALS: [&str; 4] = [
+    "routines/timeline/skills/wrap-today.md",
+    "routines/timeline/skills/week-review.md",
+    crate::memory::REFLECT_SKILL_PATH,
+    crate::memory::REBUILD_MEMORY_SKILL_PATH,
+];
+
+/// Offers the shipped version of each of `HEALTH_RITUALS` again, through the
+/// Update Rituals pending folder (V29), when the vault's copy differs from it.
+/// Enabling Health is a new reason to take an update the person may have
+/// declined before it mattered, so the updates lock doesn't hold it back. An
+/// untouched older copy is replaced in place as on reconcile; an edited one
+/// is only staged, never written. A ritual missing from the vault is left
+/// for its Routine's own reconcile. Blocking I/O.
+pub fn offer_health_rituals(vault_root: &Path) -> Result<()> {
+    let core_lock = load_lock_at(&core_files_lock_path(vault_root))?;
+    let timeline_lock = load_files_lock(vault_root, TIMELINE_ROUTINE_ID)?;
+    let timeline = catalog_routine(TIMELINE_ROUTINE_ID)?;
+    let mut rituals = Vec::new();
+    for (relative, packaged) in shipped_core_files() {
+        if HEALTH_RITUALS.contains(&relative) {
+            let previous = core_lock
+                .as_ref()
+                .and_then(|lock| lock.files.get(relative).cloned());
+            rituals.push((relative.to_string(), packaged, previous));
+        }
+    }
+    if let Some(timeline) = &timeline {
+        for file in declared_files(&timeline.manifest) {
+            let Some(source) = &file.source else {
+                continue;
+            };
+            if !HEALTH_RITUALS.contains(&file.destination.as_str()) {
+                continue;
+            }
+            let Some(packaged) = timeline.asset(source) else {
+                continue;
+            };
+            let previous = timeline_lock
+                .as_ref()
+                .and_then(|lock| lock.files.get(&file.destination).cloned());
+            rituals.push((file.destination.clone(), packaged, previous));
+        }
+    }
+    for (relative, packaged, previous_hash) in rituals {
+        let path = vault_file_path(vault_root, &relative)?;
+        if read_optional(&path)?.is_none() {
+            continue;
+        }
+        upgrade_shipped_file(vault_root, &relative, packaged, previous_hash.as_deref())?;
+        let pending = pending_updates_dir(vault_root).join(&relative);
+        if read_optional(&path)?.as_deref() != Some(packaged) && !pending.exists() {
+            write_pending(vault_root, &relative, &pending, packaged)?;
+        }
+    }
+    Ok(())
 }
 
 /// Vault-relative paths with a newer shipped version waiting under
@@ -1633,6 +1700,9 @@ pub fn install_routine(vault_root: &Path, routine_id: &str) -> Result<()> {
     let routine = catalog_routine(routine_id)?
         .with_context(|| format!("no Routine {routine_id:?} in the catalog"))?;
     materialize_routine(vault_root, &routine)?;
+    if routine_id == HEALTH_ROUTINE_ID {
+        offer_health_rituals(vault_root)?;
+    }
     let has_onboarding = routine.manifest.onboarding.is_some();
     crate::vault::update_routines_registry(vault_root, |installed| {
         if let Some(entry) = installed.iter_mut().find(|entry| entry.id == routine_id) {
@@ -3368,6 +3438,108 @@ summary = "Line one\nline two"
             vec![AGENT_INSTRUCTIONS_PATH.to_string()]
         );
         assert!(dir.path().join(UPDATE_RITUALS_SKILL_PATH).is_file());
+    }
+
+    #[test]
+    fn enabling_health_offers_the_rituals_it_needs_again() {
+        let dir = tempfile::tempdir().unwrap();
+        scaffold_vault(dir.path()).unwrap();
+        let wrap = "routines/timeline/skills/wrap-today.md";
+        let wrap_path = dir.path().join(wrap);
+        let edited_wrap = "# Wrap Today\n\nMy own wrap, before health.\n";
+        fs::write(&wrap_path, edited_wrap).unwrap();
+        // Week Review is an older shipped copy nobody edited.
+        let review = "routines/timeline/skills/week-review.md";
+        let older_review = "# Week Review\n\nThe previous release's text.\n";
+        fs::write(dir.path().join(review), older_review).unwrap();
+        let mut timeline_lock = load_files_lock(dir.path(), TIMELINE_ROUTINE_ID)
+            .unwrap()
+            .unwrap();
+        timeline_lock
+            .files
+            .insert(review.to_string(), content_hash(older_review.as_bytes()));
+        write_files_lock(dir.path(), TIMELINE_ROUTINE_ID, &timeline_lock).unwrap();
+        // Reflect was edited, and its update declined before Health mattered.
+        let reflect_path = dir.path().join(crate::memory::REFLECT_SKILL_PATH);
+        fs::write(&reflect_path, "my reflect").unwrap();
+        let mut updates = FilesLock::default();
+        for (relative, text) in [
+            (wrap, TIMELINE_WRAP_TODAY_SKILL),
+            (
+                crate::memory::REFLECT_SKILL_PATH,
+                crate::memory::REFLECT_SKILL,
+            ),
+        ] {
+            updates
+                .files
+                .insert(relative.to_string(), content_hash(text.as_bytes()));
+        }
+        write_lock_at(&updates_lock_path(dir.path()), &updates).unwrap();
+        // Rebuild Memory is the person's copy, untouched since it shipped.
+        let rebuild_path = dir.path().join(crate::memory::REBUILD_MEMORY_SKILL_PATH);
+
+        let vault = detect(dir.path());
+        reconcile_vault(&vault).unwrap();
+        assert!(
+            !pending_updates(dir.path()).contains(&wrap.to_string()),
+            "declined, so reconcile alone doesn't offer it"
+        );
+
+        install_routine(dir.path(), HEALTH_ROUTINE_ID).unwrap();
+        assert_eq!(
+            pending_updates(dir.path()),
+            vec![
+                wrap.to_string(),
+                crate::memory::REFLECT_SKILL_PATH.to_string()
+            ]
+        );
+        let pending = dir.path().join(VAULT_MARKER_DIR).join(PENDING_UPDATES_DIR);
+        assert_eq!(
+            fs::read_to_string(pending.join(wrap)).unwrap(),
+            TIMELINE_WRAP_TODAY_SKILL
+        );
+        assert_eq!(fs::read_to_string(&wrap_path).unwrap(), edited_wrap);
+        assert_eq!(fs::read_to_string(&reflect_path).unwrap(), "my reflect");
+        assert_eq!(
+            fs::read_to_string(dir.path().join(review)).unwrap(),
+            TIMELINE_WEEK_REVIEW_SKILL
+        );
+        assert_eq!(
+            fs::read_to_string(&rebuild_path).unwrap(),
+            crate::memory::REBUILD_MEMORY_SKILL
+        );
+
+        // Declined again: the next reconcile keeps it declined.
+        fs::remove_file(pending.join(wrap)).unwrap();
+        reconcile_vault(&detect(dir.path())).unwrap();
+        assert!(!pending_updates(dir.path()).contains(&wrap.to_string()));
+    }
+
+    #[test]
+    fn enabling_health_leaves_a_missing_ritual_to_its_routine() {
+        let dir = tempfile::tempdir().unwrap();
+        scaffold_vault(dir.path()).unwrap();
+        deactivate_routine(dir.path(), TIMELINE_ROUTINE_ID).unwrap();
+        let wrap = dir.path().join("routines/timeline/skills/wrap-today.md");
+        fs::remove_file(&wrap).unwrap();
+        install_routine(dir.path(), HEALTH_ROUTINE_ID).unwrap();
+        assert!(!wrap.exists());
+        assert!(pending_updates(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn set_up_health_recognises_the_wrap_that_tags() {
+        let setup = include_str!("../assets/routines/health/skills/setup-health.md");
+        let marker = "Tag the day's health lines";
+        assert!(setup.contains(&format!("no heading containing\n`{marker}`")));
+        assert!(setup.contains("`thock: update rituals`"));
+        assert!(
+            TIMELINE_WRAP_TODAY_SKILL
+                .lines()
+                .any(|line| line.starts_with("## ") && line.contains(marker)),
+            "Set Up Health looks for a heading Wrap Today has"
+        );
+        assert!(HEALTH_RITUALS.contains(&"routines/timeline/skills/wrap-today.md"));
     }
 
     #[test]

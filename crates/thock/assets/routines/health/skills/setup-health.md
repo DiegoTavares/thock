@@ -2,7 +2,7 @@
 
 Three questions, then the two files the check-in reads.
 
-**Reads:** `health/check-in.md`, `health/medications.md`.
+**Reads:** `health/check-in.md`, `health/medications.md`, `routines/timeline/skills/wrap-today.md`.
 **Writes:** `health/check-in.md`, `health/medications.md`.
 
 Ask one question at a time with the `ask` tool, and wait for the answer.
@@ -62,3 +62,12 @@ leave the existing sections alone unless the person asked to change them:
 take nothing, leave the file as it is.
 
 Then say in two lines what changed, and that the first check-in comes at their bedtime.
+
+## 5. Check that Wrap tags
+
+Read `routines/timeline/skills/wrap-today.md`. If it has no heading containing
+`Tag the day's health lines`, Wrap in this vault won't tag the day's lines, because the person
+changed their Wrap before it learned to. Tell them so in one sentence, and that the new version
+is waiting as **rituals to update** at the bottom of the Routines rail: running it
+(`thock: update rituals`) merges the health step into their Wrap and keeps their changes. If
+the file is missing, or already has the heading, say nothing about it.
