@@ -66,7 +66,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         application.registerForRemoteNotifications()
         // Health's observers start at every launch, before anything is
         // awaited, or the wake that launched the app finds no one (V59 §11.3).
-        AppModel.healthDelivery.resumeAtLaunch()
+        AppModel.healthDelivery.resumeAtLaunch(protectedDataAvailable: application.isProtectedDataAvailable)
         Task { @MainActor in await AppDelegate.model.startHealthDelivery() }
         return true
     }

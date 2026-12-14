@@ -59,6 +59,8 @@ final class FakeHealthSource: HealthSource, @unchecked Sendable {
     var failStop = false
     /// How long enabling takes, so two calls can overlap.
     var enableDelay: UInt64 = 0
+    /// Called as enabling begins, before its delay.
+    var enableStarted: (() -> Void)?
     private var update: (@Sendable (@escaping @Sendable () -> Void) -> Void)?
     var isObserving: Bool { update != nil }
 
@@ -68,6 +70,7 @@ final class FakeHealthSource: HealthSource, @unchecked Sendable {
     }
 
     func enableBackgroundDelivery() async throws {
+        enableStarted?()
         if enableDelay > 0 {
             try await Task.sleep(nanoseconds: enableDelay)
         }
@@ -589,6 +592,30 @@ final class HealthTests: XCTestCase {
         XCTAssertEqual(logLines(session).filter { $0.contains("vitals:2026-12-10") }, ["- 2026-12-10 vitals steps 9400 <!--hk:vitals:2026-12-10-->"])
     }
 
+    func testTheStartOfANightBeforeMidnightWaitsForItsDay() async throws {
+        let source = FakeHealthSource()
+        // No night recorded for the 10th; in bed at 22:30, the check-in at 23:00.
+        source.sleepSamples = [SleepSample(start: at("2026-12-10 22:30"), end: at("2026-12-10 22:55"), stage: .inBed),
+                               SleepSample(start: at("2026-12-10 22:35"), end: at("2026-12-10 22:55"), stage: .asleep)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at("2026-12-10 23:00"))
+        XCTAssertEqual(logLines(session).filter { $0.contains("sleep") }, [], "may still cross midnight")
+
+        source.sleepSamples += [SleepSample(start: at("2026-12-10 23:30"), end: at("2026-12-11 06:45"), stage: .core)]
+        // The phone's clock is a minute behind the watch's.
+        try await session.importHealth(from: source, now: at("2026-12-11 06:44"))
+        XCTAssertEqual(logLines(session).filter { $0.contains("sleep") }, ["- 2026-12-11 sleep 22:30–06:45 asleep 7h35 core 7h15 <!--hk:sleep:2026-12-11-->"])
+        XCTAssertFalse(logLines(session).contains { $0.contains("sleep:2026-12-10") })
+
+        // A nap on a day with no night is written an hour after it ends.
+        source.sleepSamples += [SleepSample(start: at("2026-12-12 14:00"), end: at("2026-12-12 14:40"), stage: .asleep)]
+        try await session.importHealth(from: source, now: at("2026-12-12 15:00"))
+        XCTAssertFalse(logLines(session).contains { $0.contains("sleep:2026-12-12") })
+        try await session.importHealth(from: source, now: at("2026-12-12 15:41"))
+        XCTAssertTrue(logLines(session).contains("- 2026-12-12 sleep 14:00–14:40 asleep 0h40 <!--hk:sleep:2026-12-12-->"))
+    }
+
     func testANightThatWentOnIsWrittenAgainWithTheSameMarker() async throws {
         let source = FakeHealthSource()
         source.sleepSamples = [SleepSample(start: at("2026-12-10 23:00"), end: at("2026-12-11 02:50"), stage: .core)]
@@ -893,6 +920,14 @@ final class HealthTests: XCTestCase {
         let fourth = HealthDelivery(source: source, defaults: defaults) {}
         fourth.resumeAtLaunch()
         XCTAssertFalse(source.isObserving, "and not started at the launch after")
+
+        // Before the first unlock the remembered answer can't be read: the
+        // queries start anyway, and an open notebook undoes them later.
+        let locked = HealthDelivery(source: source, defaults: defaults) {}
+        locked.resumeAtLaunch(protectedDataAvailable: false)
+        XCTAssertTrue(source.isObserving)
+        await locked.update(for: .open(off))
+        XCTAssertFalse(source.isObserving)
     }
 
     @MainActor
@@ -912,9 +947,12 @@ final class HealthTests: XCTestCase {
         let other = HealthDelivery(source: FakeHealthSource(), defaults: try freshDefaults()) {}
         let otherSource = try XCTUnwrap(other.source as? FakeHealthSource)
         otherSource.enableDelay = 50_000_000
-        async let starting: Void = other.update(for: .open(session))
-        async let stopping: Void = other.update(for: .unpaired)
-        _ = await (starting, stopping)
+        let enabling = expectation(description: "the start is enabling")
+        otherSource.enableStarted = { enabling.fulfill() }
+        let starting = Task { await other.update(for: .open(session)) }
+        await fulfillment(of: [enabling], timeout: 5)
+        await other.update(for: .unpaired)
+        await starting.value
         XCTAssertFalse(otherSource.isObserving)
         XCTAssertFalse(otherSource.deliveryEnabled)
         XCTAssertEqual(other.isObserving, false)

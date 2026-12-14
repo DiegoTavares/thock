@@ -237,6 +237,13 @@ final class AppModel {
                 phase = .welcome
             }
         } catch {
+            if self.store == nil, UIApplication.shared.applicationState == .background {
+                // Locked before the phone's first unlock, at a background
+                // launch (a push, a Health wake): the next `boot` tries
+                // again, so opening Thock later doesn't find this failure.
+                bootTask = nil
+                return
+            }
             pairingError = "Thock could not open its notebook on this phone."
             phase = .welcome
         }

@@ -155,9 +155,14 @@ public final class HealthDelivery {
     /// At launch, before anything is awaited: the queries start at once if
     /// the last launch left them on, so a wake that launched the app finds
     /// its observer. `update` then confirms or undoes it once the notebook
-    /// is open.
-    public func resumeAtLaunch() {
-        guard defaults.bool(forKey: Self.rememberedKey), source.isAvailable, !queriesRunning else { return }
+    /// is open. Before the phone's first unlock the remembered answer can't
+    /// be read (`protectedDataAvailable` false), so the queries start
+    /// anyway: a wake on a phone that shouldn't observe imports nothing,
+    /// and the next `update` with an open notebook stops them.
+    public func resumeAtLaunch(protectedDataAvailable: Bool = true) {
+        guard source.isAvailable, !queriesRunning,
+              !protectedDataAvailable || defaults.bool(forKey: Self.rememberedKey)
+        else { return }
         startQueries()
     }
 
@@ -280,6 +285,11 @@ public enum HealthRecords {
     /// the session with the most sleep. Dated by the wake day. A night a
     /// watch is still handing over is written as it stands; the import that
     /// sees the rest writes a corrected line under the same marker (§6.4).
+    /// The exception is a session that began and ended on the same day less
+    /// than `sessionGap` ago: the start of a night that may still run past
+    /// midnight, which would move it to the next day and leave the short
+    /// line as this day's night for good. A morning night began the day
+    /// before, so it is written at once; a nap an hour after it ends.
     public static func nights(_ samples: [SleepSample], windowStart: Date, now: Date, calendar: Calendar) -> [ImportedRecord] {
         let sorted = samples.filter { $0.end > $0.start }.sorted { $0.start < $1.start }
         var sessions: [[SleepSample]] = []
@@ -297,8 +307,14 @@ public enum HealthRecords {
         var best: [VaultDay: (asleep: TimeInterval, record: ImportedRecord)] = [:]
         for session in sessions {
             guard let start = session.map(\.start).min(), let end = session.map(\.end).max(),
-                  end >= windowStart, end <= now
+                  end >= windowStart
             else { continue }
+            // The start of a night that may still cross midnight waits. Its
+            // end isn't checked against `now`: a phone clock a minute behind
+            // the watch's still writes the night.
+            if calendar.isDate(start, inSameDayAs: end), now.timeIntervalSince(end) < sessionGap {
+                continue
+            }
             let asleepStages: Set<SleepSample.Stage> = [.asleep, .core, .deep, .rem]
             var asleep = covered(session.filter { asleepStages.contains($0.stage) })
             if asleep == 0 {
