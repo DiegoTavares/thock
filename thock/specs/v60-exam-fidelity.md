@@ -1,6 +1,6 @@
 # Thock V60 - Exams an agent can trust and find
 
-**Status:** Draft
+**Status:** Implemented, in review
 **Owner:** Diego · **Date:** 2026-12-14
 **Companion docs:** `v59-health-routine.md` §6.5 (the exam note), §7 (the health timeline), §9.1
 (`conventions.md`), §9.3 (Import Exam), §10 (the bridge wall)
@@ -104,8 +104,8 @@ Anything outside this grammar is kept as text and never compared.
   last marker to the first. For each row compare the marker's value, unit and range **together**
   with what the note has. A shift by one row shows as a unit or a range that belongs to the
   neighbouring marker. Fix what differs, then write `checked:` with today's date.
-- **Count.** The number of rows in the note equals the number of markers read in the original;
-  say both numbers.
+- **Count.** The number of rows in the note equals the number of markers read in the original,
+  less the markers left out because they couldn't be read; say both numbers.
 - **What to eyeball.** End the answer with, per exam: the row count; every flagged row; every row
   with a value and no range; every row whose value isn't a number; every marker left out because
   it couldn't be read (V59's rule, unchanged). One line each, so the person's own check takes a
@@ -213,14 +213,15 @@ parts, in that order after the flags. No age: the day is the heading.
 One phase, desk only (the phone gets the new timeline and conventions through sync and needs no
 code).
 
-- [ ] Range grammar, at-limit and doubtful rows in `parse_exam` (§3.1, §4.2)
-- [ ] `## Latest exams` and the day line's new parts (§5)
-- [ ] `import-exam.md`: second reading, count, what to eyeball, checking notes that exist,
+- [x] Range grammar, at-limit and doubtful rows in `parse_exam` (§3.1, §4.2)
+- [x] `## Latest exams` and the day line's new parts (§5)
+- [x] `import-exam.md`: second reading, count, what to eyeball, checking notes that exist,
       `## Lab notes`, several reports in one original (§3, §4.1)
-- [ ] `conventions.md`, `health-check.md`, `Health.md` (§6)
-- [ ] V59 §6.5, §7 and §9.3 point here; VISION.md §12 when shipped
+- [x] `conventions.md`, `health-check.md`, `Health.md` (§6)
+- [x] V59 §6.5, §7 and §9.3 point here; VISION.md §12 when shipped (V59 isn't in §12 yet;
+      both land together)
 
 ## 10. Decided
 
 - A doubtful row shows both: its `high:`/`low:` flag and its `check:` entry.
-- `at limit` is exact equality with a bound. No band.
+- `at limit` is exact equality with an inclusive bound. No band.

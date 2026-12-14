@@ -315,7 +315,9 @@ source: 2026-10-14 blood panel.pdf
 | Ferritin | 110 | µg/L | 30–400 | |
 ```
 
-The timeline indexes each sidecar by its `date:` and lists flagged rows (§7).
+The timeline indexes each sidecar by its `date:` and lists flagged rows (§7). V60
+(`v60-exam-fidelity.md` §3) adds `checked:`, a `## Lab notes` section and one note per report
+when an original holds several, and reads the range so values at a limit and doubtful rows show.
 
 ## 7. The health timeline (Phase 2)
 
@@ -378,6 +380,8 @@ says so, and edits by hand are overwritten.
   any other file in `health/timeline/` is the person's and is never touched.
 - **Triggers:** the tag service's change event, plus file events for the sources above, debounced
   like the tag service. Runs only when the Health Routine is enabled.
+- **Latest exams:** this month's file opens with the newest exam of each kind, its age and its
+  findings, and the `Exam:` line gains `at limit:`, `check:` and `not checked` (V60 §5).
 - `thock::RebuildHealthTimeline` regenerates every month.
 - Timeline files are excluded from the tag index (their `Tagged:` lines would index themselves).
 - A tag-index read error, or a source the timeline can't read or a month it can't write, is shown
@@ -549,7 +553,9 @@ of today's note **below** the check-in lines as a `- Asked:` line.
 the PDF or image, and write the sidecar note (§6.5) next to it, named after the original. Values
 it can't read are left out and listed at the end for the person to fill in. It never edits or
 moves an original and never overwrites an existing sidecar. A test parses exactly the format the
-ritual tells the agent to write.
+ritual tells the agent to write. V60 (`v60-exam-fidelity.md` §4.1) adds a second reading of every
+row, the count, a closing list of rows to look at, and a check of existing notes that changes
+them only row by row with the person's yes.
 
 ### 9.4 Set Up Health (onboarding)
 
