@@ -58,7 +58,7 @@ Append dated lines to `memory/inbox.md` — the only memory write allowed outsid
 - 2026-10-05 · Kept a quote from *A Fé…* (Keller): “Toda boa dádiva…”; their note: graça comum
 ```
 
-One line per active book, one per kept quote. Record *that* they read something and *which* passage they kept, attributed to the author — never restate a quote as something true about the person or the world.
+One line per active book, one per kept quote. No line carries a `#health` tag, even when a book or passage is about health: write "health tag" in words (Reflect's **No health tag in memory, ever**). Record *that* they read something and *which* passage they kept, attributed to the author — never restate a quote as something true about the person or the world.
 
 ## Output
 

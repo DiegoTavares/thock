@@ -456,7 +456,7 @@ public enum Reminders {
         return ReadLine(reminder: reminder, commentOpen: scan.commentOpen)
     }
 
-    private struct InlineScan {
+    struct InlineScan {
         /// Code spans and HTML comments, where a token is text.
         var excluded: [Range<Int>] = []
         /// The last reminder id among the line's comments.
@@ -468,7 +468,7 @@ public enum Reminders {
 
     /// One pass over a line, left to right: a code span or an HTML comment,
     /// whichever opens first, hides what it holds (CommonMark's precedence).
-    private static func scanInline(_ line: ArraySlice<UInt8>, inComment: Bool) -> InlineScan {
+    static func scanInline(_ line: ArraySlice<UInt8>, inComment: Bool) -> InlineScan {
         let start = line.startIndex
         var scan = InlineScan()
         var cursor = start
@@ -522,7 +522,7 @@ public enum Reminders {
     /// never closes. Anything written after that point would land inside the
     /// comment, and its `-->` would close the comment early and uncover the
     /// lines below.
-    private static func writableEnd(_ line: ArraySlice<UInt8>) -> Int {
+    static func writableEnd(_ line: ArraySlice<UInt8>) -> Int {
         scanInline(line, inComment: false).unclosedComment ?? line.count
     }
 
@@ -805,7 +805,7 @@ public enum Reminders {
         trailingCommentsStart(Array(line.utf8)[...])
     }
 
-    private static func trailingCommentsStart(_ line: ArraySlice<UInt8>) -> Int {
+    static func trailingCommentsStart(_ line: ArraySlice<UInt8>) -> Int {
         var tail = Bytes.trimEnd(line)
         while Bytes.hasSuffix(tail, commentClose) {
             guard let open = Bytes.lastRange(of: commentOpen, in: tail)?.lowerBound else { break }

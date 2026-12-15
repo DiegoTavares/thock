@@ -30,6 +30,21 @@ struct JournalIntent: AppIntent {
     }
 }
 
+/// Opens tonight's check-in (V59 §11.2): anything unusual today, then what
+/// was had and taken.
+struct HealthCheckInIntent: AppIntent {
+    static let title: LocalizedStringResource = "Check In"
+    static let description = IntentDescription("Opens tonight's health check-in.")
+    static let openAppWhenRun = true
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        EntryPoint.leave(.healthCheckIn)
+        NotificationCenter.default.post(name: .thockEntryPoint, object: nil)
+        return .result()
+    }
+}
+
 extension Notification.Name {
     static let thockEntryPoint = Notification.Name("ThockEntryPoint")
 }

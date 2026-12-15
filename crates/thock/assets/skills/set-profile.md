@@ -70,8 +70,8 @@ already asked some of it. Say what you already have and move on.
 6. **What to keep out of memory.** Explain in one sentence: as it goes,
    Thock keeps short notes about their life in a page they can read
    (`memory/index.md`), so it doesn't start from zero each time. Is there
-   anything it should never write down? Health, money, a person, a
-   subject: their words, one line each. "Nothing" is a fine answer. Wait.
+   anything it should never write down? Money, a person, a subject:
+   their words, one line each. "Nothing" is a fine answer. Wait.
 
 ## Writing the profile
 

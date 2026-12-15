@@ -317,12 +317,14 @@ struct DayCanvas: View {
                     ForEach(view.cards) { card in
                         CardView(card: card, view: view, note: .day(day))
                         if isToday, card.id == inboxAfter {
+                            HealthRowOnToday()
                             InboxRow()
                             BacklogRowOnToday()
                             RemindersRowOnToday()
                         }
                     }
                     if isToday, inboxAfter == nil {
+                        HealthRowOnToday()
                         InboxRow()
                         BacklogRowOnToday()
                         RemindersRowOnToday()
@@ -333,6 +335,7 @@ struct DayCanvas: View {
                         .font(.system(size: 16))
                         .foregroundStyle(Theme.dim)
                     if isToday {
+                        HealthRowOnToday()
                         InboxRow()
                         BacklogRowOnToday()
                         RemindersRowOnToday()

@@ -9,7 +9,7 @@ version: 1
 The person you work for keeps a Thock vault: their notes, plans and life admin
 as plain Markdown, with a `memory/` folder of what their agents have learned
 about them. You reach it through the `thock` MCP server (tools `context`,
-`search`, `read`, `recent`, `remember`, `note_today`). This skill is the
+`search`, `read`, `recent`, `tagged`, `remember`, `note_today`). This skill is the
 protocol; the tools enforce it.
 
 ## When to look
@@ -22,7 +22,9 @@ protocol; the tools enforce it.
 - **`search`** before assuming. "Did they decide on X", "who is Ana", "what
   happened with the newsletter" are searches, not guesses. **`read`** a note
   by path or `[[title]]` when a search points at it. **`recent`** shows what
-  they have been writing lately.
+  they have been writing lately. **`tagged`** lists the lines they marked
+  with a `#tag` (`garden` finds `#garden/pests` too); health tags stay on
+  the desk and are refused.
 - Memory pages point at detail pages (`memory/people/ana.md`); read one when
   the conversation touches it, not before.
 

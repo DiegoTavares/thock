@@ -182,6 +182,9 @@ public final class VaultStore: @unchecked Sendable {
     /// one. The desk expands the same file with the same tokens.
     public func seedText(_ seed: SeedInfo?) -> String? {
         guard let seed else { return nil }
+        if seed.kind == .healthLog {
+            return Health.logSeed(Health.logPath(seed.day))
+        }
         let config = config
         let notes = seed.kind == .daily ? config.daily : config.weekly
         guard let template = content(notes.template) else { return nil }

@@ -64,6 +64,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         PhoneWatchLink.shared.activate()
         // A silent push needs no permission from the person, only the token.
         application.registerForRemoteNotifications()
+        // Health's observers start at every launch, before anything is
+        // awaited, or the wake that launched the app finds no one (V59 §11.3).
+        AppModel.healthDelivery.resumeAtLaunch(protectedDataAvailable: application.isProtectedDataAvailable)
+        Task { @MainActor in await AppDelegate.model.startHealthDelivery() }
         return true
     }
 
@@ -135,5 +139,6 @@ struct ThockShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: NewIdeaIntent(), phrases: ["New idea in \(.applicationName)", "Capture in \(.applicationName)"], shortTitle: "New Idea", systemImageName: "plus")
         AppShortcut(intent: JournalIntent(), phrases: ["Journal in \(.applicationName)"], shortTitle: "Journal", systemImageName: "text.alignleft")
+        AppShortcut(intent: HealthCheckInIntent(), phrases: ["Check in with \(.applicationName)", "Health check-in in \(.applicationName)"], shortTitle: "Check In", systemImageName: "heart.text.square")
     }
 }

@@ -54,6 +54,24 @@ often: at the end of Wrap Today, at the end of Week Review, or on its own.
   the anecdote on a detail page if it matters.
 - **Never keep** passwords, account numbers, card numbers, amounts from the
   money ritual, or anything from a page that asks you not to.
+- **Health stays out of memory.** When `routines/health/` exists, nothing
+  about the person's body, symptoms, sleep, food and drink as health,
+  medication, exams or mood goes into `memory/`: not the index, not a detail
+  page, not `memory/inbox.md`. Agents on other computers read `memory/`.
+  Read `routines/health/conventions.md`; a durable health fact goes to
+  `health/notes.md` instead, appended as one dated line with its source
+  (create the file with a `# Health notes` title when it is missing):
+
+  ```markdown
+  - 2026-12-11 · Headaches tend to follow nights under six hours. ← daily/2026-12-11.md
+  ```
+- **No health tag in memory, ever.** A line you write anywhere under
+  `memory/` never carries a `#health` tag, or one below it like
+  `#health/sleep`, whether or not the Health Routine is installed, and also
+  when the line only talks about the feature (a project that adds health
+  tags, a note that was tagged). Write "health tag" in words instead. The
+  Agents bridge hides every line that carries the tag, so agents on other
+  computers would lose that memory.
 - **Never copy conversation.** One line per fact, in your words.
 - **A deleted line stays deleted.** If the person removed something from a
   memory page, don't put it back, even if the notes still support it. When

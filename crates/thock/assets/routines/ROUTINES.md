@@ -59,7 +59,8 @@ open  = "finance/plan_2025.md"
 group = "Past years"
 
 # `open` supports date templates, resolved from the vault's [daily]/[weekly]
-# config: {today} {yesterday} {tomorrow} {this_week} {last_week}
+# config: {today} {yesterday} {tomorrow} {this_week} {last_week}, plus
+# {this_month}, which is always YYYY-MM (for files named by month)
 [[link]]
 id     = "today"                # optional; defaults to the name, slugified
 name   = "Today's Note"

@@ -1329,6 +1329,7 @@ mod tests {
         section: IndexSection,
     ) -> IndexedReminder {
         IndexedReminder {
+            walled: false,
             id: id.to_string(),
             section,
             kind: EntryKind::Link {

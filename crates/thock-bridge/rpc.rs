@@ -1,5 +1,5 @@
 //! JSON-RPC and the MCP methods the bridge serves (spec §7–§8): the framing,
-//! the six tool schemas, the two resources, and `dispatch`, which turns a
+//! the seven tool schemas, the two resources, and `dispatch`, which turns a
 //! request into a response over whatever `ToolHost` the caller provides —
 //! the desk's file system online, the client's cache offline.
 //!
@@ -25,6 +25,8 @@ const MAX_SEARCH_LIMIT: usize = 50;
 const DEFAULT_RECENT_DAYS: u32 = 7;
 const MAX_RECENT_DAYS: u32 = 366;
 const MAX_TODAY_LINES: usize = 20;
+const DEFAULT_TAGGED_LIMIT: usize = 20;
+const MAX_TAGGED_LIMIT: usize = 100;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JsonRpcRequest {
@@ -312,6 +314,25 @@ pub struct RecentNote {
     pub modified: NaiveDate,
 }
 
+/// A `tagged` call (V59 §5.4): `tag` as the index stores it, never `health`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagQuery {
+    pub tag: String,
+    pub since: Option<NaiveDate>,
+    pub until: Option<NaiveDate>,
+    pub limit: usize,
+}
+
+/// One line a `tagged` call found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaggedHit {
+    pub path: String,
+    /// The line number, counting from 1.
+    pub line: usize,
+    pub date: NaiveDate,
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadTarget {
     Path(String),
@@ -420,9 +441,15 @@ pub trait ToolHost {
         lines: &[String],
         meta: &CallMeta,
     ) -> impl Future<Output = Result<WriteOutcome, HostError>>;
+    /// The lines tagged `query.tag` or below it, newest first. `dispatch` has
+    /// already refused the health tag.
+    fn tagged(
+        &mut self,
+        query: &TagQuery,
+    ) -> impl Future<Output = Result<Vec<TaggedHit>, HostError>>;
 }
 
-/// The six tools and the rules their descriptions carry (§8).
+/// The seven tools and the rules their descriptions carry (§8).
 pub fn tools() -> Vec<Tool> {
     vec![
         Tool {
@@ -480,6 +507,24 @@ pub fn tools() -> Vec<Tool> {
                     "days": {"type": "integer", "minimum": 1, "maximum": MAX_RECENT_DAYS, "default": DEFAULT_RECENT_DAYS},
                     "folder": {"type": "string", "description": "Only notes under this vault folder."}
                 },
+                "additionalProperties": false
+            }),
+        },
+        Tool {
+            name: "tagged".into(),
+            description: "Lines the person tagged `#tag` anywhere in the vault, newest first, \
+                          with each line's note, line number and day. `garden` also finds \
+                          `#garden/pests`. Health tags are private to the desk and refused."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "tag": {"type": "string", "description": "The tag, with or without its `#`, e.g. `garden` or `garden/pests`."},
+                    "since": {"type": "string", "description": "Only lines dated on or after this day, YYYY-MM-DD."},
+                    "until": {"type": "string", "description": "Only lines dated on or before this day, YYYY-MM-DD."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_TAGGED_LIMIT, "default": DEFAULT_TAGGED_LIMIT}
+                },
+                "required": ["tag"],
                 "additionalProperties": false
             }),
         },
@@ -639,6 +684,18 @@ async fn call_tool<H: ToolHost>(
                 .await
                 .map(|notes| render_recent(days, &notes))
         }
+        "tagged" => {
+            let query = parse_tag_query(&arguments)?;
+            match crate::rules::check_tag_query(&query.tag) {
+                Ok(tag) => {
+                    let query = TagQuery { tag, ..query };
+                    host.tagged(&query)
+                        .await
+                        .map(|hits| render_tagged(&query, &hits))
+                }
+                Err(refusal) => Err(HostError::Refused(refusal)),
+            }
+        }
         "remember" => {
             let fact = arguments
                 .get("fact")
@@ -708,6 +765,10 @@ pub fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), Host
         "read" => {
             parse_read_target(arguments)?;
         }
+        "tagged" => {
+            let query = parse_tag_query(arguments)?;
+            crate::rules::check_tag_query(&query.tag)?;
+        }
         _ => {}
     }
     Ok(())
@@ -745,6 +806,36 @@ fn parse_search_query(arguments: &Value) -> Result<SearchQuery, HostError> {
         limit,
         since,
         folder,
+    })
+}
+
+/// A `tagged` call's arguments as written. The tag itself is checked by
+/// `rules::check_tag_query`, whose refusal is a result the agent reads.
+fn parse_tag_query(arguments: &Value) -> Result<TagQuery, HostError> {
+    let tag = arguments
+        .get("tag")
+        .and_then(Value::as_str)
+        .ok_or_else(|| HostError::Refused("tagged needs a `tag` string".into()))?
+        .to_string();
+    let day = |name: &str| -> Result<Option<NaiveDate>, HostError> {
+        match arguments.get(name).and_then(Value::as_str) {
+            Some(day) => NaiveDate::parse_from_str(day.trim(), "%Y-%m-%d")
+                .map(Some)
+                .map_err(|_| HostError::Refused(format!("`{name}` must be a day, YYYY-MM-DD"))),
+            None => Ok(None),
+        }
+    };
+    let limit = arguments
+        .get("limit")
+        .and_then(Value::as_u64)
+        .map(|limit| usize::try_from(limit).unwrap_or(MAX_TAGGED_LIMIT))
+        .unwrap_or(DEFAULT_TAGGED_LIMIT)
+        .clamp(1, MAX_TAGGED_LIMIT);
+    Ok(TagQuery {
+        tag,
+        since: day("since")?,
+        until: day("until")?,
+        limit,
     })
 }
 
@@ -806,6 +897,16 @@ pub fn render_hits(query: &SearchQuery, hits: &[SearchHit]) -> String {
     out.trim_end().to_string()
 }
 
+pub fn render_tagged(query: &TagQuery, hits: &[TaggedHit]) -> String {
+    if hits.is_empty() {
+        return format!("No lines are tagged #{}.", query.tag);
+    }
+    hits.iter()
+        .map(|hit| format!("- {} `{}:{}` {}", hit.date, hit.path, hit.line, hit.text))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn render_recent(days: u32, notes: &[RecentNote]) -> String {
     if notes.is_empty() {
         return format!("No notes changed in the last {days} days.");
@@ -827,6 +928,7 @@ mod tests {
         notes: BTreeMap<String, String>,
         remembered: Vec<(String, CallMeta)>,
         today: Vec<Vec<String>>,
+        tag_queries: Vec<TagQuery>,
     }
 
     impl ToolHost for FakeHost {
@@ -887,6 +989,16 @@ mod tests {
             self.today.push(lines.to_vec());
             Ok(WriteOutcome::SectionAdded)
         }
+
+        async fn tagged(&mut self, query: &TagQuery) -> Result<Vec<TaggedHit>, HostError> {
+            self.tag_queries.push(query.clone());
+            Ok(vec![TaggedHit {
+                path: "notes/garden.md".into(),
+                line: 7,
+                date: NaiveDate::from_ymd_opt(2026, 12, 10).unwrap(),
+                text: "- aphids on the roses #garden/pests".into(),
+            }])
+        }
     }
 
     fn call(method: &str, params: Value) -> JsonRpcRequest {
@@ -916,6 +1028,7 @@ mod tests {
                 "search",
                 "read",
                 "recent",
+                "tagged",
                 "remember",
                 "note_today"
             ]
@@ -1186,5 +1299,99 @@ mod tests {
         let c = parse_search_query(&json!({"query": "ana", "folder": "daily"})).unwrap();
         assert_eq!(a.cache_key(), b.cache_key());
         assert_ne!(a.cache_key(), c.cache_key());
+    }
+
+    #[test]
+    fn tagged_finds_lines_and_refuses_health() {
+        let mut host = FakeHost::default();
+        let result = tool_result(
+            &mut host,
+            "tagged",
+            json!({"tag": "#Garden", "since": "2026-12-01", "until": "2026-12-31", "limit": 500}),
+        );
+        assert!(!result.is_error, "{}", result.first_text());
+        assert_eq!(
+            result.first_text(),
+            "- 2026-12-10 `notes/garden.md:7` - aphids on the roses #garden/pests"
+        );
+        assert_eq!(
+            host.tag_queries,
+            vec![TagQuery {
+                tag: "garden".into(),
+                since: NaiveDate::from_ymd_opt(2026, 12, 1),
+                until: NaiveDate::from_ymd_opt(2026, 12, 31),
+                limit: MAX_TAGGED_LIMIT,
+            }]
+        );
+
+        for tag in ["health", "#Health", "health/alcohol"] {
+            let result = tool_result(&mut host, "tagged", json!({"tag": tag}));
+            assert!(result.is_refusal(), "{tag}");
+            assert!(
+                result
+                    .first_text()
+                    .starts_with("health lines stay on the desk"),
+                "{}",
+                result.first_text()
+            );
+            assert!(
+                validate_tool_arguments("tagged", &json!({"tag": tag})).is_err(),
+                "{tag}: refused before it could queue"
+            );
+        }
+        assert_eq!(
+            host.tag_queries.len(),
+            1,
+            "the host never saw a health query"
+        );
+
+        let result = tool_result(&mut host, "tagged", json!({"tag": "health/"}));
+        assert!(result.is_refusal());
+        assert!(
+            result.first_text().contains("is not a tag"),
+            "{}",
+            result.first_text()
+        );
+        for (arguments, error) in [
+            (
+                json!({"tag": "garden", "since": "soon"}),
+                "`since` must be a day, YYYY-MM-DD",
+            ),
+            (json!({}), "tagged needs a `tag` string"),
+        ] {
+            let response = pollster::block_on(dispatch(
+                &mut host,
+                call(
+                    "tools/call",
+                    json!({"name": "tagged", "arguments": arguments}),
+                ),
+                "1.0",
+            ))
+            .unwrap();
+            assert_eq!(response.error.unwrap().message, error, "unusable arguments");
+        }
+        assert_eq!(
+            render_tagged(
+                &TagQuery {
+                    tag: "garden".into(),
+                    since: None,
+                    until: None,
+                    limit: 20
+                },
+                &[]
+            ),
+            "No lines are tagged #garden."
+        );
+    }
+
+    fn tool_result(host: &mut FakeHost, name: &str, arguments: Value) -> CallToolResponse {
+        pollster::block_on(dispatch(
+            host,
+            call("tools/call", json!({"name": name, "arguments": arguments})),
+            "1.0",
+        ))
+        .unwrap()
+        .tool_result()
+        .unwrap()
     }
 }

@@ -19,7 +19,11 @@
 #      a tick), fed through the link's decoder and each sent twice, land once
 #      on the phone and at the practice desk;
 #   7. a watch refresh after a desk change sends the watch a snapshot that
-#      holds the change before the background tail ends.
+#      holds the change before the background tail ends;
+#   8. with the Health Routine turned on at the desk, the notification's
+#      Nothing unusual writes the day's `## Health` section with no `Had:`,
+#      and the check-in sheet's answer replaces it, on the phone and at the
+#      practice desk.
 #
 # Exits non-zero on the first failure.
 #
@@ -246,6 +250,25 @@ wait_for "the token and id on the backlog task" file_has backlog.md "- [ ] Renew
 wait_for "the backlog task's link in the index" file_has reminders.md "- [[backlog]] <!--rem:"
 wait_for "the ticked reminder at the practice desk" desk_has "- [x] $token reminder (@$tomorrow 10:00) <!--rem:"
 wait_for "the backlog reminder at the practice desk" desk_has "- [ ] Renew the passport (@$tomorrow 09:00) <!--rem:"
+
+step "health: Nothing unusual from the notification, then the check-in sheet"
+# Before 04:00 a check-in belongs to the evening before (V59 §8.1).
+if ((10#$(date +%H) < 4)); then checkin_day="$(date -v-1d +%F)"; else checkin_day="$today"; fi
+xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
+xcrun simctl launch "$udid" "$bundle" -thock-script "health-routine;checkin-nothing" >/dev/null
+wait_for "the Routine's questions on the phone" path_exists "health/check-in.md"
+wait_for "Nothing unusual under Health on the phone" section_has "daily/$checkin_day.md" "## Health" "- Check-in: nothing unusual"
+! section_has "daily/$checkin_day.md" "## Health" "- Had:" || fail "the notification's answer asked what was had"
+wait_for "Nothing unusual at the practice desk" desk_has "- Check-in: nothing unusual"
+xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
+xcrun simctl launch "$udid" "$bundle" -thock-script "checkin:headache:alcohol" >/dev/null
+wait_for "the sheet's symptoms on the phone" section_has "daily/$checkin_day.md" "## Health" "- Check-in: headache"
+wait_for "the sheet's exposures on the phone" section_has "daily/$checkin_day.md" "## Health" "- Had: alcohol"
+section_has "daily/$checkin_day.md" "## Health" "- Took: nothing" || fail "the active medication was not offered"
+[[ "$(count_in "daily/$checkin_day.md" "## Health")" == 1 ]] || fail "the check-in added a second section"
+! file_has "daily/$checkin_day.md" "nothing unusual" || fail "the sheet's answer did not replace the notification's"
+wait_for "the sheet's answer at the practice desk" desk_has "- Check-in: headache"
+wait_for "the check-in acked by the practice desk" queue_empty
 
 step "watch: captures and a tick through the link, each sent twice"
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true

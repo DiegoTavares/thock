@@ -394,8 +394,11 @@ The phone writes **only**:
 | `weekly/<week>.md` | tick one `## Goals` line; replace one section after confirmation |
 | `backlog.md` | append one task under **Soon** |
 | `memory/inbox.md` | append one dated line, by the agent during Ask (V35 decision 5); Reflect files it at the desk |
+| `daily/<day>.md` under `## Health` | the check-in (V59 §11.2), for today or the missed day: `replace_section` of the level-2 `## Health` against the phone's copy; or, when the note has none, `append` of the whole section (creating the note from its template when missing, or anchored before `# Daily Closure` when the note's only Health heading is the person's at another level). Built by `health_section_operation`; never touches other sections |
+| `health/log/YYYY-MM.md` | append one Apple Health record per line, `heading: null`, creating the file with its `# Health log YYYY-MM` title (`health_log_seed`) when missing; a line already there is a no-op (V59 §11.3) |
 
-Nothing else, ever. Not the rest of `memory/`, not `routines/`, not `.thock/`, not templates. The
+Nothing else, ever. Not the rest of `memory/`, not `routines/`, not the rest of `health/`, not
+`.thock/`, not templates. The
 triage log takes one line per move the phone itself made and nothing else (V40; before that the
 phone only read it). The desk owns every other write. Two appends to the same section
 can always both be kept, which is what makes the deferred sync problem solvable rather than

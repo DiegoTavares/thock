@@ -147,7 +147,8 @@ Next card, the active tab underline, journal times, and counts that need you (an
 reminder). Heading markers stay in ink, never amber. Links are not amber: `[[wikilinks]]` and
 `[name](url)` share one link colour, `cal` (`syntax.link_text`), so a link never reads as "where
 you are". Calendar times are pills in ink at the text's own weight (§7.3), never struck:
-strikethrough is the only "declined" signal.
+strikethrough is the only "declined" signal. Tags (`#health`, V59 §5.2) are metadata, so they take the muted
+ink of the email view's dates (the same highlight slot; there are still 16), never amber.
 
 ### 5.3 Heading colours become theme-addressable
 

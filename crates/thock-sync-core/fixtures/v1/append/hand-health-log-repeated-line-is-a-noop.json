@@ -1,0 +1,24 @@
+{
+  "name": "health log repeated line is a noop",
+  "before": "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->\n",
+  "seed": null,
+  "write": {
+    "v": 1,
+    "client_id": "hand-health-log3",
+    "path": "health/log/2026-12.md",
+    "made_at": "2026-10-02T13:58:02Z",
+    "device_id": "c41a2f8e9b7d1c35",
+    "kind": "append",
+    "heading": null,
+    "lines": [
+      "- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->"
+    ],
+    "placement": "end",
+    "blank_line_before": false,
+    "create_from_template": true
+  },
+  "after": "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->\n",
+  "outcome": "noop",
+  "effect_present_before": true,
+  "effect_present_after": true
+}

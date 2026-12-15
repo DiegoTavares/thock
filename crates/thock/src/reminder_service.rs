@@ -1473,7 +1473,7 @@ async fn read_home(
 /// Writes through the open buffer as one undoable transaction, or through
 /// `Fs`. `edit` gets the current text and returns the new one, or `None` to
 /// leave the note alone.
-async fn write_text(
+pub(crate) async fn write_text(
     fs: &Arc<dyn Fs>,
     projects: &[Entity<Project>],
     abs: &Path,
@@ -1499,9 +1499,7 @@ async fn write_text(
             applied
         });
         if !applied {
-            return Err(anyhow!(
-                "the note changed while the reminder edit was applied"
-            ));
+            return Err(anyhow!("the note changed while the edit was applied"));
         }
         // A note with no unsaved edits of the person's is saved, so the change
         // reaches the disk and the phone even in a tab nobody looks at.

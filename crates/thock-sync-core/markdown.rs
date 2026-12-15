@@ -184,6 +184,39 @@ impl Document {
         (found, protected)
     }
 
+    /// The line a code fence that is still open at the end of the note was
+    /// opened on, counting from 0.
+    pub(crate) fn open_fence_at_end(&self) -> Option<usize> {
+        let mut fence: Option<(char, usize, usize)> = None;
+        let mut in_front_matter = false;
+        for (index, line) in self.lines.iter().enumerate() {
+            let text = line.text.as_str();
+            if index == 0 && text == "---" && front_matter_closes(&self.lines) {
+                in_front_matter = true;
+                continue;
+            }
+            if in_front_matter {
+                if text == "---" || text == "..." {
+                    in_front_matter = false;
+                }
+                continue;
+            }
+            match fence {
+                Some((character, length, _)) => {
+                    if closes_fence(text, character, length) {
+                        fence = None;
+                    }
+                }
+                None => {
+                    if let Some((character, length)) = opens_fence(text) {
+                        fence = Some((character, length, index));
+                    }
+                }
+            }
+        }
+        fence.map(|(_, _, opener)| opener)
+    }
+
     /// The heading a write names (spec §7.2): exact lowercase equality first,
     /// then key equality, `ordinal` among the matches of the winning pass.
     pub(crate) fn resolve(&self, heading: &Heading) -> Option<HeadingLine> {

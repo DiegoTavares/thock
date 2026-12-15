@@ -148,6 +148,158 @@ The home line is the first line in `home` that carries the id and a token; faili
 that carries the id; mirror lines in a daily note's day section never count. The state always comes
 from the home line, whatever section the entry is in.
 
+## `tags.json` (V59 §5.1)
+
+Hand-written; edit the JSON directly.
+
+```
+lines               [{line, tags: [{tag, source}]}]   line_tags(line): every tag on the line read as a
+                                                      whole note, left to right, repeats included; tag
+                                                      is the lowercase name, source the exact text from
+                                                      the "#" through the tag's last character
+notes               [{name, path, daily, note, lines}] parse_note_tags(note, path, daily)
+queries             [{query, normalized}]              normalize_tag(query), null when not a tag
+matches             [{tag, query, matches}]            tag_matches(tag, query)
+line_dates          [{line, date}]                     line_date(line), null for none
+front_matter_dates  [{note, date}]                     front_matter_date(note), null for none
+```
+
+Each expected line of a `notes` case is `{line, tags, heading, text, date}`: the line index, its tags
+lowercase and each once in first-seen order, the nearest heading above as written without its `#`s
+(null above the first heading), the line without trailing HTML comments and trimmed, and the date:
+the daily note's day, else a date opening the line, else the front matter's `date:`, else null (the
+reader then uses the file's modification day).
+
+The grammar as the vectors pin it:
+
+- A segment is a letter (Unicode Alphabetic) then letters, digits (Unicode Alphabetic or Numeric),
+  `-` or `_`. A `/` continues the tag only when a segment follows it; `#health/` and `#health/123`
+  are the tag `health`. The tag ends at the first character that cannot continue it.
+- The `#` is at the start of the line or follows whitespace (Unicode White_Space) or `(`.
+- A heading line carries no tags, even after its text (`## Health #health`), but a comment it
+  opens or closes still counts, and a `# …` line that begins inside a comment is comment text, not
+  a heading. Neither do fences, front matter, HTML comments (across lines too), code spans, an
+  inline link's destination, a `[[wikilink]]`'s inside, or a bare `scheme://` URL up to whitespace
+  or `>`.
+- A reference definition is `[label]: destination` with at most three spaces of indent, a label
+  without brackets that does not start with `^`, and the colon right after `]`. Only the
+  destination (up to the next whitespace) is excluded; the rest of the line is text. `[[Ana]]: …`
+  and footnotes `[^1]: …` are not definitions. So `[2026-12-11]: #health bad day` has no tags:
+  `#health` is that definition's destination.
+- Lowercasing is Unicode's full mapping, so `#İş` is stored as `i̇ş` (`i`, U+0307, `ş`). That
+  stored form is not itself a tag (U+0307 is not a letter): `normalize_tag("İş")` is `"i̇ş"` and
+  `normalize_tag("i̇ş")` is null. Readers must lowercase the same way so queries keep matching.
+- A date opening the line is `YYYY-MM-DD` after indentation, a list marker and a checkbox, followed
+  by the end or by a character that is not a letter, digit or `-`. A front-matter `date:` (key
+  case-insensitive, value quoted or not) may be followed by `T` or a space and a time.
+
+## `health.json` (V59 §6.1–§6.4)
+
+Hand-written; edit the JSON directly.
+
+```
+keys        [[label, key]]                         health_key(label)
+check_in    [{name, text, bedtime, symptoms,       parse_check_in(text): bedtime is "HH:MM" or "off";
+              exposures}]                          each list is [[label, key]] in file order
+medications [{name, text, medications}]            parse_medications(text): each medication is
+                                                   {name, key, dose, schedule, since, until, other};
+                                                   schedule is "daily", "as needed" or a list of
+                                                   "mon".."sun"; other is [[key, value]] as written
+expected    [{name, text, day, active, expected}]  the keys of the medications in text that are
+                                                   active / expected on day, in file order
+rollover    [{now, day}]                           check_in_day(now)
+bedtime     [{day, bedtime, due}]                  bedtime_on(day, bedtime): when that check-in day's
+                                                   prompt is due
+sections    [{name, note, versions, entry}]        health_section_versions(note) count (0 when the
+                                                   note has no ## Health) and parse_health_section(note)
+build       [{name, note, seed, entry, lines,      health_section_lines(entry) = lines;
+              operation, result, refused_line}]    health_section_operation(note, lines).kind = operation;
+                                                   place_health_section(note, seed, lines) = result;
+                                                   operation "refused": both return
+                                                   Unreachable(refused_line) and result is null
+log_lines   [{line, parsed, formatted}]            parse_health_log_line(line), null when not a record;
+                                                   format_health_log_line(parsed), which reads back
+```
+
+An entry is `{check_in, had, took, note, answered, other}`: `check_in` is `"nothing unusual"`, a list of
+symptom keys, or null when the line is absent; `had` and `took` are lists of keys (`[]` is `nothing`) or
+null when the line is absent; `answered` is `"YYYY-MM-DD HH:MM"`. A parsed log line is `{date, marker,
+sleep | workout | vitals}` with durations in whole minutes.
+
+The rules as the vectors pin them:
+
+- A key is the label lowercased, every run of characters that are not letters or digits (Unicode
+  Alphanumeric) folded to one `-`, with none at either end. A label whose key is empty is skipped.
+- `Bedtime:` is the first line outside fences and front matter whose text (after an optional list
+  marker) is `Bedtime:` in any case. `off` in any case disables the prompt; `H:MM`/`HH:MM` from
+  00:00 to 23:59 is the time; anything else, or no line, is 21:30.
+- A check-in list is the unindented `-`/`*`/`+` bullets among the own lines (above any subsection) of
+  the first heading whose V26 heading key is `symptoms` / `exposures`. A checkbox and trailing HTML
+  comments are dropped from the label; indented bullets and prose are not toggles; a second bullet
+  with the same key is dropped.
+- A medication is a level-2 heading, named as written (closing `#`s removed), keyed by its name. Its
+  fields are the unindented `- Key: value` bullets among its own lines, keys compared without case.
+  `Schedule:` `daily`/`every day`, `as needed`/`as-needed`, `weekdays`, or a comma list of day
+  names or prefixes of at least three letters; anything else is `daily`. A `Since:` or `Until:` that
+  is not a real `YYYY-MM-DD` is absent. A second medication with the same key is dropped.
+- Active on a day: `since <= day <= until`, each bound only when present. Expected: active and the
+  schedule includes the weekday; `as needed` is never expected.
+- `check_in_day` is the previous calendar day before 04:00. A bedtime before 04:00 falls on the
+  calendar day after its check-in day (`Bedtime: 00:30` on the 11th is due at 00:30 on the 12th).
+- The `## Health` section is the first **level-2** heading among those a write naming `Health`
+  matches (§7.2's resolution: exact text, then heading key), from its heading to the next heading of
+  the same or higher level, trailing blank lines and a closing rule excluded. A `Health` heading at
+  another level is the person's own and never the check-in. Its known lines are `- Check-in:`,
+  `- Had:`, `- Took:`, `- Note:` and `- Answered:` (unindented, `-`, `*` or `+` as the marker, the
+  key without case), each read once. `Answered:` is exactly `YYYY-MM-DD HH:MM`, zero padded with
+  one space (`2026-12-1 9:05`, two spaces or a tab before the time, seconds and a `T` are
+  unreadable). A repeat (other than the `- Check-in:` below), an unreadable `Answered:`, an
+  indented line, any line in a fence, and every other line is **unknown**. Unknown
+  lines form one block, kept as written with the blank lines between them; blank lines before and
+  after the block are dropped, and two blank lines that meet because a known line between them
+  left the block become one (blank lines inside a fence are kept as they are).
+- Values are folded to keys with the key rule, each once (`Headache, Brain fog, headache` reads as
+  `headache, brain-fog`). An empty `Check-in:` is no symptoms.
+- A line ending in ` <!--thock:also-->` (the conflict marker removed before reading) starts a new
+  version of the section, unless the current version is still empty. So does a readable
+  `- Check-in:` line when the current version already has a `Check-in:` and an `Answered:`: a
+  section-creating `append` built without the desk's answer lands below it. Any other repeated
+  known line stays unknown. The version with the latest
+  `Answered:` wins, the later one in the file on a tie, and a version with no `Answered:` loses to
+  any that has one. Unknown blocks are kept from every version, in file order, joined by a blank
+  line; a later version's non-blank lines already kept from an earlier version are dropped.
+- Built lines: a blank line, then `- Check-in:` (`nothing unusual` when no symptom is ticked), `- Had:`
+  and `- Took:` when not null (`nothing` when empty), `- Note:` with its whitespace collapsed to
+  single spaces when not empty, `- Answered:`, then one blank line and the unknown block.
+- Placing the section is the V34 write the phone sends: `replace_section` against the current
+  section's hash when the note has a `## Health`, else `append` with heading `Health`,
+  `create_from_template`, no `blank_line_before`. So a new section lands after the last level-2
+  section and before the first level-1 heading that is not the note's first (`# Daily Closure`), or
+  at the end of the note; the Daily Closure's own `## Health tags` is a different heading. When the
+  note has no level-2 check-in but has a `Health` heading at another level that the write would
+  reach, the write is an `append` with heading `null` of `["", "## Health", …lines]`. When the note
+  has a level-1 heading after its first (`# Daily Closure`), the append carries an `after` anchor:
+  the last line with words before that heading (its hash, and its ordinal among lines with that
+  hash), so the section lands right before the closure. Otherwise it goes at the end of the note,
+  and so it does when the last non-blank line before the closure is inside a fence, closes a
+  comment opened on an earlier line, or is nothing but a comment, which an anchor above would pull
+  into the check-in's section. A line with words and a trailing comment (`- [ ] call
+  <!--rem:…-->`) is an ordinary anchor. The placed note is read back; when the section isn't found there (it landed inside a
+  code fence that never closes), both functions refuse with the line that fence opens on.
+- A log line is `- YYYY-MM-DD <kind> …` with an optional trailing `<!--hk:<marker>-->` (a non-empty
+  marker). `sleep HH:MM–HH:MM` (en dash; `-` also read) then name/duration pairs, `asleep`
+  required, `deep`, `rem`, `core`, `awake` optional, durations `<hours>h<two-digit minutes>`.
+  `workout <activity> HH:MM <n>min [<n>kcal]` with a lowercase activity. `vitals` then pairs `rhr n`,
+  `hrv n`, `steps n`, `active <n>kcal`, numbers as ASCII digits only (no sign, no decimals). An
+  unknown sleep or vitals name is skipped with its value, whatever the value looks like; a repeated
+  name keeps the last value; an odd count of tokens, a number that doesn't fit in 32 bits (minutes
+  included), a marker followed by another comment, or anything else malformed means the line is
+  not a record. Formatting writes the fields in that
+  order, leaves out absent values, and always uses the en dash.
+- A new log file is made from `health_log_seed(path)`: the line `# Health log YYYY-MM` for
+  `health/log/YYYY-MM.md`, nothing for any other path. The phone's log writes and check-in
+  writes are pinned as `hand-health-*` cases in `append/` and `replace_section/`.
+
 ## Where this corpus is stricter than the contract text
 
 Decisions the implementation had to take; the contract will be amended to match.

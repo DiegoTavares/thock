@@ -326,6 +326,7 @@ struct YouSheet: View {
     @State private var confirmingDisconnect = false
     @State private var reporting = false
     @State private var busy = false
+    @State private var healthError: String?
 
     private var status: String {
         let waiting = model.waitingForDesk
@@ -400,6 +401,26 @@ struct YouSheet: View {
                             ForEach(Appearance.allCases) { Text($0.title).tag($0) }
                         }
                         .pickerStyle(.segmented)
+                    }
+
+                    if model.session?.hasHealthRoutine == true {
+                        VStack(alignment: .leading, spacing: 8) {
+                            CardLabel(title: "Apple Health")
+                            if !model.healthAvailable {
+                                Text("Health isn't on this device, so check-ins are all Thock records here.")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.dim)
+                            } else if model.healthAsked {
+                                Text("Your nights, workouts and daily figures come into health/log when Thock opens and after each check-in. To change what Thock reads, open Settings, then Health, then Data Access & Devices.")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(Theme.dim)
+                            } else {
+                                deskButton("Add sleep and exercise from Health") { healthError = await model.connectHealth() }
+                                Text(healthError ?? "Thock reads your nights, workouts and daily figures into your notes. It never writes to Health.")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(healthError == nil ? Theme.dim : Theme.warn)
+                            }
+                        }
                     }
 
                     if model.isPractice {

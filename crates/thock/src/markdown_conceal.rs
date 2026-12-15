@@ -2918,8 +2918,8 @@ fn sender_color(own: bool, cx: &App) -> Hsla {
 
 /// The number of highlight slots: the quote tint, three heading colours,
 /// bold and italic, inline code, two link slots, the strikethrough, the
-/// email view's sender/own/muted trio, the journal time, the done task's
-/// ink, and the hidden slot.
+/// email view's sender/own pair, the muted chrome (email dates and quotes,
+/// tags), the journal time, the done task's ink, and the hidden slot.
 pub(crate) const HIGHLIGHT_SLOTS: usize = 16;
 
 /// A later slot's style merges over an earlier one's, so the order below is
@@ -2941,7 +2941,8 @@ const STRIKETHROUGH_SLOT: usize = 9;
 
 const EMAIL_SENDER_SLOT: usize = 10;
 const EMAIL_OWN_SENDER_SLOT: usize = 11;
-const EMAIL_MUTED_SLOT: usize = 12;
+/// Muted chrome: the email view's dates and quotes, and `#tags` (V59 §5.2).
+const MUTED_SLOT: usize = 12;
 /// A journal entry's time, in the accent (V43 §7.3).
 const JOURNAL_TIME_SLOT: usize = 13;
 /// A ticked task's text, in the muted ink. Over every colour slot, so a
@@ -2969,7 +2970,7 @@ fn highlight_slot(kind: &SpanKind) -> Option<usize> {
         SpanKind::Strikethrough => Some(STRIKETHROUGH_SLOT),
         SpanKind::EmailSender(false) => Some(EMAIL_SENDER_SLOT),
         SpanKind::EmailSender(true) => Some(EMAIL_OWN_SENDER_SLOT),
-        SpanKind::EmailDate | SpanKind::EmailQuote => Some(EMAIL_MUTED_SLOT),
+        SpanKind::EmailDate | SpanKind::EmailQuote | SpanKind::Tag => Some(MUTED_SLOT),
         SpanKind::ImageBang => Some(HIDDEN_SLOT),
         SpanKind::JournalTime => Some(JOURNAL_TIME_SLOT),
         SpanKind::DoneTask | SpanKind::AgentNote => Some(DONE_TASK_SLOT),
@@ -3056,7 +3057,7 @@ fn slot_color(slot: usize, cx: &App) -> Hsla {
         WIKILINK_SLOT | LINK_SLOT => markdown_text::link_color(cx),
         EMAIL_SENDER_SLOT => sender_color(false, cx),
         EMAIL_OWN_SENDER_SLOT => sender_color(true, cx),
-        EMAIL_MUTED_SLOT | DONE_TASK_SLOT => colors.text_muted,
+        MUTED_SLOT | DONE_TASK_SLOT => colors.text_muted,
         HIDDEN_SLOT => colors.editor_background,
         JOURNAL_TIME_SLOT => colors.text_accent,
         _ => {
@@ -3395,6 +3396,31 @@ mod tests {
             "20:29 · I'm tired\n- [ ] 09:00 - 11:00 Misc\n ☑ 15:00 Call\nplain tail\n",
             "the cursor's line shows its source"
         );
+        assert_eq!(editor.read_with(&cx, |editor, cx| editor.text(cx)), note);
+    }
+
+    #[gpui::test]
+    async fn a_tag_takes_the_muted_slot(cx: &mut TestAppContext) {
+        let note = "Two glasses of wine #health/alcohol\n## Health #notatag\nplain tail\n";
+        let (editor, mut cx) = setup(cx, note).await;
+        move_cursor_to(&editor, 2, &mut cx);
+        editor.update_in(&mut cx, |editor, _, cx| {
+            let buffer_snapshot = editor.buffer().read(cx).snapshot(cx);
+            let muted: Vec<String> = editor
+                .text_highlights(HighlightKey::ThockMarkdownConceal(MUTED_SLOT), cx)
+                .map(|(_, ranges)| {
+                    ranges
+                        .iter()
+                        .map(|range| {
+                            let start = range.start.to_offset(&buffer_snapshot);
+                            let end = range.end.to_offset(&buffer_snapshot);
+                            note[start.0..end.0].to_string()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            assert_eq!(muted, vec!["#health/alcohol"]);
+        });
         assert_eq!(editor.read_with(&cx, |editor, cx| editor.text(cx)), note);
     }
 

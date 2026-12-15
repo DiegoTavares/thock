@@ -4,8 +4,11 @@
 //! fence tracking needed to leave code blocks alone is a simple line state
 //! machine; `markdown_text.rs` is the precedent for this shape of parser.
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
+
+use thock_sync_core::LineTag;
 
 use crate::reminders::ChipState;
 
@@ -87,6 +90,8 @@ pub enum SpanKind {
     AgentName(Arc<str>),
     /// A line of the agents' section, past its name, drawn muted (V58 §4.3).
     AgentNote,
+    /// A `#tag` (V59 §5.1), `#` included, drawn in the muted ink.
+    Tag,
 }
 
 /// A byte range of the scanned text and how it should display.
@@ -108,7 +113,17 @@ impl ConcealSpan {
 /// spans at all — half-typed text renders exactly as typed (C3).
 pub fn conceal_spans(text: &str) -> Vec<ConcealSpan> {
     let mut spans = Vec::new();
+    // Tags are read across the whole note, as the tag index reads them, so a
+    // `#word` inside a comment that spans lines is never drawn as a tag.
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let mut tags_by_start: HashMap<usize, Vec<LineTag>> = thock_sync_core::note_tags(text)
+        .into_iter()
+        .filter_map(|(line, tags)| Some((*line_starts.get(line)?, tags)))
+        .collect();
     each_content_line(text, |line_start, line| {
+        let tags = tags_by_start.remove(&line_start).unwrap_or_default();
         if is_thematic_break(line) {
             spans.push(ConcealSpan::new(
                 line_start..line_start + line.len(),
@@ -116,7 +131,7 @@ pub fn conceal_spans(text: &str) -> Vec<ConcealSpan> {
             ));
             return;
         }
-        scan_line(line, line_start, &mut spans);
+        scan_line(line, line_start, &tags, &mut spans);
     });
     spans
 }
@@ -632,7 +647,7 @@ fn atx_heading(line: &str) -> Option<(u8, usize, usize)> {
     Some((level as u8, indent, cursor))
 }
 
-fn scan_line(line: &str, line_start: usize, spans: &mut Vec<ConcealSpan>) {
+fn scan_line(line: &str, line_start: usize, tags: &[LineTag], spans: &mut Vec<ConcealSpan>) {
     if let Some(image) = image_line(line) {
         push_image_spans(&image, line, line_start, spans);
         return;
@@ -697,6 +712,13 @@ fn scan_line(line: &str, line_start: usize, spans: &mut Vec<ConcealSpan>) {
         spans.push(ConcealSpan::new(
             line_start + range.start..line_start + range.end,
             SpanKind::JournalTime,
+        ));
+    }
+
+    for tag in tags {
+        spans.push(ConcealSpan::new(
+            line_start + tag.range.start..line_start + tag.range.end,
+            SpanKind::Tag,
         ));
     }
 
@@ -1799,11 +1821,49 @@ mod tests {
 
     #[test]
     fn malformed_headings_are_left_alone() {
-        assert_eq!(spans("#tag"), vec![]);
+        assert_eq!(spans("#tag"), vec![(0..4, SpanKind::Tag)]);
         assert_eq!(spans("#"), vec![]);
         assert_eq!(spans("##   "), vec![]);
         assert_eq!(spans("####### seven"), vec![]);
         assert_eq!(spans("    # indented code"), vec![]);
+    }
+
+    #[test]
+    fn tags_are_coloured_where_the_shared_grammar_finds_them() {
+        assert_eq!(
+            slices("wine #health/alcohol, (#late)"),
+            vec![("#health/alcohol", SpanKind::Tag), ("#late", SpanKind::Tag)]
+        );
+        assert_eq!(
+            slices("- [ ] ate late #health"),
+            vec![
+                ("- ", SpanKind::Marker),
+                ("[ ]", SpanKind::Checkbox(false)),
+                ("#health", SpanKind::Tag),
+            ]
+        );
+        assert_eq!(
+            slices("## Health #health"),
+            vec![
+                ("## ", SpanKind::Marker),
+                ("Health #health", SpanKind::Heading(2))
+            ]
+        );
+        assert_eq!(slices("a#b #123 https://x.com/#a"), vec![]);
+        let code = slices("`#health` x");
+        assert!(
+            code.iter().all(|(_, kind)| *kind != SpanKind::Tag),
+            "{code:?}"
+        );
+        assert_eq!(spans("```\n#health\n```\n"), vec![]);
+        // Across lines, as the index reads the note.
+        assert_eq!(
+            slices("<!-- draft\n#hidden\n-->\nshown #here\n")
+                .into_iter()
+                .filter(|(_, kind)| *kind == SpanKind::Tag)
+                .collect::<Vec<_>>(),
+            vec![("#here", SpanKind::Tag)]
+        );
     }
 
     #[test]

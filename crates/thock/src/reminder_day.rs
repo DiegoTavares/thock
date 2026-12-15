@@ -61,6 +61,9 @@ pub struct DayReminder {
     /// mirrors are unticked. Otherwise a ticked mirror stays ticked: it is a
     /// copy tick the service carries to the home line (§5.3).
     pub reopened: bool,
+    /// The home line sits behind the health wall (a `## Health` section, a
+    /// walled note), so the mirror carries `#health` and stays behind it too.
+    pub walled: bool,
 }
 
 impl DayReminder {
@@ -87,7 +90,19 @@ impl DayReminder {
             status,
             previous_text: None,
             reopened: false,
+            walled: false,
         })
+    }
+
+    /// The mirror's words: a walled home line's mirror carries `#health`, so
+    /// the copy in another note stays behind the wall (V59 §10).
+    fn mirror_text(&self) -> String {
+        let text = mirror_text(&self.text);
+        if self.walled && !thock_bridge::carries_health_tag(&text) {
+            format!("{text} #health")
+        } else {
+            text
+        }
     }
 
     /// A reminder whose line is gone from every note.
@@ -100,6 +115,7 @@ impl DayReminder {
             status: DayStatus::Removed,
             previous_text: None,
             reopened: false,
+            walled: false,
         }
     }
 }
@@ -196,7 +212,7 @@ pub fn reconcile(
                 Placement::Day(time) => MirrorLine {
                     checked: false,
                     time,
-                    text: mirror_text(&reminder.text),
+                    text: reminder.mirror_text(),
                     mark: None,
                     carried: None,
                     note: note_link(&reminder.home).to_string(),
@@ -205,7 +221,7 @@ pub fn reconcile(
                 Placement::Carried(due) => MirrorLine {
                     checked: false,
                     time: None,
-                    text: mirror_text(&reminder.text),
+                    text: reminder.mirror_text(),
                     mark: None,
                     carried: Some(due),
                     note: note_link(&reminder.home).to_string(),
@@ -824,6 +840,7 @@ impl ReminderDaySync {
                 };
                 let remembered = self.memory.reminders.get(&reminder.id);
                 Some(DayReminder {
+                    walled: reminder.walled,
                     id: reminder.id.clone(),
                     home: reminder.home.clone(),
                     text: reminder.text.clone().unwrap_or_default(),
@@ -1096,6 +1113,7 @@ mod tests {
 
     fn open(id: &str, home: &str, text: &str, due: Due) -> DayReminder {
         DayReminder {
+            walled: false,
             id: id.to_string(),
             home: home.to_string(),
             text: text.to_string(),
@@ -1213,6 +1231,72 @@ mod tests {
     }
 
     #[test]
+    fn a_walled_home_line_mirrors_behind_the_wall() {
+        let note = "## Day planner\n";
+        let mut reminder = open(
+            "7d3e55a1c0f2",
+            "daily/2026-10-20.md",
+            "Ask about the migraine pills",
+            at(10, 21, 15, 0),
+        );
+        reminder.walled = true;
+        let (applied, _) = run(note, std::slice::from_ref(&reminder));
+        assert!(
+            applied.contains(
+                "- [ ] 15:00 Ask about the migraine pills #health · [[daily/2026-10-20]]"
+            ),
+            "{applied}"
+        );
+        assert!(!thock_bridge::HealthWall::note(&applied).contains("migraine"));
+        // A home line that already carries the tag isn't tagged twice.
+        let mut tagged = open(
+            "8e4f66b2d1a3",
+            "daily/2026-10-20.md",
+            "Refill the pills #health",
+            at(10, 21, 16, 0),
+        );
+        tagged.walled = true;
+        let (applied, _) = run(note, std::slice::from_ref(&tagged));
+        assert!(
+            applied.contains("- [ ] 16:00 Refill the pills #health · [[daily/2026-10-20]]"),
+            "{applied}"
+        );
+    }
+
+    #[test]
+    fn the_index_marks_a_home_line_in_a_health_section_walled() {
+        let settings = ReminderSettings::default();
+        let config = settings.reminder_config(&crate::vault::Vault {
+            root: std::path::PathBuf::from("/vault"),
+            config: crate::vault::VaultConfig::default(),
+        });
+        let index = "## Open\n- [[daily/2026-10-20]] <!--rem:7d3e55a1c0f2-->\n- [[projects/house]] <!--rem:a90c1377d02e-->\n";
+        let mut files = std::collections::HashMap::new();
+        files.insert(
+            "daily/2026-10-20.md".to_string(),
+            "## Health\n\n- Check-in: headache\n- Ask about the pills (@2026-10-21) <!--rem:7d3e55a1c0f2-->\n"
+                .to_string(),
+        );
+        files.insert(
+            "projects/house.md".to_string(),
+            "- Call the plumber (@2026-10-21) <!--rem:a90c1377d02e-->\n".to_string(),
+        );
+        let read =
+            crate::reminder_index::read_index("reminders.md", index, &files, &settings, &config);
+        let walled: Vec<(String, bool)> = read
+            .iter()
+            .map(|reminder| (reminder.home.clone(), reminder.walled))
+            .collect();
+        assert_eq!(
+            walled,
+            vec![
+                ("daily/2026-10-20.md".to_string(), true),
+                ("projects/house.md".to_string(), false),
+            ]
+        );
+    }
+
+    #[test]
     fn a_home_change_replaces_the_time_and_the_words() {
         let note = "## Day planner\n### Reminders\n\
                     - [ ] 14:30 Call the plumber · [[projects/house]] <!--rem:7d3e55a1c0f2-->\n";
@@ -1326,6 +1410,7 @@ mod tests {
         );
         closed.status = DayStatus::Closed;
         let dropped = DayReminder {
+            walled: false,
             due: None,
             status: DayStatus::Dropped,
             ..open(
@@ -1367,6 +1452,7 @@ mod tests {
         assert_eq!(applied, note, "a person's tick waits for the service");
 
         let reopened = DayReminder {
+            walled: false,
             reopened: true,
             ..still_open
         };
