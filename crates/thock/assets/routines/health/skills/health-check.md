@@ -18,10 +18,11 @@ when they started the ritual, don't ask again.
 
 ## 2. Read
 
-1. This month's timeline (`health/timeline/YYYY-MM.md`) and last month's: together they
-   hold the last 30 days. Read the last 30 days of sections.
+1. This month's timeline (`health/timeline/YYYY-MM.md`): its `## Latest exams` block first,
+   then, with last month's file, the last 30 days of sections.
 2. `health/medications.md`.
-3. The latest exam notes in `health/exams/` (the newest `date:` of each `kind:`).
+3. The note of any exam in `## Latest exams` whose markers matter to the question, for its
+   full table and its `## Lab notes`.
 
 Go further back only when the person asked about a longer stretch, or when a pattern you
 found needs it (a symptom that recurs every few weeks).
@@ -33,6 +34,8 @@ A few lines, in the person's language (the vault's `## Language`, if set):
 - what in the record could explain how they feel, the likeliest first, each with the dates
   it rests on (`2026-12-10`: alcohol and a late meal; `2026-12-09`–`2026-12-11`: under six
   hours asleep);
+- any exam value with its exam's date, as the conventions say (an old exam is background; a
+  row under `check:` or a `not checked` exam may be mistranscribed);
 - what is missing, when it matters (three `Check-in: none` days this week; no sleep data);
 - when the record can't tell, say so;
 - when something sounds like it needs a clinician, say so plainly.

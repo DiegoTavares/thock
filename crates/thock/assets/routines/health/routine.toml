@@ -80,9 +80,9 @@ writes  = ["daily/<today>.md (append under ## Health, only when asked)"]
 id      = "import-exam"
 name    = "Import Exam"
 file    = "routines/health/skills/import-exam.md"
-summary = "Transcribe the exam PDFs and photos you dropped in health/exams/ into notes."
+summary = "Transcribe the exam PDFs and photos you dropped in health/exams/ into notes, and check them against the originals."
 reads   = ["health/exams/**"]
-writes  = ["health/exams/<original name>.md (create, never overwrite)"]
+writes  = ["health/exams/*.md (create; change rows of an existing note only after the person's yes)"]
 
 [[skill]]
 id      = "setup-health"
