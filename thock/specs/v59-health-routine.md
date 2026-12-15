@@ -859,10 +859,11 @@ doesn't start before that.
 - [x] Check-in sheet, Today row, App Intent; `replace_section` and `append` fixtures (§11.2)
 - [x] HealthKit capability, authorization, import with cursor and dedup behind a protocol (§11.3)
 - [ ] Background delivery: observers on with the Routine and the Health sheet, a wake that imports,
-      syncs and always answers (§11.3); ThockKit tests pass, the wake on a real phone is owed
+      syncs and always answers (§11.3); ThockKit tests pass, in TestFlight build 30; the wake on a
+      real phone is owed
 - [x] Ask includes the conventions (§11.4)
 - [x] V33 §14 rows; `script/test` and `script/smoke` pass; TestFlight build uploaded (build 29,
-      2026-12-11)
+      2026-12-11; build 30, 2026-12-14, adds Health background delivery and the fixes found in use)
 
 **Found in use (2026-12-14)**
 
