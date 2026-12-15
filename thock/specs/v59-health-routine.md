@@ -1,6 +1,6 @@
 # Thock V59 - Health: a Routine that remembers how you felt, and why
 
-**Status:** Approved (2026-12-11); implementing
+**Status:** Shipped (2026-12-15): merged as #223, TestFlight build 30, by-hand checks passed
 **Owner:** Diego · **Date:** 2026-12-11
 **Companion docs:** `v7-dynamic-routines.md` (the Routine manifest), `v45-reminders.md` §5–§9 (the
 cross-file index this spec copies, and the notifier's clock) and §10.5 (interactive phone
@@ -866,9 +866,9 @@ doesn't start before that.
 - [x] Bedtime notification with its category and the 63 limit (§11.1)
 - [x] Check-in sheet, Today row, App Intent; `replace_section` and `append` fixtures (§11.2)
 - [x] HealthKit capability, authorization, import with cursor and dedup behind a protocol (§11.3)
-- [ ] Background delivery: observers on with the Routine and the Health sheet, a wake that imports,
-      syncs and always answers (§11.3); ThockKit tests pass, in TestFlight build 30; the wake on a
-      real phone is owed
+- [x] Background delivery: observers on with the Routine and the Health sheet, a wake that imports,
+      syncs and always answers (§11.3); ThockKit tests pass, in TestFlight build 30; the wake was
+      checked on a real phone (2026-12-15)
 - [x] Ask includes the conventions (§11.4)
 - [x] V33 §14 rows; `script/test` and `script/smoke` pass; TestFlight build uploaded (build 29,
       2026-12-11; build 30, 2026-12-14, adds Health background delivery and the fixes found in use)

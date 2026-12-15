@@ -1,6 +1,6 @@
 # Thock V60 - Exams an agent can trust and find
 
-**Status:** Implemented, in review
+**Status:** Shipped (2026-12-15): merged as #224, by-hand checks passed
 **Owner:** Diego · **Date:** 2026-12-14
 **Companion docs:** `v59-health-routine.md` §6.5 (the exam note), §7 (the health timeline), §9.1
 (`conventions.md`), §9.3 (Import Exam), §10 (the bridge wall)

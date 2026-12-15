@@ -615,6 +615,19 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   ticked task. Display-only; the Markdown and `note_today` are unchanged. Spec
   `specs/v58-agents-footer-log.md`. _(shipped 2026-12-07: merged as #217, by-hand checks passed)_
 
+- [x] **The Health Routine:** a bedtime check-in at the desk and on the phone writes a `## Health`
+  section in the daily note; the phone reads sleep, workouts and vitals from Apple Health into
+  `health/log/`, also while the app is closed; a `#health` tag marks any line about the body, and
+  Wrap adds it for you. A generated `health/timeline/` puts each day on a few lines, so an agent
+  in the vault can answer "why am I slow today?" from files. Agents reaching in over the bridge
+  see none of it. Spec `specs/v59-health-routine.md`. _(shipped 2026-12-15: merged as #223,
+  TestFlight build 30, by-hand checks passed)_
+
+- [x] **Exams an agent can trust and find:** Import Exam reads each report twice and asks before
+  it changes a row; the timeline marks a row whose flag disagrees with its range and a value that
+  sits on a limit, and opens the current month with the latest exam of each kind and its age.
+  Spec `specs/v60-exam-fidelity.md`. _(shipped 2026-12-15: merged as #224, by-hand checks passed)_
+
 ---
 
 _This is a starting point, not a spec. It exists to give designers and engineers a shared picture of the destination so we can argue productively about the route._
