@@ -1186,6 +1186,15 @@
     },
   },
   {
+    "context": "ThockWebPane",
+    "bindings": {
+      "j": "vim::MenuSelectNext",
+      "k": "vim::MenuSelectPrevious",
+      "g g": "menu::SelectFirst",
+      "shift-g": "menu::SelectLast",
+    },
+  },
+  {
     "context": "ThockInboxView && !filtering && !reader && !composing",
     "bindings": {
       "j": "vim::MenuSelectNext",
