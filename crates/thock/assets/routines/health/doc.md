@@ -66,8 +66,9 @@ flag, value and range don't agree, or next to a value with a unit and no range i
 where the other rows have one. `not checked` marks a note nobody has compared yet. If a row
 is right as written (a lab that flags a value inside its own range, or a row that simply has
 no range, like a sample volume), add the word `ok` to its `Flag` cell, on its own or after
-the flag (`ok`, `high ok`), and the timeline stops asking. The word must be `ok` exactly, in
-any case; `okay` doesn't count.
+the flag (`ok`, `high ok`), and the timeline stops asking. Keep only the flag and `ok` in the
+cell: the word must be `ok` exactly, in any case, and any other word beside it (`not ok`,
+`okay`) means the timeline keeps asking.
 
 Thock compares a value with its range only when both are plain numbers (`48`, `7.5`) and the
 range reads `75–250`, `<5`, `≤5`, `>60` or `≥60`. A value exactly on a strict bound (`60`

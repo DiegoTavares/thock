@@ -79,8 +79,10 @@ checked: 2026-10-20
   is then named `<date> <exam name>.md` instead of after the original. An original counts as
   imported when at least one note names it; Import Exam says how many reports it found in it.
   It writes every report's note before the second reading, so a run that stops part way leaves
-  notes with no `checked:`; checking one of them (§4.1) re-reads the original and imports a
-  report no note names.
+  an original named only by notes with no `checked:`. The next run opens every such original,
+  whether or not the person accepts the check (§4.1), and imports each report with no note of
+  its kind and date. A person who adds `checked:` by hand to the first note before that run
+  removes the sign, and a missing report is then left to their own check.
 
 ### 3.1 The range grammar
 
@@ -90,21 +92,22 @@ Anything outside this grammar is kept as text and never compared.
 - **Value:** a decimal number (`48`, `7.5`, `0.25`), with `.` as the decimal mark and no
   thousands separator. A leading `<` or `>` (`<0.5`), a sign (`-1.2`, so a negative value is
   never compared) or any other text (`negative`) is not a number.
-- **Range:** `a–b` (en dash, hyphen, em dash or ` to `, both ends inclusive), or one bound:
-  `<x`, `>x`, `≤x`, `≥x` (`<=`, `=<`, `>=` and `=>` read the same). A comma in a bound is read
-  only as a thousands separator: a first group of one to three digits not starting with `0`,
-  then groups of exactly three (`<100,000`, `1,000–4,000`). Any other comma (`5,9`, `0,4–4,0`,
-  `0,125`) may be a decimal comma, and the range is not read. A minus sign (`−5–5`) or spaces
-  between thousands (`1 000`) are not read either.
+- **Range:** `a–b` (en dash, hyphen, em dash or ` to ` in any case, both ends inclusive), or
+  one bound: `<x`, `>x`, `≤x`, `≥x` (`<=`, `=<`, `>=` and `=>` read the same). A comma in a
+  bound is read only as a thousands separator: a first group of one to three digits not
+  starting with `0`, then groups of exactly three (`<100,000`, `1,000–4,000`). Any other comma
+  (`5,9`, `0,4–4,0`, `0,125`) may be a decimal comma, and the range is not read. A minus sign
+  (`−5–5`) or spaces between thousands (`1 000`) are not read either.
 - What no rule can settle: `1,250` from a report that uses a decimal comma reads as 1250, and
   `1.000–2.000` meaning 1000–2000 reads as 1–2. Import Exam writes numbers with `.` and no
   separator, and lists a cell it can't tell (§4.1); a hand-written note has no such help.
 - **Outside:** a numeric value below `a` or above `b`, or failing a one-sided bound.
 - **At a limit:** a numeric value equal to `a` or `b`, or equal to the bound of `≤x` / `≥x`.
   Equality is on the written decimals (`30` equals `30.0`).
-- **Not comparable:** a value equal to a strict bound (`60` with `>60`, `3.5` with `<3.5`).
+- **On a strict bound:** a value equal to a strict bound (`60` with `>60`, `3.5` with `<3.5`).
   Labs print `>60` for "60 or more" as well as "above 60", so the value is neither outside
-  nor at a limit, and never doubtful by rule 1.
+  nor at a limit. It is at the edge or past it, never inside: only a flag on the inside
+  (`low` on `<x`, `high` on `>x`) makes it doubtful by rule 1.
 - A `\|` inside a cell is a pipe in that cell, as Markdown tables write it.
 
 ## 4. Checking the transcription
@@ -149,7 +152,9 @@ These rows are **doubtful**. Thock never changes the note; it says so where the 
 row that is right as written (a lab that flags inside its own range, or a row that simply has
 no range, like a sample volume) is silenced by the person adding the word `ok` to the row's
 `Flag` cell: `high ok` or `ok`. The word is matched in any case and apart from punctuation
-(`high, ok`, `high (ok)`); `okay` is not it. The timeline shows the flag without the word:
+(`high, ok`, `high (ok)`); `okay` is not it. It counts only alone or beside `low` or `high`:
+any other word with it (`not ok`) means the person wrote something else, and the row is
+judged as written. The timeline shows the flag without the word:
 `high ok` shows as `high:`, and `ok` alone shows no flag (so a row at a limit is still listed
 under `at limit:`).
 
@@ -160,7 +165,8 @@ under `at limit:`).
 The current month's file (and only it) opens with a block, after the title and before the first
 day. Between 00:00 and 04:00 on the 1st the check-in day's month and the calendar month (the one
 the quick link opens) are both current, and both files carry the block; at 04:00 the old month
-loses it.
+loses it. The timeline's one-minute look watches the calendar month as well as the check-in
+day, so the new month's file is written at midnight without waiting for another change.
 
 ```markdown
 ## Latest exams
