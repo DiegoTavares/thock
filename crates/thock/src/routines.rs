@@ -1063,30 +1063,49 @@ fn write_pending(vault_root: &Path, relative: &str, pending: &Path, packaged: &s
     write_lock_at(&lock_path, &lock)
 }
 
-/// The rituals that carry the Health Routine's steps, each with the words
-/// that show a vault's copy already has them: Wrap tags the day's lines,
-/// Week Review writes `### Health`, Reflect and Rebuild Memory keep health and
-/// the health tag out of `memory/`.
-pub const HEALTH_RITUALS: [(&str, &str); 4] = [
+/// What shows that a vault's copy of a ritual already has its health step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthStep {
+    /// A heading line containing these words.
+    Heading(&'static str),
+    /// These words anywhere, read across line wrapping.
+    Words(&'static str),
+}
+
+/// The rituals that carry the Health Routine's steps, each with what shows a
+/// vault's copy already has them: Wrap tags the day's lines, Week Review
+/// writes `### Health`, Reflect and Rebuild Memory keep health and the health
+/// tag out of `memory/`.
+pub const HEALTH_RITUALS: [(&str, HealthStep); 4] = [
     (
         "routines/timeline/skills/wrap-today.md",
-        "Tag the day's health lines",
+        HealthStep::Heading("Tag the day's health lines"),
     ),
-    ("routines/timeline/skills/week-review.md", "### Health"),
+    (
+        "routines/timeline/skills/week-review.md",
+        HealthStep::Words("Add a short `### Health` paragraph"),
+    ),
     (
         crate::memory::REFLECT_SKILL_PATH,
-        "No health tag in memory, ever",
+        HealthStep::Words("No health tag in memory, ever"),
     ),
     (
         crate::memory::REBUILD_MEMORY_SKILL_PATH,
-        "No health tag in memory, ever",
+        HealthStep::Words("No health tag in memory, ever"),
     ),
 ];
 
-/// Whether `text` holds `marker`, read across line wrapping.
-fn has_health_step(text: &str, marker: &str) -> bool {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    flat.contains(marker)
+fn has_health_step(text: &str, step: HealthStep) -> bool {
+    match step {
+        HealthStep::Heading(words) => text
+            .lines()
+            .any(|line| line.trim_start().starts_with('#') && line.contains(words)),
+        HealthStep::Words(words) => text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .contains(words),
+    }
 }
 
 /// Offers the shipped version of each of `HEALTH_RITUALS` again, through the
@@ -1720,9 +1739,29 @@ pub fn materialize_routine(vault_root: &Path, routine: &CatalogRoutine) -> Resul
     Ok(())
 }
 
+/// Health was added, but offering the rituals that carry its steps failed
+/// (V59 §8.3). The Routine is on; only the offer needs the person's attention.
+#[derive(Debug)]
+pub struct HealthRitualsNotOffered(anyhow::Error);
+
+impl std::fmt::Display for HealthRitualsNotOffered {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "Health is on, but Thock couldn't offer the rituals that use it: {:#}",
+            self.0
+        )
+    }
+}
+
+impl std::error::Error for HealthRitualsNotOffered {}
+
 /// Materializes a catalog Routine and registers it (enabled) in the vault
-/// config. Registration happens last, so a failed install never leaves a
-/// registered-but-missing Routine behind. For Routines that ship an
+/// config. Registration comes after the files, so a failed install never
+/// leaves a registered-but-missing Routine behind. Enabling Health then
+/// offers the rituals that carry its steps (`offer_health_rituals`); that
+/// runs after registration, so a failure there leaves Health on and returns
+/// `HealthRitualsNotOffered` with the cause. For Routines that ship an
 /// onboarding ritual, only a genuinely new registry entry (first install, or
 /// a re-add after full removal) enters the onboarding flow as `pending`:
 /// re-enabling, reinstalling files, and pre-V5/scaffolded entries never
@@ -1750,11 +1789,8 @@ pub fn install_routine(vault_root: &Path, routine_id: &str) -> Result<()> {
             installed.push(entry);
         }
     })?;
-    // After registering, so a vault whose locks can't be read still gets
-    // Health; the error reaches the person all the same.
     if routine_id == HEALTH_ROUTINE_ID {
-        offer_health_rituals(vault_root)
-            .context("Health is on, but Thock couldn't offer the rituals it needs")?;
+        offer_health_rituals(vault_root).map_err(HealthRitualsNotOffered)?;
     }
     Ok(())
 }
@@ -3633,6 +3669,52 @@ summary = "Line one\nline two"
     }
 
     #[test]
+    fn a_failed_offer_still_leaves_health_on() {
+        let dir = tempfile::tempdir().unwrap();
+        scaffold_vault(dir.path()).unwrap();
+        fs::write(core_files_lock_path(dir.path()), "not = [a lock").unwrap();
+
+        let error = install_routine(dir.path(), HEALTH_ROUTINE_ID).unwrap_err();
+        let not_offered = error
+            .downcast_ref::<HealthRitualsNotOffered>()
+            .expect("the offer's own error");
+        let message = not_offered.to_string();
+        assert!(message.starts_with("Health is on, but"), "{message}");
+        assert!(message.contains("core-files.lock"), "the cause: {message}");
+        let vault = detect(dir.path());
+        assert!(
+            vault
+                .config
+                .routines
+                .installed
+                .iter()
+                .any(|entry| entry.id == HEALTH_ROUTINE_ID && entry.enabled)
+        );
+    }
+
+    #[test]
+    fn a_health_step_counts_only_where_the_ritual_puts_it() {
+        let wrap = HealthStep::Heading("Tag the day's health lines");
+        assert!(has_health_step(
+            "# Wrap\n\n## 6. Tag the day's health lines (only if …)\n",
+            wrap
+        ));
+        assert!(!has_health_step(
+            "# Wrap\n\nOne day I'll Tag the day's health lines here.\n",
+            wrap
+        ));
+        let review = HealthStep::Words("Add a short `### Health` paragraph");
+        assert!(!has_health_step(
+            "# Week Review\n\n### Health & fitness\n\nMy own section.\n",
+            review
+        ));
+        assert!(has_health_step(
+            "Add a short\n`### Health` paragraph last.",
+            review
+        ));
+    }
+
+    #[test]
     fn set_up_health_recognises_the_wrap_that_tags() {
         let setup = include_str!("../assets/routines/health/skills/setup-health.md");
         let marker = "Tag the day's health lines";
@@ -3641,8 +3723,9 @@ summary = "Line one\nline two"
         let flat = setup.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(flat.contains("look for `.thock/pending/routines/timeline/skills/wrap-today.md`"));
         assert!(flat.contains(
-            "When it doesn't, say that turning the Health Routine off and on again offers the new \
-             Wrap under **rituals to update**."
+            "When it doesn't, and `.thock/config.toml` lists the `timeline` Routine as enabled, \
+             say that turning the Health Routine off and on again offers the new Wrap under \
+             **rituals to update**. When Timeline isn't enabled, say nothing more"
         ));
         assert!(
             TIMELINE_WRAP_TODAY_SKILL
@@ -3650,7 +3733,10 @@ summary = "Line one\nline two"
                 .any(|line| line.starts_with("## ") && line.contains(marker)),
             "Set Up Health looks for a heading Wrap Today has"
         );
-        assert!(HEALTH_RITUALS.contains(&("routines/timeline/skills/wrap-today.md", marker)));
+        assert!(HEALTH_RITUALS.contains(&(
+            "routines/timeline/skills/wrap-today.md",
+            HealthStep::Heading(marker)
+        )));
     }
 
     #[test]

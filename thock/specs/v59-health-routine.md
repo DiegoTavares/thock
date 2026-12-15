@@ -459,16 +459,19 @@ declined version again (V29 decision 4 now names this exception). So enabling th
 (first install or re-enable) calls `offer_health_rituals`, which re-offers the shipped Wrap Today,
 Week Review, Reflect and Rebuild Memory through the same pending folder when the vault's copy
 lacks its health step, ignoring the updates lock for that one pass. Each ritual has a marker:
-Wrap's `Tag the day's health lines` heading, Week Review's `### Health`, and Reflect's and Rebuild
-Memory's **No health tag in memory, ever** (read across line wrapping). A copy that has its
+a heading line containing `Tag the day's health lines` for Wrap, the words "Add a short
+`### Health` paragraph" for Week Review (so a person's own `### Health & fitness` heading doesn't
+count), and **No health tag in memory, ever** for Reflect and Rebuild Memory (words are read
+across line wrapping). A copy that has its
 marker, merged earlier or written by hand, is left alone, so enabling again doesn't ask again. An
 untouched older copy is replaced in place; an edited one is only staged; a ritual missing from
 the vault is left to its Routine; Wrap and Week Review are offered only while Timeline is
 enabled. The offer runs after Health is registered, so a lock it can't read leaves Health on
-and shows the error. Set Up Health then reads the vault's `wrap-today.md` and, when it has no
+and shows "Health is on, but Thock couldn't offer the rituals that use it" with the cause. Set Up Health then reads the vault's `wrap-today.md` and, when it has no
 "Tag the day's health lines" heading, tells the person in one sentence that Wrap won't tag yet.
 When `.thock/pending/routines/timeline/skills/wrap-today.md` exists it points at **rituals to
-update** in the rail; when it doesn't, it says that turning Health off and on offers the new Wrap.
+update** in the rail; when it doesn't, and Timeline is enabled, it says that turning Health off
+and on offers the new Wrap. With Timeline off it says nothing more, since nothing would be offered.
 
 ### 8.4 The bedtime prompt
 

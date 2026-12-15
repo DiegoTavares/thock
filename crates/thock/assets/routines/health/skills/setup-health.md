@@ -3,7 +3,7 @@
 Three questions, then the two files the check-in reads.
 
 **Reads:** `health/check-in.md`, `health/medications.md`, `routines/timeline/skills/wrap-today.md`,
-`.thock/pending/routines/timeline/skills/wrap-today.md`.
+`.thock/pending/routines/timeline/skills/wrap-today.md`, `.thock/config.toml`.
 **Writes:** `health/check-in.md`, `health/medications.md`.
 
 Ask one question at a time with the `ask` tool, and wait for the answer.
@@ -74,7 +74,8 @@ changed their Wrap before it learned to. Tell them so in one sentence, then look
 - When it exists, say that the new version is waiting as **rituals to update** at the bottom of
   the Routines rail: running it (`thock: update rituals`) merges the health step into their Wrap
   and keeps their changes.
-- When it doesn't, say that turning the Health Routine off and on again offers the new Wrap
-  under **rituals to update**.
+- When it doesn't, and `.thock/config.toml` lists the `timeline` Routine as enabled, say that
+  turning the Health Routine off and on again offers the new Wrap under **rituals to update**.
+  When Timeline isn't enabled, say nothing more: Thock offers its rituals only while it is on.
 
 If `wrap-today.md` is missing, or already has the heading, say nothing about it.

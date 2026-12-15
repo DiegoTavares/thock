@@ -1603,10 +1603,20 @@ impl RoutinesPanel {
                     Ok(())
                 }
                 Err(error) => {
+                    let added = error
+                        .downcast_ref::<routines::HealthRitualsNotOffered>()
+                        .is_some();
+                    if added {
+                        this.update(cx, |this, cx| this.refresh_vault_status(cx))
+                            .log_err();
+                    }
+                    let message = if added {
+                        error.to_string()
+                    } else {
+                        format!("Couldn't add the Routine: {error}")
+                    };
                     workspace
-                        .update(cx, |workspace, cx| {
-                            workspace.show_error(format!("Couldn't add the Routine: {error}"), cx);
-                        })
+                        .update(cx, |workspace, cx| workspace.show_error(message, cx))
                         .log_err();
                     Err(error)
                 }
