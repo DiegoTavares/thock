@@ -156,13 +156,13 @@ public final class HealthDelivery {
     /// the last launch left them on, so a wake that launched the app finds
     /// its observer. `update` then confirms or undoes it once the notebook
     /// is open. Before the phone's first unlock the remembered answer can't
-    /// be read (`protectedDataAvailable` false), so the queries start
-    /// anyway: a wake on a phone that shouldn't observe imports nothing,
-    /// and the next `update` with an open notebook stops them.
+    /// be read (protected data unavailable and nothing under the key; a
+    /// phone that decided once has a yes or a no there), so the queries
+    /// start anyway: a wake on a phone that shouldn't observe imports
+    /// nothing, and the next `update` with an open notebook stops them.
     public func resumeAtLaunch(protectedDataAvailable: Bool = true) {
-        guard source.isAvailable, !queriesRunning,
-              !protectedDataAvailable || defaults.bool(forKey: Self.rememberedKey)
-        else { return }
+        let unreadable = !protectedDataAvailable && defaults.object(forKey: Self.rememberedKey) == nil
+        guard source.isAvailable, !queriesRunning, unreadable || defaults.bool(forKey: Self.rememberedKey) else { return }
         startQueries()
     }
 
@@ -270,6 +270,9 @@ public enum HealthRecords {
     /// A day's vitals are read this long after it ended, so the watch's last
     /// hours are in. A day that still grows after that gets a new line.
     static let vitalsSettleTime: TimeInterval = 2 * 60 * 60
+    /// How far past the phone's clock a session may end and still be
+    /// written: a watch a minute ahead, not a bedtime some app planned.
+    static let clockTolerance: TimeInterval = 5 * 60
 
     /// Where the import reads from: a day before the cursor's day, so a
     /// sample HealthKit received late still comes in (the markers keep it
@@ -285,11 +288,12 @@ public enum HealthRecords {
     /// the session with the most sleep. Dated by the wake day. A night a
     /// watch is still handing over is written as it stands; the import that
     /// sees the rest writes a corrected line under the same marker (§6.4).
-    /// The exception is a session that began and ended on the same day less
-    /// than `sessionGap` ago: the start of a night that may still run past
-    /// midnight, which would move it to the next day and leave the short
-    /// line as this day's night for good. A morning night began the day
-    /// before, so it is written at once; a nap an hour after it ends.
+    /// The exception is a session that began after noon and ended the same
+    /// day less than `sessionGap` ago: the start of a night that may still
+    /// run past midnight, which would move it to the next day and leave the
+    /// short line as this day's night for good. A night that began after
+    /// midnight, a morning nap and a day sleeper's day are written at once;
+    /// an afternoon nap an hour after it ends.
     public static func nights(_ samples: [SleepSample], windowStart: Date, now: Date, calendar: Calendar) -> [ImportedRecord] {
         let sorted = samples.filter { $0.end > $0.start }.sorted { $0.start < $1.start }
         var sessions: [[SleepSample]] = []
@@ -307,12 +311,11 @@ public enum HealthRecords {
         var best: [VaultDay: (asleep: TimeInterval, record: ImportedRecord)] = [:]
         for session in sessions {
             guard let start = session.map(\.start).min(), let end = session.map(\.end).max(),
-                  end >= windowStart
+                  end >= windowStart, end.timeIntervalSince(now) <= clockTolerance
             else { continue }
-            // The start of a night that may still cross midnight waits. Its
-            // end isn't checked against `now`: a phone clock a minute behind
-            // the watch's still writes the night.
-            if calendar.isDate(start, inSameDayAs: end), now.timeIntervalSince(end) < sessionGap {
+            // The start of a night that may still cross midnight waits.
+            if calendar.isDate(start, inSameDayAs: end), calendar.component(.hour, from: start) >= 12,
+               now.timeIntervalSince(end) < sessionGap {
                 continue
             }
             let asleepStages: Set<SleepSample.Stage> = [.asleep, .core, .deep, .rem]

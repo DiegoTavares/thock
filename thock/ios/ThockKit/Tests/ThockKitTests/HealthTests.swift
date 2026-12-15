@@ -616,6 +616,38 @@ final class HealthTests: XCTestCase {
         XCTAssertTrue(logLines(session).contains("- 2026-12-12 sleep 14:00–14:40 asleep 0h40 <!--hk:sleep:2026-12-12-->"))
     }
 
+    /// Whether one import at `now` writes a night for `day` from one session.
+    func writesNight(_ start: String, _ end: String, at now: String, day: String) async throws -> Bool {
+        let source = FakeHealthSource()
+        source.sleepSamples = [SleepSample(start: at(start), end: at(end), stage: .asleep)]
+        let session = try vault([:])
+        session.noteHealthAsked()
+        try await session.importHealth(from: source, now: at(now))
+        return logLines(session).contains { $0.contains("<!--hk:sleep:\(day)-->") }
+    }
+
+    func testOnlyASessionThatBeganAfterNoonWaitsForMidnight() async throws {
+        let afterMidnight = try await writesNight("2026-12-11 00:40", "2026-12-11 07:10", at: "2026-12-11 07:12", day: "2026-12-11")
+        XCTAssertTrue(afterMidnight, "a night that began after midnight, at the wake two minutes after it ended")
+        let evening = try await writesNight("2026-12-10 22:30", "2026-12-10 22:55", at: "2026-12-10 23:00", day: "2026-12-10")
+        XCTAssertFalse(evening, "the bedtime check-in")
+        let earlySleeper = try await writesNight("2026-12-10 20:30", "2026-12-10 20:55", at: "2026-12-10 21:00", day: "2026-12-10")
+        XCTAssertFalse(earlySleeper, "an early sleeper's first half hour")
+        let afternoonNap = try await writesNight("2026-12-12 14:00", "2026-12-12 14:40", at: "2026-12-12 15:00", day: "2026-12-12")
+        XCTAssertFalse(afternoonNap, "an afternoon nap waits an hour")
+        let morningNap = try await writesNight("2026-12-12 09:00", "2026-12-12 09:40", at: "2026-12-12 09:45", day: "2026-12-12")
+        XCTAssertTrue(morningNap, "a morning nap can't reach the next midnight")
+        let daySleeper = try await writesNight("2026-12-12 08:00", "2026-12-12 16:00", at: "2026-12-12 16:02", day: "2026-12-12")
+        XCTAssertTrue(daySleeper, "a day sleeper's day")
+    }
+
+    func testASessionEndingWellAfterTheClockIsNotWritten() async throws {
+        let planned = try await writesNight("2026-12-10 23:00", "2026-12-11 07:00", at: "2026-12-10 23:05", day: "2026-12-11")
+        XCTAssertFalse(planned, "a bedtime some app planned into Health")
+        let watchAhead = try await writesNight("2026-12-10 23:00", "2026-12-11 07:00", at: "2026-12-11 06:58", day: "2026-12-11")
+        XCTAssertTrue(watchAhead, "a watch two minutes ahead")
+    }
+
     func testANightThatWentOnIsWrittenAgainWithTheSameMarker() async throws {
         let source = FakeHealthSource()
         source.sleepSamples = [SleepSample(start: at("2026-12-10 23:00"), end: at("2026-12-11 02:50"), stage: .core)]
@@ -921,12 +953,18 @@ final class HealthTests: XCTestCase {
         fourth.resumeAtLaunch()
         XCTAssertFalse(source.isObserving, "and not started at the launch after")
 
-        // Before the first unlock the remembered answer can't be read: the
-        // queries start anyway, and an open notebook undoes them later.
-        let locked = HealthDelivery(source: source, defaults: defaults) {}
-        locked.resumeAtLaunch(protectedDataAvailable: false)
+        // Locked after the first unlock: the stored no still reads.
+        let lockedLater = HealthDelivery(source: source, defaults: defaults) {}
+        lockedLater.resumeAtLaunch(protectedDataAvailable: false)
+        XCTAssertFalse(source.isObserving, "locked, stored no: not started")
+
+        // Before the first unlock the remembered answer can't be read (the
+        // defaults answer as if empty): the queries start anyway, and an open
+        // notebook undoes them later.
+        let beforeFirstUnlock = HealthDelivery(source: source, defaults: try freshDefaults()) {}
+        beforeFirstUnlock.resumeAtLaunch(protectedDataAvailable: false)
         XCTAssertTrue(source.isObserving)
-        await locked.update(for: .open(off))
+        await beforeFirstUnlock.update(for: .open(off))
         XCTAssertFalse(source.isObserving)
     }
 
