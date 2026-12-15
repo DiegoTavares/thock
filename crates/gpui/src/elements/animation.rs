@@ -167,6 +167,8 @@ impl<E: IntoElement + 'static> Element for AnimationElement<E> {
                 };
                 (animation_ix, delta, true)
             } else {
+                // The chain can be shorter than on the render that handed off to this index.
+                state.animation_ix = state.animation_ix.min(self.animations.len() - 1);
                 let animation_ix = state.animation_ix;
 
                 let mut delta = state.start.elapsed().as_secs_f32()
@@ -371,6 +373,60 @@ mod tests {
             assert_eq!(simulate_next_frame(&window, cx), 1);
             assert_eq!(rendered_deltas.borrow().len(), expected_frames);
         }
+    }
+
+    #[gpui::test]
+    fn test_chain_can_get_shorter_after_a_hand_off(cx: &mut TestAppContext) {
+        struct ChainView {
+            animations: Vec<Animation>,
+            rendered: Rc<RefCell<Vec<(usize, f32)>>>,
+        }
+
+        impl Render for ChainView {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let rendered = self.rendered.clone();
+                div().size_full().child(div().with_animations(
+                    "chain",
+                    self.animations.clone(),
+                    move |this, animation_ix, delta| {
+                        rendered.borrow_mut().push((animation_ix, delta));
+                        this
+                    },
+                ))
+            }
+        }
+
+        // Animations here run on wall-clock time, so the first one is short enough to have
+        // finished by the next frame, handing off to the second.
+        let chain = vec![
+            Animation::new(Duration::from_nanos(1)),
+            Animation::new(Duration::from_secs(3600)),
+        ];
+        let rendered = Rc::new(RefCell::new(Vec::new()));
+        let window = cx.open_window(size(px(100.), px(100.)), {
+            let rendered = rendered.clone();
+            move |_, _| ChainView {
+                animations: chain,
+                rendered,
+            }
+        });
+        cx.run_until_parked();
+        std::thread::sleep(Duration::from_millis(1));
+        window
+            .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+
+        window
+            .update(cx, |view, _, cx| {
+                view.animations = vec![Animation::new(Duration::from_secs(3600))];
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let (animation_ix, delta) = *rendered.borrow().last().unwrap();
+        assert_eq!(animation_ix, 0);
+        assert!(delta < 1.0);
     }
 
     #[gpui::test]
