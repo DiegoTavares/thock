@@ -115,9 +115,21 @@ impl ExamRow {
             .join(" ")
     }
 
+    /// The cell holds `ok`, alone or beside `low` or `high`. Any other word
+    /// with it (`not ok`) means the person wrote something else.
     fn is_ok(&self) -> bool {
-        self.flag_words()
-            .any(|word| word.eq_ignore_ascii_case("ok"))
+        let mut has_ok = false;
+        let mut others = 0;
+        for word in self.flag_words() {
+            if word.eq_ignore_ascii_case("ok") {
+                has_ok = true;
+            } else if word.eq_ignore_ascii_case("low") || word.eq_ignore_ascii_case("high") {
+                others += 1;
+            } else {
+                return false;
+            }
+        }
+        has_ok && others <= 1
     }
 
     fn flag_words(&self) -> impl Iterator<Item = &str> {
@@ -248,13 +260,19 @@ fn check_rows(rows: &mut [ExamRow]) {
         };
         let flag = row.shown_flag();
         let flagged = flag.eq_ignore_ascii_case("low") || flag.eq_ignore_ascii_case("high");
-        let comparison = Range::parse(&row.range).and_then(|range| range.compare(&value));
+        let comparison = Range::parse(&row.range).map(|range| range.compare(&value));
         let flag_disagrees =
             comparison.is_some_and(
                 |comparison| match (comparison, flag.to_lowercase().as_str()) {
                     (Comparison::Low, "low") | (Comparison::High, "high") => false,
                     (Comparison::Low | Comparison::High, _) => flag.is_empty() || flagged,
                     (Comparison::Inside | Comparison::AtLimit, _) => flagged,
+                    // On `<x` the value is at its edge or above it, never
+                    // below; on `>x` the reverse.
+                    (Comparison::OnStrictUpper, "low") | (Comparison::OnStrictLower, "high") => {
+                        true
+                    }
+                    (Comparison::OnStrictUpper | Comparison::OnStrictLower, _) => false,
                 },
             );
         let missing_range = most_have_a_range && !row.unit.is_empty() && row.range.is_empty();
@@ -337,6 +355,11 @@ enum Comparison {
     Inside,
     AtLimit,
     High,
+    /// Equal to `x` in `<x`: labs print `<5` for "below 5" and for "5 or
+    /// less", so the value is at the edge or above it, never below.
+    OnStrictUpper,
+    /// Equal to `x` in `>x`, the mirror of [`Comparison::OnStrictUpper`].
+    OnStrictLower,
 }
 
 /// The dashes a range is split on: en dash, hyphen, em dash.
@@ -366,17 +389,15 @@ impl Range {
         }
         let (low, high) = text
             .split_once(RANGE_DASHES)
-            .or_else(|| text.split_once(" to "))?;
+            .or_else(|| split_on_to(text))?;
         let (low, high) = (Decimal::parse_bound(low)?, Decimal::parse_bound(high)?);
         (low < high).then_some(Self::Between(low, high))
     }
 
-    /// Where `value` sits, or `None` when it equals a strict bound: labs
-    /// print `>60` for "60 or more" as well as "above 60", so that value
-    /// can't be told either way.
-    fn compare(&self, value: &Decimal) -> Option<Comparison> {
+    /// Where `value` sits.
+    fn compare(&self, value: &Decimal) -> Comparison {
         use std::cmp::Ordering;
-        Some(match self {
+        match self {
             Self::Between(low, _) if value < low => Comparison::Low,
             Self::Between(_, high) if value > high => Comparison::High,
             Self::Between(low, high) if value == low || value == high => Comparison::AtLimit,
@@ -384,17 +405,24 @@ impl Range {
             Self::Below { bound, inclusive } => match (value.cmp(bound), inclusive) {
                 (Ordering::Less, _) => Comparison::Inside,
                 (Ordering::Equal, true) => Comparison::AtLimit,
-                (Ordering::Equal, false) => return None,
+                (Ordering::Equal, false) => Comparison::OnStrictUpper,
                 (Ordering::Greater, _) => Comparison::High,
             },
             Self::Above { bound, inclusive } => match (value.cmp(bound), inclusive) {
                 (Ordering::Greater, _) => Comparison::Inside,
                 (Ordering::Equal, true) => Comparison::AtLimit,
-                (Ordering::Equal, false) => return None,
+                (Ordering::Equal, false) => Comparison::OnStrictLower,
                 (Ordering::Less, _) => Comparison::Low,
             },
-        })
+        }
     }
+}
+
+/// `5 to 10`, `5 TO 10` → (`5`, `10`).
+fn split_on_to(text: &str) -> Option<(&str, &str)> {
+    // ASCII lowercasing keeps every byte offset, so the index fits `text`.
+    let index = text.to_ascii_lowercase().find(" to ")?;
+    Some((text.get(..index)?, text.get(index + " to ".len()..)?))
 }
 
 /// The cells of a `| a | b |` table row, trimmed. `\|` is a pipe inside a
@@ -1018,8 +1046,8 @@ pub struct HealthTimeline {
     running_rebuild_waiters: Vec<oneshot::Sender<Result<(), SharedString>>>,
     batch_task: Option<Task<()>>,
     day_task: Option<Task<()>>,
-    /// The check-in day the last render was for.
-    rendered_for: Option<NaiveDate>,
+    /// The check-in day and calendar month the last render was for.
+    rendered_for: Option<(NaiveDate, String)>,
     /// Month files written, for tests.
     #[cfg(test)]
     writes: usize,
@@ -1428,11 +1456,13 @@ impl HealthTimeline {
     }
 
     /// Renders again when the check-in day turns, so yesterday's empty day
-    /// shows as `Check-in: none`. A one-minute look rather than one timer
-    /// to 04:00, so a laptop that sleeps through it catches up on waking.
+    /// shows as `Check-in: none`, and when the calendar month turns at
+    /// midnight on the 1st, so the quick link's new month file exists with
+    /// the latest exams. A one-minute look rather than one timer to 04:00,
+    /// so a laptop that sleeps through it catches up on waking.
     fn schedule_day_change(&mut self, now: NaiveDateTime, cx: &mut Context<Self>) {
-        let rendered_for = check_in_day(now);
-        if self.day_task.is_some() && self.rendered_for == Some(rendered_for) {
+        let rendered_for = render_moment(now);
+        if self.day_task.is_some() && self.rendered_for.as_ref() == Some(&rendered_for) {
             return;
         }
         self.rendered_for = Some(rendered_for);
@@ -1440,8 +1470,8 @@ impl HealthTimeline {
             loop {
                 cx.background_executor().timer(DAY_CHECK_INTERVAL).await;
                 let turned = this.update(cx, |this, cx| {
-                    let today = check_in_day(ReminderClock::global(cx).now());
-                    if this.rendered_for != Some(today) {
+                    let today = render_moment(ReminderClock::global(cx).now());
+                    if this.rendered_for.as_ref() != Some(&today) {
                         this.rendered_for = Some(today);
                         this.render = true;
                         this.schedule(cx);
@@ -1501,6 +1531,12 @@ fn is_person_note(path: &str) -> bool {
 }
 
 /// Whether the vault-relative `path` feeds the timeline.
+/// What a render depends on in the time: the check-in day and the calendar
+/// month.
+fn render_moment(now: NaiveDateTime) -> (NaiveDate, String) {
+    (check_in_day(now), now.date().format("%Y-%m").to_string())
+}
+
 fn is_source(path: &str, daily: &DailyNotes) -> bool {
     if !tag_service::is_tag_note(path) {
         return false;
@@ -2036,6 +2072,8 @@ mod tests {
             ("1,000.5–2,000", between("1000.5", "2000")),
             ("5—10", between("5", "10")),
             ("5 to 10", between("5", "10")),
+            ("5 TO 10", between("5", "10")),
+            ("5 To 10", between("5", "10")),
             ("=<5", below("5", true)),
             ("=>60", above("60", true)),
         ] {
@@ -2068,22 +2106,22 @@ mod tests {
 
         let compare =
             |range: &str, value: &str| Range::parse(range).unwrap().compare(&number(value));
-        assert_eq!(compare("30–400", "29.9"), Some(Comparison::Low));
-        assert_eq!(compare("30–400", "30.0"), Some(Comparison::AtLimit));
-        assert_eq!(compare("30–400", "110"), Some(Comparison::Inside));
-        assert_eq!(compare("30–400", "400"), Some(Comparison::AtLimit));
-        assert_eq!(compare("30–400", "401"), Some(Comparison::High));
-        assert_eq!(compare("<5", "4.9"), Some(Comparison::Inside));
-        assert_eq!(compare("<5", "5.1"), Some(Comparison::High));
-        assert_eq!(compare("≤5", "5"), Some(Comparison::AtLimit));
-        assert_eq!(compare("≤5", "5.1"), Some(Comparison::High));
-        assert_eq!(compare(">60", "59"), Some(Comparison::Low));
-        assert_eq!(compare("≥60", "60"), Some(Comparison::AtLimit));
-        assert_eq!(compare("≥60", "61"), Some(Comparison::Inside));
+        assert_eq!(compare("30–400", "29.9"), Comparison::Low);
+        assert_eq!(compare("30–400", "30.0"), Comparison::AtLimit);
+        assert_eq!(compare("30–400", "110"), Comparison::Inside);
+        assert_eq!(compare("30–400", "400"), Comparison::AtLimit);
+        assert_eq!(compare("30–400", "401"), Comparison::High);
+        assert_eq!(compare("<5", "4.9"), Comparison::Inside);
+        assert_eq!(compare("<5", "5.1"), Comparison::High);
+        assert_eq!(compare("≤5", "5"), Comparison::AtLimit);
+        assert_eq!(compare("≤5", "5.1"), Comparison::High);
+        assert_eq!(compare(">60", "59"), Comparison::Low);
+        assert_eq!(compare("≥60", "60"), Comparison::AtLimit);
+        assert_eq!(compare("≥60", "61"), Comparison::Inside);
         // Labs print `>60` for "60 or more" too: a value equal to a strict
-        // bound can't be told either way.
-        assert_eq!(compare("<5", "5"), None);
-        assert_eq!(compare(">60", "60.0"), None);
+        // bound is at its edge or past it, never on the inside.
+        assert_eq!(compare("<5", "5"), Comparison::OnStrictUpper);
+        assert_eq!(compare(">60", "60.0"), Comparison::OnStrictLower);
     }
 
     #[test]
@@ -2105,6 +2143,9 @@ mod tests {
                 "| Words | negative | | negative | |",
                 "| On a strict bound | 60 | mL/min | >60 | |",
                 "| Flagged on a strict bound | 3.5 | mmol/L | <3.5 | high |",
+                "| Low on a strict upper bound | 5 | u | <5 | low |",
+                "| High on a strict lower bound | 60 | mL/min | >60 | high |",
+                "| Low on a strict lower bound | 60 | mL/min | >60 | low |",
                 "| Decimal comma | 40 | mUI/L | 0,4–4,0 | |",
                 "| Thousands | 1000 | /µL | 1,000–4,000 | |",
             ],
@@ -2120,7 +2161,9 @@ mod tests {
                 "Unflagged high",
                 "Flagged inside",
                 "Wrong side",
-                "Edge flagged"
+                "Edge flagged",
+                "Low on a strict upper bound",
+                "High on a strict lower bound"
             ]
         );
         let lab_flag = &exam.rows[7];
@@ -2180,10 +2223,18 @@ mod tests {
                 "| With a comma | 4.0 | mmol/L | 3.5–5.0 | high, ok |",
                 "| In brackets | 4.0 | mmol/L | 3.5–5.0 | high (ok) |",
                 "| Not the word | 500 | mL | | okay |",
+                "| Not ok | 500 | mL | | not ok |",
+                "| Asking | 500 | mL | | ok? |",
+                "| Two flags | 500 | mL | | low high ok |",
             ],
         ))
         .unwrap();
-        assert_eq!(rows_where(&exam, |row| row.doubtful), vec!["Not the word"]);
+        // Only `ok` beside nothing, `low` or `high` silences: `not ok`
+        // says something else.
+        assert_eq!(
+            rows_where(&exam, |row| row.doubtful),
+            vec!["Not the word", "Not ok", "Two flags"]
+        );
         assert_eq!(
             rows_where(&exam, |row| row.at_limit),
             vec!["A", "B", "C", "Alone on an edge"]
@@ -2192,9 +2243,20 @@ mod tests {
         assert_eq!(
             shown.get(3..),
             Some(
-                ["", "high", "", "", "high", "high", "okay"]
-                    .map(String::from)
-                    .as_slice()
+                [
+                    "",
+                    "high",
+                    "",
+                    "",
+                    "high",
+                    "high",
+                    "okay",
+                    "not ok",
+                    "",
+                    "low high ok"
+                ]
+                .map(String::from)
+                .as_slice()
             )
         );
     }
@@ -2750,7 +2812,9 @@ mod tests {
             "the\nperson can add `checked:`",
             "A marker the original has and the\nnote doesn't, and a row the note has and the original doesn't, are listed the same way.",
             "**When no row differs, say so and add `checked:`**",
-            "import that report as in steps 3 and 4",
+            "**Finish an interrupted import.**",
+            "whatever the person later answers in step 5",
+            "every report with no\nnote of its kind and date",
             "every row with a value and no range;",
             "every row whose value isn't a number;",
             // Thock compares only what the range grammar reads.
@@ -2765,6 +2829,10 @@ mod tests {
         assert!(position("**Leave out what you can't read.**") < position("## 4. Read it again"));
         assert!(position("## 3. Write the note") < position("**Second reading.**"));
         assert!(position("**Second reading.**") < position("## 6. Answer"));
+        // The recovery doesn't wait on a yes to the check.
+        assert!(
+            position("**Finish an interrupted import.**") < position("## 2. Read each original")
+        );
         // What the ritual tells the agent to write is what Thock reads.
         assert_eq!(
             Range::parse("3.5–5.1"),
@@ -3231,6 +3299,35 @@ mod tests {
                 .timeline
                 .read_with(cx, |timeline, _| timeline.writes()),
             writes
+        );
+    }
+
+    #[gpui::test]
+    async fn midnight_on_the_first_writes_the_new_month_on_its_own(cx: &mut TestAppContext) {
+        let mut tree = tree();
+        tree["health"]["exams"] = json!({
+            "2026-10-14 blood panel.md": "---\ndate: 2026-10-14\nkind: blood\nchecked: 2026-10-20\n---\n# Blood panel, 2026-10-14\n",
+        });
+        let setup = setup(cx, tree, vault()).await;
+        cx.update(|cx| {
+            TestClock::install(at("2026-12-31 23:30"), cx);
+        });
+        cx.executor().advance_clock(DAY_CHECK_INTERVAL);
+        settle(cx);
+        assert_eq!(read(&setup, "health/timeline/2027-01.md").await, None);
+
+        // The check-in day is still 2026-12-31: only the calendar month
+        // turned, and nothing else asks for a run.
+        cx.update(|cx| {
+            TestClock::install(at("2027-01-01 00:30"), cx);
+        });
+        cx.executor().advance_clock(DAY_CHECK_INTERVAL);
+        settle(cx);
+        assert_eq!(
+            read(&setup, "health/timeline/2027-01.md").await,
+            Some(format!(
+                "{HEADER}\n# Health timeline 2027-01\n\n## Latest exams\n\n- Blood panel, 2026-10-14 (2 months ago) · [[health/exams/2026-10-14 blood panel]]\n"
+            ))
         );
     }
 

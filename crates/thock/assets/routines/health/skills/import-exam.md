@@ -16,6 +16,12 @@ at least one note's `source:` names its file name exactly. Import the rest.
 
 Note also every note with no `checked:` in its front matter: step 5 offers to check them.
 
+**Finish an interrupted import.** Step 3 writes every report's note before any is checked, so
+an original named only by notes with no `checked:` may come from a run that stopped part way.
+Open each such original now, whatever the person later answers in step 5 (reading an original
+changes nothing), and count its reports. Import, as in steps 2 to 4, every report with no
+note of its kind and date.
+
 If there is nothing new and every note has `checked:`, say so in one line and stop.
 
 ## 2. Read each original
@@ -122,9 +128,6 @@ note may hold the person's own edits, so **change it only after the person says 
 list: then correct those rows, one by one, and add `checked:` with today's date. Change
 nothing else in the note. **When no row differs, say so and add `checked:`**: the yes to the
 check covers it.
-
-While the original is open, count its reports. If it holds a report that no note names (an
-earlier run stopped part way), import that report as in steps 3 and 4.
 
 When the original isn't on this computer, say that the note can't be checked, and that the
 person can add `checked:` with the date of their own check to stop this offer.
