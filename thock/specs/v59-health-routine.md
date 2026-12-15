@@ -717,11 +717,15 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
     the next foreground. There is no timer and no BGTaskScheduler, because V50 gives no hook for
     scheduled work (its §3 and D2). Until then the last line can be a partial night, so a short
     night read in the morning may be the start of one still coming in.
-  - **The start of a night before midnight waits.** A session that began and ended on the same day
-    less than an hour ago is not written yet. It may still run past midnight, which would move it
-    to the next day's marker and leave the short line as this day's night for good (the bedtime
-    check-in imports at exactly that moment). A morning night began the day before, so it is
-    written at once. A nap is written an hour after it ends.
+  - **The start of a night before midnight waits.** A session that began after noon and ended the
+    same day less than an hour ago is not written yet. It may still run past midnight, which would
+    move it to the next day's marker and leave the short line as this day's night for good (the
+    bedtime check-in imports at exactly that moment). These are written at once: a night that began
+    the day before or after midnight, a morning nap, and a day sleeper's sleep, since none can still
+    reach the next midnight. An afternoon nap is written an hour after it ends. The hour is a
+    limit, not a guarantee (§12).
+  - **A session ending well after the phone's clock** (more than five minutes) is not written: that
+    is a bedtime some app planned into Health, not a watch a minute ahead.
 - **What:** everything since the cursor, at most 30 days back on first run (and the evening
   before, for a night that began then). Each run reads from the day before the cursor's day, and
   sleep and workouts also from what Health received since the last run whatever day it is about
@@ -734,8 +738,8 @@ A new `AppSheet` case: the same two steps and note as the desk, rendered from th
     than an hour apart are one session; the session with the most time asleep (any asleep stage,
     overlaps counted once; in bed less awake when Health has no asleep samples) wins its wake
     day. A night is written as it stands, however recently it ended, and a later import corrects
-    it. The exception is a session that began and ended on the same day less than an hour ago,
-    which waits (above);
+    it. The exceptions are a session that began after noon and ended the same day less than an
+    hour ago, which waits, and one ending more than five minutes after the phone's clock (above);
   - one `workout` line per workout sample that ended, its minutes the time worked out (pauses
     left out; end minus start when Health records no duration);
   - one `vitals` line per **completed** day (never today), read once the day ended two hours
@@ -788,6 +792,10 @@ text. The Ask system prompt includes the conventions file when the Routine is on
   there. Two different nights can share a wake day across zones (one ended in the old zone's
   morning, the next in the new zone's): both lines stay in the log, and the timeline reads the
   later.
+- **An evening partial left in Health over an hour before an import** (a tracker that hands over
+  in bursts: 22:30 to 22:55, imported at 23:58) is written as that day's night and never taken
+  back once the night runs past midnight, a known limit. The hour's hold-back (§11.3) only narrows
+  it, since the log has no way to take a line back.
 - **A Health record that returns to an earlier value** (steps 8000, then 9000, then 8000 again; a
   night whose source's samples were added, then deleted) keeps its last different line (9000) in
   the log, a known limit: the phone appends the third line, but a line already in the file is a
@@ -801,8 +809,10 @@ text. The Ask system prompt includes the conventions file when the Routine is on
   either type) or the next time Thock is opened. The cursor, the anchors and the markers have not
   moved, so nothing is lost or written twice.
 - **Before the phone's first unlock after a restart:** neither Thock's store nor the remembered
-  decision can be read. A background launch then starts the observer queries anyway, so a wake
-  that launched it is answered. That wake imports nothing, since the store is locked. The launch
+  decision can be read. The phone recognizes this case as protected data unavailable with nothing
+  stored under the key. A phone locked later still reads its yes or no and follows it. A background
+  launch before the first unlock then starts the observer queries anyway, so a wake that launched
+  it is answered. That wake imports nothing, since the store is locked. The launch
   decides nothing else and leaves iOS's registration as it was (§11.3). The process doesn't keep
   that failed opening: opening Thock later opens the notebook again.
 - **Background App Refresh off, Low Power Mode, or the app swiped away:** iOS may hold Health's
