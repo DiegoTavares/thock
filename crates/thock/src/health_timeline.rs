@@ -1314,8 +1314,9 @@ pub fn timeline_for_project(project: &Entity<Project>, cx: &App) -> Option<Entit
 /// What the timeline tells the windows on its vault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HealthTimelineEvent {
-    /// A run couldn't read a source or write a month, or the tag index
-    /// couldn't read a note. Sent once per distinct failure.
+    /// A run couldn't read a source or write a month or the dashboard's
+    /// data, or the tag index couldn't read a note. Sent once per distinct
+    /// failure.
     Failed(SharedString),
 }
 
@@ -1343,7 +1344,8 @@ pub struct HealthTimeline {
     full_scan: bool,
     /// Render and write even when no file changed (tag changes, a new day).
     render: bool,
-    /// Month path → its text on disk, as this service last read or wrote it.
+    /// The path of a month file or of the dashboard's data → its text on
+    /// disk, as this service last read or wrote it.
     written: HashMap<String, String>,
     running: bool,
     /// The failures of the last run, joined.
@@ -1527,8 +1529,8 @@ impl HealthTimeline {
         }
     }
 
-    /// Reads every source again and rewrites every month. Resolves when the
-    /// run has finished, with the first failure.
+    /// Reads every source again and rewrites every month and the dashboard's
+    /// data. Resolves when the run has finished, with the first failure.
     pub fn rebuild(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
         let (sender, receiver) = oneshot::channel();
         self.rebuild_waiters.push(sender);
@@ -1654,7 +1656,7 @@ impl HealthTimeline {
     }
 
     /// Applies what was read, renders, and returns the task writing the
-    /// months that changed.
+    /// months that changed and the dashboard's data when it did.
     fn finish_read(&mut self, read: ReadResult, cx: &mut Context<Self>) -> Task<Vec<String>> {
         if let Some(listed) = &read.listed {
             self.sources.retain(|path, _| listed.contains(path));

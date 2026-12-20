@@ -224,6 +224,11 @@ None.
 - A symptom is renamed in `check-in.md`: old days keep the old key and show it by key.
 - Two sleep records for one wake day (a nap, a corrected night): the timeline's rule decides
   which lines count; the page stacks what `sleep` holds.
+- An exam or a tagged line dated years back, or ahead (a mistyped year, an appointment): its day
+  is in `data.js` and draws nothing, so the page's range runs from the first to the last day
+  with a check-in, sleep, a workout or vitals, and never ends before today.
+- The pane reloads the page on every `data.js` write: the page keeps the chosen range in the
+  address's fragment, so a reload shows the same range.
 - Years of data: about 250 bytes a day. Revisit if a real vault's file passes 1 MB.
 - An edited page after an upgrade: the new shipped page waits in `.thock/pending/` for Update
   Rituals, like an edited skill.

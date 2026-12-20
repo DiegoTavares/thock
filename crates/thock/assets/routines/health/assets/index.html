@@ -58,6 +58,8 @@
     }
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* A display rule below would otherwise show an element the script hid. */
+  [hidden] { display: none !important; }
   body {
     background:
       radial-gradient(1200px 500px at 50% -200px, color-mix(in srgb, var(--accent) 6%, transparent), transparent),
@@ -255,7 +257,11 @@
     return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
   }
 
-  const state = { range: "30", selected: null };
+  // The pane reloads the page whenever data.js changes; the address keeps
+  // the range across that.
+  const RANGES = ["30", "90", "all"];
+  const rangeInAddress = location.hash.slice(1);
+  const state = { range: RANGES.includes(rangeInAddress) ? rangeInAddress : "30", selected: null };
   let view = null;
   const highlights = [];
 
@@ -272,6 +278,11 @@
   const exposureNames = names(H.exposures);
   const medicationNames = names(H.medications);
   const nameOf = (map, key) => map.get(key) || key;
+  // The days a chart draws something on. The day of an exam or of a tagged
+  // line is in data.js with nothing to draw, and can be years back or still
+  // ahead, so the range never starts or ends on one.
+  const charted = H.days.filter((day) => day.checkIn === "symptoms" || day.checkIn === "fine"
+    || (day.sleep && day.sleep.length) || (day.workouts && day.workouts.length) || day.vitals);
 
   function notices() {
     const box = $("notices");
@@ -285,9 +296,9 @@
   }
 
   function computeView() {
-    const last = H.days.length ? parseDay(H.days[H.days.length - 1].date) : checkInDay();
-    const end = Math.max(last, checkInDay());
-    const first = H.days.length ? parseDay(H.days[0].date) : end;
+    const today = checkInDay();
+    const end = charted.length ? Math.max(parseDay(charted[charted.length - 1].date), today) : today;
+    const first = charted.length ? parseDay(charted[0].date) : end;
     const count = state.range === "all"
       ? Math.round((end - first) / DAY_MS) + 1
       : Number(state.range);
@@ -298,7 +309,7 @@
     return {
       dates,
       days: dates.map((ms) => byDate.get(formatDay(ms))),
-      today: checkInDay(),
+      today,
       width,
       columnWidth,
       x: (index) => LABEL_WIDTH + index * columnWidth,
@@ -565,7 +576,8 @@
   function render() {
     view = computeView();
     highlights.length = 0;
-    $("through").textContent = H.days.length ? "through " + H.days[H.days.length - 1].date : "";
+    const through = H.days.filter((day) => parseDay(day.date) <= view.today).pop();
+    $("through").textContent = through ? "through " + through.date : "";
     drawSleep();
     drawVitals();
     drawGrid();
@@ -573,13 +585,21 @@
     select(index);
   }
 
+  function pressRange() {
+    for (const button of document.querySelectorAll(".ranges button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.range === state.range));
+    }
+  }
   for (const button of document.querySelectorAll(".ranges button")) {
     button.addEventListener("click", () => {
       state.range = button.dataset.range;
       state.selected = null;
-      for (const other of document.querySelectorAll(".ranges button")) {
-        other.setAttribute("aria-pressed", String(other === button));
+      try {
+        history.replaceState(null, "", "#" + state.range);
+      } catch {
+        // A browser that refuses this for a local file forgets the range on reload.
       }
+      pressRange();
       render();
     });
   }
@@ -589,6 +609,7 @@
     resizeTimer = setTimeout(render, 100);
   });
 
+  pressRange();
   notices();
   render();
 })();
