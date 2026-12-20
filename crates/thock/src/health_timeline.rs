@@ -3227,7 +3227,7 @@ mod tests {
     #[test]
     fn set_up_health_writes_files_the_check_in_reads() {
         let skill = include_str!("../assets/routines/health/skills/setup-health.md");
-        let blocks = fenced_blocks(skill, "## 4. Write");
+        let blocks = fenced_blocks(skill, "## 5. Write");
         let [check_in, medication] = blocks.as_slice() else {
             panic!("the step shows the check-in and one medication: {blocks:?}");
         };
@@ -3241,6 +3241,8 @@ mod tests {
         };
         assert_eq!(keys(&definition.symptoms), vec!["headache", "brain-fog"]);
         assert_eq!(keys(&definition.exposures), vec!["alcohol", "late-meal"]);
+        let at = |text| NaiveTime::parse_from_str(text, "%H:%M").unwrap();
+        assert_eq!(definition.energy, vec![at("10:00"), at("14:00")]);
         // Appended below the shipped seed, the medication is read.
         let seed = include_str!("../assets/routines/health/medications.md");
         let medications = parse_medications(&format!("{seed}\n{medication}"));
@@ -3256,6 +3258,7 @@ mod tests {
             thock_sync_core::parse_check_in(include_str!("../assets/routines/health/check-in.md"));
         assert_eq!(shipped.symptoms.len(), 5);
         assert_eq!(shipped.exposures.len(), 4);
+        assert!(shipped.energy.is_empty(), "energy is opt-in");
         assert!(parse_medications(seed).is_empty());
     }
 

@@ -27,6 +27,24 @@ You choose the questions in `health/check-in.md`: your bedtime, and one bullet p
 or exposure. Write `Bedtime: off` to stop the evening prompt; the check-in stays available
 by hand.
 
+## Energy during the day
+
+Thock can also ask **How's your energy?** at times you choose, and take one answer from 1
+(drained) to 5 (full). It is off until you turn it on: add a line under `Bedtime:` in
+`health/check-in.md`, with up to four times:
+
+```markdown
+Energy: 10:00, 14:00
+```
+
+Each prompt stays open for two hours, or until the next time. Answer with its buttons, or
+`ctrl-alt-shift-1` … `ctrl-alt-shift-5` (`cmd-alt-shift-1` … `5` on a Mac); no single key
+answers it, so typing never does. Log a reading any time with **Log energy** in this Routine's
+links or `thock: log energy`, then a digit. A reading up to half an hour before a prompt
+answers it. Each reading is one line in `health/log/`, stamped with the minute you answered.
+A prompt nobody answered writes nothing: a missing reading is unknown, never a middle value.
+Write `Energy: off`, or remove the line, to stop the prompts.
+
 ## Medications
 
 `health/medications.md` lists what you take, one `##` heading per medication, with its dose
@@ -80,7 +98,7 @@ This month's timeline opens with the latest exam of each kind and how old it is.
 ## The timeline
 
 `health/timeline/` holds one file per month, with one section per day: the check-in, the
-medications taken or missed, sleep, workouts and vitals from Apple Health (written by the
+medications taken or missed, your energy readings, sleep, workouts and vitals from Apple Health (written by the
 phone into `health/log/`), exams, and every tagged line, with links back to where each fact
 was written. Thock writes these files from your notes. Don't edit them; your edits would be
 overwritten. Run `thock: rebuild health timeline` from the command palette if one ever looks
@@ -89,7 +107,7 @@ wrong.
 ## The dashboard
 
 **Dashboard** in this Routine's links draws your record as charts: sleep per night, resting
-heart rate, HRV, steps and workouts, and a grid of symptoms against what you had and the
+heart rate, HRV, steps and workouts, your energy readings, and a grid of symptoms against what you had and the
 medication you missed, one column per day, over the last 30 days, 90 days or everything. A day
 nobody answered is hatched, never drawn as a good day. Thock keeps the numbers in
 `health/site/data.js` current as you check in and as the phone imports, so the open dashboard

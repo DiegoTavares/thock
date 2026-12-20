@@ -1,7 +1,7 @@
 schema  = 2
 id      = "health"
 name    = "Health"
-version = 2
+version = 3
 summary = "How you felt, what you took, how you slept: one bedtime check-in and a timeline that links them by day."
 icon    = "flame"
 doc     = "routines/health/Health.md"
@@ -13,6 +13,10 @@ agent_doc = "routines/health/conventions.md"
 [[link]]
 name   = "Check in"
 action = "thock::HealthCheckIn"
+
+[[link]]
+name   = "Log energy"
+action = "thock::LogEnergy"
 
 [[link]]
 id   = "timeline"
@@ -106,7 +110,7 @@ id      = "setup-health"
 name    = "Set Up Health"
 kind    = "setup"
 file    = "routines/health/skills/setup-health.md"
-summary = "Three questions: your bedtime, what to track, and what you take."
+summary = "Four questions: your bedtime, what to track, energy during the day, and what you take."
 reads   = ["health/check-in.md", "health/medications.md", "routines/timeline/skills/wrap-today.md", ".thock/pending/routines/timeline/skills/wrap-today.md", ".thock/config.toml"]
 writes  = ["health/check-in.md", "health/medications.md"]
 
