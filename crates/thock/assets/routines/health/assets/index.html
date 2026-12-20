@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- The same policy the web pane sends: this page and its folder, no network. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' data: blob:; connect-src 'self'; form-action 'none'">
+<title>Health</title>
+<!--
+  Your health dashboard. This file is yours: change what it draws and the open
+  pane reloads on save. Thock writes the numbers into data.js beside it; never
+  edit that file. routines/health/conventions.md ("The dashboard") describes
+  data.js and the rules this page keeps.
+-->
+<style>
+  :root {
+    --bg: #0d0f13;
+    --panel: #15181f;
+    --panel2: #1c202a;
+    --border: #262b36;
+    --text: #d7dce5;
+    --muted: #828b9c;
+    --accent: #61afef;
+    --green: #98c379;
+    --amber: #e5c07b;
+    --purple: #c678dd;
+    --cyan: #56b6c2;
+    --focus: #61afef;
+    /* Sleep stages, deepest darkest: one hue, ordered by depth. */
+    --deep: #2f6fd6;
+    --rem: #5a9cf0;
+    --core: #a3c8f7;
+    --asleep: #4f6d96;
+    --hatch: #3a4150;
+    --radius: 12px;
+    --font: "Inter", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      --bg: #f5f6f8;
+      --panel: #ffffff;
+      --panel2: #eef0f4;
+      --border: #e0e3ea;
+      --text: #1f2329;
+      --muted: #6a7280;
+      --accent: #3b7edd;
+      --green: #4a9c3f;
+      --amber: #b0851f;
+      --purple: #9450c4;
+      --cyan: #2b96a3;
+      --focus: #3b7edd;
+      --deep: #1f4fa8;
+      --rem: #3b7edd;
+      --core: #9cc0ef;
+      --asleep: #8fa6c6;
+      --hatch: #c9ced8;
+    }
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  /* A display rule below would otherwise show an element the script hid. */
+  [hidden] { display: none !important; }
+  body {
+    background:
+      radial-gradient(1200px 500px at 50% -200px, color-mix(in srgb, var(--accent) 6%, transparent), transparent),
+      var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    font-size: 16px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+    padding: 26px 22px 60px;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+    margin-bottom: 18px; padding-bottom: 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 11px; }
+  .brand .logo {
+    width: 26px; height: 26px; border-radius: 7px; flex: none;
+    background: linear-gradient(140deg, var(--accent), var(--purple));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 40%, transparent), 0 6px 18px -6px var(--accent);
+  }
+  header h1 { font-size: 19px; font-weight: 600; letter-spacing: -.2px; }
+  header h1 span { color: var(--muted); font-weight: 400; }
+  .through { color: var(--muted); font-size: 13px; font-family: var(--mono); }
+  .ranges { display: flex; gap: 6px; }
+  .ranges button {
+    background: var(--panel2); border: 1px solid var(--border); color: var(--text);
+    height: 32px; padding: 0 12px; border-radius: 9px; font: 600 13px var(--font); cursor: pointer;
+  }
+  .ranges button:hover { border-color: var(--accent); color: var(--accent); }
+  .ranges button[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, var(--panel2)); color: var(--accent); }
+  button:focus-visible, svg:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+  .notice {
+    padding: 10px 14px; margin-bottom: 10px; border-radius: 8px; font-size: 13.5px;
+    border: 1px solid color-mix(in srgb, var(--amber) 30%, var(--border));
+    background: color-mix(in srgb, var(--amber) 7%, transparent);
+  }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 18px 20px; margin-bottom: 16px;
+  }
+  .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin-bottom: 6px; font-weight: 650; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .legend i.hatched { background: repeating-linear-gradient(45deg, var(--hatch) 0 2px, transparent 2px 5px); border: 1px solid var(--hatch); }
+  .chart { width: 100%; }
+  .chart svg { display: block; overflow: visible; }
+  .readout { min-height: 1.6em; font-size: 13px; font-family: var(--mono); color: var(--muted); margin-top: 6px; }
+  .readout b { color: var(--text); font-weight: 600; }
+  .empty { color: var(--muted); font-style: italic; font-size: 14px; }
+
+  svg text { fill: var(--muted); font: 11px var(--mono); }
+  svg .label { fill: var(--text); font: 12px var(--font); }
+  svg .grid-line { stroke: var(--border); stroke-width: 1; }
+  svg .axis { stroke: var(--muted); stroke-width: 1; }
+  svg .median { stroke: var(--amber); stroke-width: 1.5; stroke-dasharray: 4 3; }
+  svg .median-label { fill: var(--amber); }
+  svg .deep { fill: var(--deep); }
+  svg .rem { fill: var(--rem); }
+  svg .core { fill: var(--core); }
+  svg .asleep { fill: var(--asleep); }
+  svg .trend { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  svg .point { fill: var(--accent); }
+  svg .workout { fill: var(--green); }
+  svg .symptom { fill: var(--purple); }
+  svg .exposure { fill: var(--cyan); }
+  svg .missed { fill: var(--amber); }
+  svg .cell-empty { fill: var(--panel2); }
+  svg .unknown { fill: url(#hatch); }
+  svg .selected { fill: color-mix(in srgb, var(--focus) 14%, transparent); }
+  #hatch-line { stroke: var(--hatch); stroke-width: 2; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 20px; }
+</style>
+</head>
+<body>
+<!-- Shared SVG definitions; also gives the script the SVG namespace. -->
+<svg id="defs" width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <line id="hatch-line" x1="0" y1="0" x2="0" y2="5"></line>
+    </pattern>
+  </defs>
+</svg>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <span class="logo"></span>
+      <div>
+        <h1>Health <span>· dashboard</span></h1>
+        <div class="through" id="through"></div>
+      </div>
+    </div>
+    <div class="ranges" role="group" aria-label="Range">
+      <button type="button" data-range="30" aria-pressed="true">30 days</button>
+      <button type="button" data-range="90" aria-pressed="false">90 days</button>
+      <button type="button" data-range="all" aria-pressed="false">All</button>
+    </div>
+  </header>
+
+  <div id="notices"></div>
+
+  <section class="panel" id="sleepPanel">
+    <h2>Sleep</h2>
+    <div class="legend">
+      <span><i style="background:var(--deep)"></i>deep</span>
+      <span><i style="background:var(--rem)"></i>REM</span>
+      <span><i style="background:var(--core)"></i>core</span>
+      <span><i style="background:var(--asleep)"></i>asleep, no stages</span>
+      <span><i style="background:var(--amber);height:2px;vertical-align:3px"></i>median</span>
+    </div>
+    <div class="chart" id="sleepChart"></div>
+    <div class="readout" id="sleepReadout"></div>
+  </section>
+
+  <section class="panel" id="vitalsPanel">
+    <h2>Vitals and activity</h2>
+    <div class="legend">
+      <span><i style="background:var(--accent)"></i>daily value</span>
+      <span><i style="background:var(--green);border-radius:50%"></i>workout</span>
+    </div>
+    <div class="chart" id="vitalsChart"></div>
+    <div class="readout" id="vitalsReadout"></div>
+  </section>
+
+  <section class="panel" id="gridPanel">
+    <h2>Symptoms vs exposures</h2>
+    <div class="legend">
+      <span><i style="background:var(--purple)"></i>symptom</span>
+      <span><i style="background:var(--cyan)"></i>exposure</span>
+      <span><i style="background:var(--amber)"></i>missed medication</span>
+      <span><i class="hatched"></i>unknown: nobody answered, or not asked</span>
+    </div>
+    <div class="chart" id="gridChart"></div>
+    <div class="readout" id="gridReadout"></div>
+  </section>
+
+  <footer>From your notes, written by Thock into data.js. Unknown days are never counted as fine.</footer>
+</div>
+
+<script src="data.js"></script>
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const SVG_NS = $("defs").namespaceURI;
+  const DAY_MS = 86400000;
+  const LABEL_WIDTH = 132;
+  const RIGHT = 8;
+  const H = window.HEALTH;
+
+  // Text from data.js only ever reaches the page through textContent.
+  function el(tag, className, text, parent) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function svgEl(tag, attributes, parent, text) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [name, value] of Object.entries(attributes || {})) node.setAttribute(name, value);
+    if (text != null) node.textContent = text;
+    if (parent) parent.appendChild(node);
+    return node;
+  }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
+
+  function parseDay(text) {
+    const [year, month, day] = text.split("-").map(Number);
+    return Date.UTC(year, month - 1, day);
+  }
+  function formatDay(ms) { return new Date(ms).toISOString().slice(0, 10); }
+  function shortDay(ms) {
+    return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+  }
+  function longDay(ms) {
+    return new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
+  }
+  function duration(minutes) {
+    return Math.floor(minutes / 60) + "h" + String(minutes % 60).padStart(2, "0");
+  }
+  // The check-in day: before 04:00 it is still yesterday.
+  function checkInDay() {
+    const now = new Date(Date.now() - 4 * 3600 * 1000);
+    return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  function median(values) {
+    if (!values.length) return null;
+    const sorted = values.slice().sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+  }
+
+  // The pane reloads the page whenever data.js changes; the address keeps
+  // the range across that.
+  const RANGES = ["30", "90", "all"];
+  const rangeInAddress = location.hash.slice(1);
+  const state = { range: RANGES.includes(rangeInAddress) ? rangeInAddress : "30", selected: null };
+  let view = null;
+  const highlights = [];
+
+  if (!H || !Array.isArray(H.days)) {
+    for (const id of ["sleepPanel", "vitalsPanel", "gridPanel"]) $(id).hidden = true;
+    document.querySelector(".ranges").hidden = true;
+    el("div", "notice", "No data yet. Thock writes data.js beside this page while the Health Routine is enabled; open the dashboard from Thock.", $("notices"));
+    return;
+  }
+
+  const byDate = new Map(H.days.map((day) => [day.date, day]));
+  const names = (list) => new Map((list || []).map((item) => [item.key, item.name]));
+  const symptomNames = names(H.symptoms);
+  const exposureNames = names(H.exposures);
+  const medicationNames = names(H.medications);
+  const nameOf = (map, key) => map.get(key) || key;
+  // The days a chart draws something on. The day of an exam or of a tagged
+  // line is in data.js with nothing to draw, and can be years back or still
+  // ahead, so the range never starts or ends on one.
+  const charted = H.days.filter((day) => day.checkIn === "symptoms" || day.checkIn === "fine"
+    || (day.sleep && day.sleep.length) || (day.workouts && day.workouts.length) || day.vitals);
+
+  function notices() {
+    const box = $("notices");
+    clear(box);
+    const answered = H.days.filter((day) => day.checkIn === "symptoms" || day.checkIn === "fine");
+    if (!answered.length) el("div", "notice", "No check-ins yet. Answer the bedtime check-in and your days start here.", box);
+    if (!H.days.some((day) => day.sleep && day.sleep.length)) {
+      el("div", "notice", "No sleep data. Sleep, workouts and vitals come from Apple Health through the phone's import, which looks off.", box);
+    }
+    if (H.days.length && H.days.length < 7) el("div", "notice", "Fewer than a week of days so far: too few to show a pattern.", box);
+  }
+
+  function computeView() {
+    const today = checkInDay();
+    const end = charted.length ? Math.max(parseDay(charted[charted.length - 1].date), today) : today;
+    const first = charted.length ? parseDay(charted[0].date) : end;
+    const count = state.range === "all"
+      ? Math.round((end - first) / DAY_MS) + 1
+      : Number(state.range);
+    const dates = [];
+    for (let index = count - 1; index >= 0; index--) dates.push(end - index * DAY_MS);
+    const width = Math.max(420, $("sleepChart").clientWidth);
+    const columnWidth = (width - LABEL_WIDTH - RIGHT) / dates.length;
+    return {
+      dates,
+      days: dates.map((ms) => byDate.get(formatDay(ms))),
+      today,
+      width,
+      columnWidth,
+      x: (index) => LABEL_WIDTH + index * columnWidth,
+    };
+  }
+
+  function markWidth() { return Math.max(1, view.columnWidth - (view.columnWidth > 4 ? 2 : 0)); }
+
+  function dateAxis(svg, y) {
+    svgEl("line", { class: "axis", x1: LABEL_WIDTH, x2: view.width - RIGHT, y1: y, y2: y }, svg);
+    const step = Math.max(1, Math.ceil(view.dates.length / 7));
+    view.dates.forEach((ms, index) => {
+      if ((view.dates.length - 1 - index) % step) return;
+      svgEl("text", { x: view.x(index) + view.columnWidth / 2, y: y + 14, "text-anchor": "middle" }, svg, shortDay(ms));
+    });
+  }
+
+  // A column the selection lights up, behind the marks.
+  function highlight(svg, top, height) {
+    const rect = svgEl("rect", { class: "selected", y: top, height, width: view.columnWidth, x: -9999 }, svg);
+    highlights.push(rect);
+  }
+
+  function interactive(svg, label) {
+    svg.setAttribute("tabindex", "0");
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", label + ". Left and right arrows move between days.");
+    svg.addEventListener("mousemove", (event) => {
+      const box = svg.getBoundingClientRect();
+      const index = Math.floor((event.clientX - box.left - LABEL_WIDTH) / view.columnWidth);
+      if (index >= 0 && index < view.dates.length) select(index);
+    });
+    svg.addEventListener("keydown", (event) => {
+      const moves = { ArrowLeft: -1, h: -1, ArrowRight: 1, l: 1 };
+      let index = state.selected;
+      if (event.key in moves) index += moves[event.key];
+      else if (event.key === "Home") index = 0;
+      else if (event.key === "End") index = view.dates.length - 1;
+      else return;
+      event.preventDefault();
+      select(Math.min(view.dates.length - 1, Math.max(0, index)));
+    });
+  }
+
+  function nightTotal(day) {
+    return (day && day.sleep || []).reduce((sum, night) => sum + night.asleep, 0);
+  }
+
+  function drawSleep() {
+    const box = $("sleepChart");
+    clear(box);
+    const totals = view.days.map(nightTotal).filter((total) => total > 0);
+    if (!totals.length) {
+      el("div", "empty", "No sleep recorded in this range.", box);
+      return;
+    }
+    const height = 200, top = 8, bottom = 24;
+    const plot = height - top - bottom;
+    const maxHours = Math.max(8, Math.ceil(Math.max(...totals) / 60 / 2) * 2);
+    const y = (minutes) => top + plot - (minutes / 60 / maxHours) * plot;
+    const svg = svgEl("svg", { width: view.width, height }, box);
+    highlight(svg, top, plot);
+    const middle = median(totals);
+    for (let hours = 0; hours <= maxHours; hours += 2) {
+      svgEl("line", { class: "grid-line", x1: LABEL_WIDTH, x2: view.width - RIGHT, y1: y(hours * 60), y2: y(hours * 60) }, svg);
+      // The median's label takes the place of a tick label it would cover.
+      if (Math.abs(y(hours * 60) + 4 - (y(middle) - 4)) < 12) continue;
+      svgEl("text", { x: LABEL_WIDTH - 8, y: y(hours * 60) + 4, "text-anchor": "end" }, svg, hours + "h");
+    }
+    view.days.forEach((day, index) => {
+      // A night with no record is a gap, never a zero bar.
+      if (!day || !day.sleep || !day.sleep.length) return;
+      let stacked = 0;
+      const segment = (minutes, className) => {
+        if (!minutes) return;
+        svgEl("rect", { class: className, x: view.x(index) + (view.columnWidth - markWidth()) / 2, width: markWidth(), y: y(stacked + minutes), height: Math.max(0, y(stacked) - y(stacked + minutes)) }, svg);
+        stacked += minutes;
+      };
+      for (const night of day.sleep) {
+        const staged = (night.deep || 0) + (night.rem || 0) + (night.core || 0);
+        segment(night.deep, "deep");
+        segment(night.rem, "rem");
+        segment(night.core, "core");
+        segment(Math.max(0, night.asleep - staged), "asleep");
+      }
+    });
+    svgEl("line", { class: "median", x1: LABEL_WIDTH, x2: view.width - RIGHT, y1: y(middle), y2: y(middle) }, svg);
+    svgEl("text", { class: "median-label", x: LABEL_WIDTH - 8, y: y(middle) - 4, "text-anchor": "end" }, svg, "median " + duration(middle));
+    dateAxis(svg, top + plot);
+    interactive(svg, "Time asleep per night");
+  }
+
+  const VITALS = [
+    { key: "rhr", name: "Resting HR", unit: "bpm" },
+    { key: "hrv", name: "HRV", unit: "ms" },
+    { key: "steps", name: "Steps", unit: "" },
+  ];
+
+  function drawVitals() {
+    const box = $("vitalsChart");
+    clear(box);
+    const anything = view.days.some((day) => day && ((day.vitals && Object.keys(day.vitals).length) || (day.workouts && day.workouts.length)));
+    if (!anything) {
+      el("div", "empty", "No vitals or workouts recorded in this range.", box);
+      return;
+    }
+    const rowHeight = 64, gap = 10, workoutRow = 18, axis = 24;
+    const height = VITALS.length * (rowHeight + gap) + workoutRow + axis;
+    const svg = svgEl("svg", { width: view.width, height }, box);
+    highlight(svg, 0, VITALS.length * (rowHeight + gap) + workoutRow);
+    VITALS.forEach((vital, row) => {
+      const top = row * (rowHeight + gap);
+      const values = view.days.map((day) => day && day.vitals ? day.vitals[vital.key] : undefined);
+      const known = values.filter((value) => value != null);
+      svgEl("text", { class: "label", x: 0, y: top + 14 }, svg, vital.name);
+      svgEl("line", { class: "grid-line", x1: LABEL_WIDTH, x2: view.width - RIGHT, y1: top + rowHeight, y2: top + rowHeight }, svg);
+      if (!known.length) {
+        svgEl("text", { x: LABEL_WIDTH + 4, y: top + rowHeight / 2 + 4 }, svg, "no data in this range");
+        return;
+      }
+      let low = Math.min(...known), high = Math.max(...known);
+      if (low === high) { low -= 1; high += 1; }
+      const y = (value) => top + 4 + (1 - (value - low) / (high - low)) * (rowHeight - 8);
+      svgEl("text", { x: 0, y: top + 30 }, svg, Math.min(...known).toLocaleString() + "–" + Math.max(...known).toLocaleString() + (vital.unit ? " " + vital.unit : ""));
+      // A day without a value breaks the line: missing is never zero.
+      let path = "";
+      let open = false;
+      values.forEach((value, index) => {
+        if (value == null) { open = false; return; }
+        const x = view.x(index) + view.columnWidth / 2;
+        path += (open ? "L" : "M") + x.toFixed(1) + " " + y(value).toFixed(1);
+        open = true;
+        const neighbours = values[index - 1] == null && values[index + 1] == null;
+        if (neighbours || view.columnWidth >= 10) svgEl("circle", { class: "point", cx: x, cy: y(value), r: neighbours ? 3 : 2 }, svg);
+      });
+      svgEl("path", { class: "trend", d: path }, svg);
+    });
+    const workoutTop = VITALS.length * (rowHeight + gap);
+    svgEl("text", { class: "label", x: 0, y: workoutTop + 13 }, svg, "Workouts");
+    view.days.forEach((day, index) => {
+      if (!day || !day.workouts || !day.workouts.length) return;
+      svgEl("circle", { class: "workout", cx: view.x(index) + view.columnWidth / 2, cy: workoutTop + 9, r: Math.min(5, Math.max(2.5, view.columnWidth / 3)) }, svg);
+    });
+    dateAxis(svg, workoutTop + workoutRow);
+    interactive(svg, "Resting heart rate, heart rate variability, steps and workouts per day");
+  }
+
+  function gridRows() {
+    const seen = (field) => {
+      const keys = new Set();
+      for (const day of view.days) for (const key of (day && day[field]) || []) keys.add(key);
+      return keys;
+    };
+    const ordered = (list, extra) => {
+      const keys = (list || []).map((item) => item.key);
+      for (const key of extra) if (!keys.includes(key)) keys.push(key);
+      return keys;
+    };
+    return {
+      symptoms: ordered(H.symptoms, seen("symptoms")),
+      exposures: ordered(H.exposures, seen("had")),
+      missed: [...seen("missed")],
+    };
+  }
+
+  function drawGrid() {
+    const box = $("gridChart");
+    clear(box);
+    const rows = gridRows();
+    if (!rows.symptoms.length && !rows.exposures.length) {
+      el("div", "empty", "Nothing tracked yet: list symptoms and exposures in health/check-in.md.", box);
+      return;
+    }
+    const rowHeight = 18, axis = 24;
+    const lines = [
+      ...rows.symptoms.map((key) => ({ kind: "symptom", key, name: nameOf(symptomNames, key) })),
+      { kind: "axis" },
+      ...rows.exposures.map((key) => ({ kind: "exposure", key, name: nameOf(exposureNames, key) })),
+      ...rows.missed.map((key) => ({ kind: "missed", key, name: "Missed " + nameOf(medicationNames, key) })),
+    ];
+    let height = 0;
+    for (const line of lines) height += line.kind === "axis" ? axis : rowHeight;
+    const svg = svgEl("svg", { width: view.width, height }, box);
+    highlight(svg, 0, height);
+    let top = 0;
+    for (const line of lines) {
+      if (line.kind === "axis") {
+        dateAxis(svg, top + 2);
+        top += axis;
+        continue;
+      }
+      svgEl("text", { class: "label", x: 0, y: top + 13 }, svg, line.name);
+      view.days.forEach((day, index) => {
+        const ms = view.dates[index];
+        let className = cellClass(line, day, ms);
+        if (!className) return;
+        svgEl("rect", { class: className, x: view.x(index) + (view.columnWidth - markWidth()) / 2, y: top + 2, width: markWidth(), height: rowHeight - 4, rx: view.columnWidth > 6 ? 2 : 0 }, svg);
+      });
+      top += rowHeight;
+    }
+    interactive(svg, "Symptoms above the axis, exposures and missed medication below, one column per day");
+  }
+
+  // Unknown is drawn as unknown: a day nobody answered hatches every row,
+  // an unasked question hatches its rows. Today, not answered yet, is blank.
+  function cellClass(line, day, ms) {
+    const answered = day && (day.checkIn === "symptoms" || day.checkIn === "fine");
+    if (!answered) return ms < view.today ? "unknown" : null;
+    if (line.kind === "symptom") return (day.symptoms || []).includes(line.key) ? "symptom" : "cell-empty";
+    if (line.kind === "exposure") {
+      if (day.had == null) return "unknown";
+      return day.had.includes(line.key) ? "exposure" : "cell-empty";
+    }
+    if (day.missed == null) return "unknown";
+    return day.missed.includes(line.key) ? "missed" : "cell-empty";
+  }
+
+  function readout(id, ms, parts) {
+    const box = $(id);
+    clear(box);
+    el("b", null, longDay(ms), box);
+    box.appendChild(document.createTextNode(" · " + parts.join(" · ")));
+  }
+
+  function select(index) {
+    state.selected = index;
+    for (const rect of highlights) rect.setAttribute("x", view.x(index));
+    const day = view.days[index];
+    const ms = view.dates[index];
+
+    const nights = (day && day.sleep) || [];
+    readout("sleepReadout", ms, nights.length ? nights.map((night) => {
+      const parts = [night.start + "–" + night.end, "asleep " + duration(night.asleep)];
+      if (night.deep != null) parts.push("deep " + duration(night.deep));
+      if (night.rem != null) parts.push("REM " + duration(night.rem));
+      if (night.core != null) parts.push("core " + duration(night.core));
+      if (night.awake != null) parts.push("awake " + duration(night.awake));
+      return parts.join(", ");
+    }) : ["no sleep record"]);
+
+    const vitals = (day && day.vitals) || {};
+    const vitalParts = [];
+    if (vitals.rhr != null) vitalParts.push("resting HR " + vitals.rhr + " bpm");
+    if (vitals.hrv != null) vitalParts.push("HRV " + vitals.hrv + " ms");
+    if (vitals.steps != null) vitalParts.push(vitals.steps.toLocaleString() + " steps");
+    if (vitals.active != null) vitalParts.push(vitals.active + " kcal active");
+    for (const workout of (day && day.workouts) || []) vitalParts.push(workout.activity + " " + workout.start + ", " + workout.minutes + " min");
+    readout("vitalsReadout", ms, vitalParts.length ? vitalParts : ["no vitals or workouts"]);
+
+    const gridParts = [];
+    if (!day || !day.checkIn) {
+      gridParts.push(ms < view.today ? "nobody answered: unknown" : "not answered yet");
+    } else if (day.checkIn === "none") {
+      gridParts.push("nobody answered: unknown");
+    } else {
+      gridParts.push(day.checkIn === "fine" ? "nothing unusual" : day.symptoms.map((key) => nameOf(symptomNames, key)).join(", "));
+      gridParts.push(day.had == null ? "exposures not asked" : "had " + (day.had.length ? day.had.map((key) => nameOf(exposureNames, key)).join(", ") : "nothing"));
+      if (day.missed == null) gridParts.push("medication unknown");
+      else if (day.missed.length) gridParts.push("missed " + day.missed.map((key) => nameOf(medicationNames, key)).join(", "));
+    }
+    readout("gridReadout", ms, gridParts);
+  }
+
+  function render() {
+    view = computeView();
+    highlights.length = 0;
+    const through = H.days.filter((day) => parseDay(day.date) <= view.today).pop();
+    $("through").textContent = through ? "through " + through.date : "";
+    drawSleep();
+    drawVitals();
+    drawGrid();
+    const index = state.selected == null || state.selected >= view.dates.length ? view.dates.length - 1 : state.selected;
+    select(index);
+  }
+
+  function pressRange() {
+    for (const button of document.querySelectorAll(".ranges button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.range === state.range));
+    }
+  }
+  for (const button of document.querySelectorAll(".ranges button")) {
+    button.addEventListener("click", () => {
+      state.range = button.dataset.range;
+      state.selected = null;
+      try {
+        history.replaceState(null, "", "#" + state.range);
+      } catch {
+        // A browser that refuses this for a local file forgets the range on reload.
+      }
+      pressRange();
+      render();
+    });
+  }
+  let resizeTimer = null;
+  window.addEventListener("resize", () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(render, 100);
+  });
+
+  pressRange();
+  notices();
+  render();
+})();
+</script>
+</body>
+</html>
