@@ -255,7 +255,7 @@ from the phone's lock screen and see the line arrive at the desk.
 - [x] §5 in `thock-sync-core` with fixtures
 - [ ] `log_energy`, the two actions, the picker, keymaps (§6.1)
 - [ ] The prompt (§6.2)
-- [ ] Timeline line and `data.js` field (§7)
+- [x] Timeline line and `data.js` field (§7)
 - [ ] The page's Energy section (§8)
 - [ ] `conventions.md`, `Health.md`, Set Up Health, manifest (§7, §9); wall test (§11)
 

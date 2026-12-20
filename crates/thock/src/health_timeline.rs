@@ -25,7 +25,7 @@ use gpui::{
 use project::Project;
 use serde::Serialize;
 use thock_sync_core::{
-    CHECK_IN_PATH, CheckIn, CheckInDefinition, DailyNotes, HEALTH_LOG_DIR, HealthEntry,
+    CHECK_IN_PATH, CheckIn, CheckInDefinition, DailyNotes, Energy, HEALTH_LOG_DIR, HealthEntry,
     HealthLogLine, HealthRecord, MEDICATIONS_PATH, Medication, check_in_day, format_duration,
     note_link, parse_check_in, parse_health_log_line, parse_health_section, parse_medications,
 };
@@ -629,6 +629,21 @@ struct Day {
 }
 
 impl Day {
+    /// The day's energy readings in time order; two at the same minute are
+    /// both kept.
+    fn energy(&self) -> Vec<Energy> {
+        let mut readings: Vec<Energy> = self
+            .records
+            .iter()
+            .filter_map(|record| match record {
+                HealthRecord::Energy(energy) => Some(*energy),
+                _ => None,
+            })
+            .collect();
+        readings.sort_by_key(|reading| reading.time);
+        readings
+    }
+
     fn lines(&self, day: NaiveDate, today: NaiveDate, medications: &[Medication]) -> Vec<String> {
         let mut lines = Vec::new();
         match &self.check_in {
@@ -658,6 +673,15 @@ impl Day {
             None => {}
         }
 
+        let energy = self.energy();
+        if !energy.is_empty() {
+            let readings: Vec<String> = energy
+                .iter()
+                .map(|reading| format!("{} at {}", reading.level, reading.time.format("%H:%M")))
+                .collect();
+            lines.push(format!("- Energy: {}", readings.join(", ")));
+        }
+
         let mut sleeps = Vec::new();
         let mut workouts = Vec::new();
         let mut vitals = Vec::new();
@@ -666,6 +690,7 @@ impl Day {
                 HealthRecord::Sleep(sleep) => sleeps.push(sleep),
                 HealthRecord::Workout(workout) => workouts.push(workout),
                 HealthRecord::Vitals(reading) => vitals.push(reading),
+                HealthRecord::Energy(_) => {}
             }
         }
         for sleep in sleeps {
@@ -780,6 +805,14 @@ struct DashboardDay {
     workouts: Vec<DashboardWorkout>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vitals: Option<DashboardVitals>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    energy: Vec<DashboardEnergy>,
+}
+
+#[derive(Debug, Serialize)]
+struct DashboardEnergy {
+    time: String,
+    level: u8,
 }
 
 #[derive(Debug, Serialize)]
@@ -972,6 +1005,14 @@ impl Day {
             sleep: Vec::new(),
             workouts: Vec::new(),
             vitals: None,
+            energy: self
+                .energy()
+                .iter()
+                .map(|reading| DashboardEnergy {
+                    time: reading.time.format("%H:%M").to_string(),
+                    level: reading.level,
+                })
+                .collect(),
         };
         match &self.check_in {
             Some((_, entry)) => {
@@ -1018,6 +1059,7 @@ impl Day {
                     vitals.steps = reading.steps.or(vitals.steps);
                     vitals.active = reading.active_kcal.or(vitals.active);
                 }
+                HealthRecord::Energy(_) => {}
             }
         }
         dashboard
@@ -3247,6 +3289,55 @@ mod tests {
     }
 
     #[test]
+    fn energy_readings_read_in_time_order_and_unknown_stays_unknown() {
+        let sources = sources(&[
+            (
+                "daily/2026-12-11.md",
+                "## Health\n- Check-in: nothing unusual\n- Note: long day\n- Answered: 2026-12-11 21:42\n",
+            ),
+            (
+                "health/log/2026-12.md",
+                "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 energy 14:10 4\n- 2026-12-11 energy 10:04 3\n- 2026-12-12 energy 09:30 2\n",
+            ),
+        ]);
+        let months = render_timeline(&sources, day("2026-12-14"));
+        let month = &months["health/timeline/2026-12.md"];
+        assert!(
+            month.contains(
+                "- Note: long day\n- Energy: 3 at 10:04, 4 at 14:10\n- Sleep: 23:10–06:45, asleep 6h52\n"
+            ),
+            "{month}"
+        );
+        // A past day with only a reading is a day nobody checked in.
+        assert!(
+            month.contains("## 2026-12-12 Sat\n\n- Check-in: none\n- Energy: 2 at 09:30\n"),
+            "{month}"
+        );
+        // A day with no reading has no line, never a middle value.
+        let day_13 = month
+            .split("## 2026-12-13")
+            .nth(1)
+            .and_then(|rest| rest.split("\n## ").next())
+            .expect("the 13th is a day");
+        assert!(!day_13.contains("Energy"), "{month}");
+        let data = dashboard_json(&render_dashboard_data(&sources, day("2026-12-14")));
+        let days = data["days"].as_array().unwrap();
+        let energy = |date: &str| {
+            days.iter()
+                .find(|day| day["date"] == date)
+                .map(|day| day.get("energy").cloned())
+        };
+        assert_eq!(
+            energy("2026-12-11"),
+            Some(Some(json!([
+                { "time": "10:04", "level": 3 },
+                { "time": "14:10", "level": 4 },
+            ])))
+        );
+        assert_eq!(energy("2026-12-13"), Some(None), "absent, not empty");
+    }
+
+    #[test]
     fn the_conventions_show_a_day_as_the_timeline_writes_it() {
         let conventions = include_str!("../assets/routines/health/conventions.md");
         let blocks = fenced_blocks(conventions, "## How a day reads");
@@ -3260,7 +3351,7 @@ mod tests {
             ),
             (
                 "health/log/2026-12.md",
-                "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 deep 1h05 rem 1h40 core 4h07 awake 0h43 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 workout cycling 07:30 48min 410kcal <!--hk:A-->\n- 2026-12-11 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-11-->\n",
+                "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 deep 1h05 rem 1h40 core 4h07 awake 0h43 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 workout cycling 07:30 48min 410kcal <!--hk:A-->\n- 2026-12-11 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-11-->\n- 2026-12-11 energy 10:04 3\n- 2026-12-11 energy 14:10 4\n",
             ),
         ]);
         sources.medications = parse_medications("## Vitamin D3\n- Schedule: daily\n");
@@ -3331,7 +3422,7 @@ mod tests {
             ),
             (
                 "health/log/2026-12.md",
-                "# Health log 2026-12\n\n- 2026-12-07 sleep 23:10–06:45 asleep 6h52 deep 1h05 rem 1h40 core 4h07 awake 0h43 <!--hk:sleep:2026-12-07-->\n- 2026-12-07 workout cycling 07:30 48min 410kcal <!--hk:A-->\n- 2026-12-07 workout yoga 06:10 20min <!--hk:B-->\n- 2026-12-07 vitals steps 4000 <!--hk:vitals:2026-12-07-->\n- 2026-12-07 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-07-->\n- 2026-12-08 sleep 00:20–07:00 asleep 6h10 <!--hk:sleep:2026-12-08-->\n- 2026-12-12 vitals steps 1200 <!--hk:vitals:2026-12-12-->\n",
+                "# Health log 2026-12\n\n- 2026-12-07 sleep 23:10–06:45 asleep 6h52 deep 1h05 rem 1h40 core 4h07 awake 0h43 <!--hk:sleep:2026-12-07-->\n- 2026-12-07 workout cycling 07:30 48min 410kcal <!--hk:A-->\n- 2026-12-07 workout yoga 06:10 20min <!--hk:B-->\n- 2026-12-07 vitals steps 4000 <!--hk:vitals:2026-12-07-->\n- 2026-12-07 vitals rhr 52 hrv 61 steps 8421 active 530kcal <!--hk:vitals:2026-12-07-->\n- 2026-12-07 energy 14:10 4\n- 2026-12-07 energy 10:04 3\n- 2026-12-08 sleep 00:20–07:00 asleep 6h10 <!--hk:sleep:2026-12-08-->\n- 2026-12-12 vitals steps 1200 <!--hk:vitals:2026-12-12-->\n",
             ),
             (
                 "health/exams/2026-10-14 blood panel.md",
@@ -3395,6 +3486,7 @@ mod tests {
                             { "activity": "cycling", "start": "07:30", "minutes": 48, "energy": 410 },
                         ],
                         "vitals": { "rhr": 52, "hrv": 61, "steps": 8421, "active": 530 },
+                        "energy": [{ "time": "10:04", "level": 3 }, { "time": "14:10", "level": 4 }],
                     },
                     {
                         "date": "2026-12-08",
@@ -3549,7 +3641,9 @@ mod tests {
                 "the dashboard section doesn't name `{key}`"
             );
         }
-        for key in ["checked", "atLimit", "doubtful", "energy", "deep", "missed"] {
+        for key in [
+            "checked", "atLimit", "doubtful", "energy", "deep", "missed", "time", "level",
+        ] {
             assert!(keys.contains(key), "the fixture never emits `{key}`");
         }
         for path in [DASHBOARD_DATA_PATH, "health/site/index.html"] {
