@@ -100,6 +100,7 @@ extension SyncCoreFixtureTests {
                 XCTAssertEqual(bedtime, vector["bedtime"] as? String, "\(name): bedtime")
                 XCTAssertEqual(Self.pairs(definition.symptoms), vector["symptoms"] as? [[String]], "\(name): symptoms")
                 XCTAssertEqual(Self.pairs(definition.exposures), vector["exposures"] as? [[String]], "\(name): exposures")
+                XCTAssertEqual(definition.energy.map(\.description), vector["energy"] as? [String] ?? [], "\(name): energy")
             }
             for vector in file["medications"] as? [[String: Any]] ?? [] {
                 let name = vector["name"] as? String ?? ""
@@ -178,6 +179,16 @@ extension SyncCoreFixtureTests {
                 XCTAssertEqual(Health.formatLogLine(record), vector["formatted"] as? String, "\(line): formatted")
                 XCTAssertEqual(Health.parseLogLine(Health.formatLogLine(record)), record, "\(line): reads back")
             }
+            for vector in file["energy_slots"] as? [[String: Any]] ?? [] {
+                let name = vector["name"] as? String ?? ""
+                let times = try (vector["times"] as? [String] ?? []).map { try XCTUnwrap(ClockTime($0), name) }
+                let readings = try (vector["readings"] as? [String] ?? []).map { try XCTUnwrap(LocalMinute($0), name) }
+                let now = try XCTUnwrap(Self.minute(vector["now"] as? String), name)
+                XCTAssertEqual(Health.openEnergySlot(times: times, readings: readings, now: now)?.description, vector["open"] as? String, name)
+            }
+            if file["energy_slots"] != nil {
+                XCTAssertFalse((file["energy_slots"] as? [Any] ?? []).isEmpty, "energy_slots has cases")
+            }
         }
     }
 
@@ -193,6 +204,9 @@ extension SyncCoreFixtureTests {
         if let workout = parsed["workout"] as? [String: Any] {
             return .workout(Workout(activity: workout["activity"] as? String ?? "", start: try XCTUnwrap(ClockTime(workout["start"] as? String ?? "")),
                                     minutes: try XCTUnwrap(number(workout, "minutes")), energyKcal: number(workout, "energy_kcal")))
+        }
+        if let energy = parsed["energy"] as? [String: Any] {
+            return .energy(Energy(time: try XCTUnwrap(ClockTime(energy["time"] as? String ?? "")), level: try XCTUnwrap(energy["level"] as? Int)))
         }
         let vitals = try XCTUnwrap(parsed["vitals"] as? [String: Any])
         return .vitals(Vitals(restingHeartRate: number(vitals, "rhr"), heartRateVariability: number(vitals, "hrv"),

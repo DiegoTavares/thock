@@ -93,14 +93,16 @@
           "Screen in bed",
           "screen-in-bed"
         ]
-      ]
+      ],
+      "energy": []
     },
     {
       "name": "an empty file",
       "text": "",
       "bedtime": "21:30",
       "symptoms": [],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "bedtime off",
@@ -112,42 +114,48 @@
           "headache"
         ]
       ],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "an unreadable bedtime is 21:30",
       "text": "Bedtime: late\n",
       "bedtime": "21:30",
       "symptoms": [],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "a 25:00 bedtime is unreadable",
       "text": "Bedtime: 25:00\n",
       "bedtime": "21:30",
       "symptoms": [],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "a one-digit hour and a list marker",
       "text": "- bedtime: 9:45\n",
       "bedtime": "09:45",
       "symptoms": [],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "the first bedtime line wins",
       "text": "Bedtime: 22:00\nBedtime: 23:00\n",
       "bedtime": "22:00",
       "symptoms": [],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "a bedtime in a fence does not count",
       "text": "```\nBedtime: 23:00\n```\n",
       "bedtime": "21:30",
       "symptoms": [],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "decorated headings match by key",
@@ -168,7 +176,8 @@
           "Late meal",
           "late-meal"
         ]
-      ]
+      ],
+      "energy": []
     },
     {
       "name": "a missing heading is an empty list",
@@ -180,7 +189,8 @@
           "headache"
         ]
       ],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "the second toggle with the same key is dropped",
@@ -196,7 +206,8 @@
           "nausea"
         ]
       ],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "indented bullets, prose, empty bullets and comments",
@@ -212,7 +223,8 @@
           "nausea"
         ]
       ],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "a subsection ends the list",
@@ -229,7 +241,8 @@
           "Alcohol",
           "alcohol"
         ]
-      ]
+      ],
+      "energy": []
     },
     {
       "name": "bullets in a fence do not count",
@@ -241,7 +254,8 @@
           "nausea"
         ]
       ],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "CRLF",
@@ -253,7 +267,8 @@
           "headache"
         ]
       ],
-      "exposures": []
+      "exposures": [],
+      "energy": []
     },
     {
       "name": "the first heading with the key is the list",
@@ -265,7 +280,114 @@
           "headache"
         ]
       ],
-      "exposures": []
+      "exposures": [],
+      "energy": []
+    },
+    {
+      "name": "energy at two times",
+      "text": "# Check-in\n\nBedtime: 21:30\nEnergy: 10:00, 14:00\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": [
+        "10:00",
+        "14:00"
+      ]
+    },
+    {
+      "name": "energy off",
+      "text": "# Check-in\n\nBedtime: 21:30\nEnergy: off\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": []
+    },
+    {
+      "name": "energy OFF in capitals",
+      "text": "# Check-in\n\nBedtime: 21:30\nEnergy: OFF\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": []
+    },
+    {
+      "name": "no energy line",
+      "text": "# Check-in\n\nBedtime: 21:30\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": []
+    },
+    {
+      "name": "energy with nothing readable",
+      "text": "# Check-in\n\nBedtime: 21:30\nEnergy: soon, later\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": []
+    },
+    {
+      "name": "a bad entry is skipped, the others stand",
+      "text": "# Check-in\n\nBedtime: 21:30\nEnergy: 10:00, 25:00, noon, 9:30\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": [
+        "09:30",
+        "10:00"
+      ]
+    },
+    {
+      "name": "duplicates are dropped and the list is sorted",
+      "text": "# Check-in\n\nBedtime: 21:30\nEnergy: 14:00, 10:00, 14:00\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": [
+        "10:00",
+        "14:00"
+      ]
+    },
+    {
+      "name": "more than four keeps the earliest four",
+      "text": "# Check-in\n\nBedtime: 21:30\nEnergy: 18:00, 08:00, 16:00, 10:00, 12:00\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": [
+        "08:00",
+        "10:00",
+        "12:00",
+        "16:00"
+      ]
+    },
+    {
+      "name": "energy as a list item, key in any case",
+      "text": "# Check-in\n\n- energy: 11:15\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": [
+        "11:15"
+      ]
+    },
+    {
+      "name": "the first energy line wins",
+      "text": "# Check-in\n\nBedtime: 21:30\nEnergy: 10:00\nEnergy: 15:00\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": [
+        "10:00"
+      ]
+    },
+    {
+      "name": "an energy line in a fence is not read",
+      "text": "# Check-in\n\n```\nEnergy: 10:00\n```\n",
+      "bedtime": "21:30",
+      "symptoms": [],
+      "exposures": [],
+      "energy": []
     }
   ],
   "medications": [
@@ -2028,6 +2150,250 @@
       "line": "- 2026-12-11 vitals rhr 52 <!--hk:-->",
       "parsed": null,
       "formatted": null
+    },
+    {
+      "line": "- 2026-12-20 energy 10:04 3",
+      "parsed": {
+        "date": "2026-12-20",
+        "marker": null,
+        "energy": {
+          "time": "10:04",
+          "level": 3
+        }
+      },
+      "formatted": "- 2026-12-20 energy 10:04 3"
+    },
+    {
+      "line": "- 2026-12-20 energy 14:10 5",
+      "parsed": {
+        "date": "2026-12-20",
+        "marker": null,
+        "energy": {
+          "time": "14:10",
+          "level": 5
+        }
+      },
+      "formatted": "- 2026-12-20 energy 14:10 5"
+    },
+    {
+      "line": "- 2026-12-20 energy 23:59 1",
+      "parsed": {
+        "date": "2026-12-20",
+        "marker": null,
+        "energy": {
+          "time": "23:59",
+          "level": 1
+        }
+      },
+      "formatted": "- 2026-12-20 energy 23:59 1"
+    },
+    {
+      "line": "  - 2026-12-20 energy 9:05 2",
+      "parsed": {
+        "date": "2026-12-20",
+        "marker": null,
+        "energy": {
+          "time": "09:05",
+          "level": 2
+        }
+      },
+      "formatted": "- 2026-12-20 energy 09:05 2"
+    },
+    {
+      "line": "- 2026-12-20 energy 10:04 0",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-20 energy 10:04 6",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-20 energy 10:04 03",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-20 energy 10:04 3 extra",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-20 energy 10:04",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-20 energy 3 10:04",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-20 energy 24:00 3",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-20 energy 10:04 +3",
+      "parsed": null,
+      "formatted": null
+    },
+    {
+      "line": "- 2026-12-20 energy 10:04 3.0",
+      "parsed": null,
+      "formatted": null
+    }
+  ],
+  "energy_slots": [
+    {
+      "name": "before the first slot",
+      "times": [
+        "10:00",
+        "14:00"
+      ],
+      "readings": [],
+      "now": "2026-12-20 09:59",
+      "open": null
+    },
+    {
+      "name": "the slot opens on its minute",
+      "times": [
+        "10:00",
+        "14:00"
+      ],
+      "readings": [],
+      "now": "2026-12-20 10:00",
+      "open": "2026-12-20 10:00"
+    },
+    {
+      "name": "a laptop waking at 11:30 is still asked",
+      "times": [
+        "10:00",
+        "14:00"
+      ],
+      "readings": [],
+      "now": "2026-12-20 11:30",
+      "open": "2026-12-20 10:00"
+    },
+    {
+      "name": "closed after two hours",
+      "times": [
+        "10:00",
+        "14:00"
+      ],
+      "readings": [],
+      "now": "2026-12-20 12:00",
+      "open": null
+    },
+    {
+      "name": "answered during the slot",
+      "times": [
+        "10:00",
+        "14:00"
+      ],
+      "readings": [
+        "2026-12-20 10:04"
+      ],
+      "now": "2026-12-20 10:30",
+      "open": null
+    },
+    {
+      "name": "answered by an early reading",
+      "times": [
+        "10:00",
+        "14:00"
+      ],
+      "readings": [
+        "2026-12-20 09:50"
+      ],
+      "now": "2026-12-20 10:00",
+      "open": null
+    },
+    {
+      "name": "a reading more than 30 minutes early does not answer",
+      "times": [
+        "10:00",
+        "14:00"
+      ],
+      "readings": [
+        "2026-12-20 09:29"
+      ],
+      "now": "2026-12-20 10:00",
+      "open": "2026-12-20 10:00"
+    },
+    {
+      "name": "a reading from another day does not answer",
+      "times": [
+        "10:00",
+        "14:00"
+      ],
+      "readings": [
+        "2026-12-19 10:04"
+      ],
+      "now": "2026-12-20 10:30",
+      "open": "2026-12-20 10:00"
+    },
+    {
+      "name": "closed by the next slot",
+      "times": [
+        "10:00",
+        "11:00"
+      ],
+      "readings": [],
+      "now": "2026-12-20 11:00",
+      "open": "2026-12-20 11:00"
+    },
+    {
+      "name": "the earlier slot is closed when the next opens, even unanswered",
+      "times": [
+        "10:00",
+        "11:00"
+      ],
+      "readings": [
+        "2026-12-20 11:01"
+      ],
+      "now": "2026-12-20 11:30",
+      "open": null
+    },
+    {
+      "name": "the second slot of the day",
+      "times": [
+        "10:00",
+        "14:00"
+      ],
+      "readings": [
+        "2026-12-20 10:04"
+      ],
+      "now": "2026-12-20 14:10",
+      "open": "2026-12-20 14:00"
+    },
+    {
+      "name": "a late slot is open past midnight",
+      "times": [
+        "23:00"
+      ],
+      "readings": [],
+      "now": "2026-12-21 00:30",
+      "open": "2026-12-20 23:00"
+    },
+    {
+      "name": "a late slot answered before midnight",
+      "times": [
+        "23:00"
+      ],
+      "readings": [
+        "2026-12-20 23:10"
+      ],
+      "now": "2026-12-21 00:30",
+      "open": null
+    },
+    {
+      "name": "no times, no slot",
+      "times": [],
+      "readings": [],
+      "now": "2026-12-20 10:30",
+      "open": null
     }
   ]
 }
