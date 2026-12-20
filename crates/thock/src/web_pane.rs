@@ -64,6 +64,8 @@ actions!(
     ]
 );
 
+// Only macOS installs a page builder.
+#[cfg_attr(not(target_os = "macos"), expect(unused_variables))]
 pub fn init(cx: &mut App) {
     #[cfg(target_os = "macos")]
     set_page_builder(Rc::new(macos::build_page), cx);
