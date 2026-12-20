@@ -1,6 +1,6 @@
 # Thock V62 - Health dashboard: your record as charts
 
-**Status:** Implemented (2026-12-20): PR #230
+**Status:** Shipped (2026-12-20): merged as #230, by-hand checks passed
 **Owner:** Diego · **Date:** 2026-12-20
 **Companion docs:** `v61-web-pane.md` (the pane that shows it), `v59-health-routine.md` §6.4 (the
 log), §7 (the timeline), §9.1 (`conventions.md`), §10 (the bridge wall)

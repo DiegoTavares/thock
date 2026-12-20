@@ -634,7 +634,7 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   folder, and a web link reaches the browser only when you clicked it. Arrows, `j`/`k`, page keys
   and `g g`/`shift-g` scroll it; `enter` hands the keyboard to the page and `escape` takes it back.
   The files are unchanged and still open in any browser; Linux keeps opening the system browser.
-  Spec `specs/v61-web-pane.md`. _(shipped on `main` with the V61 PR, by-hand checks passed)_
+  Spec `specs/v61-web-pane.md`. _(shipped 2026-12-20: merged as #229, by-hand checks passed)_
 
 - [x] **Health dashboard:** the Health Routine ships a page of charts, opened in the web pane:
   sleep per night with its stages, resting heart rate, HRV, steps and workouts, and a grid of
@@ -643,7 +643,7 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   so the open page follows a check-in or a phone import by itself; the page
   (`health/site/index.html`) is the person's, and their agent changes what it draws by editing
   it. A day nobody answered is drawn as unknown, never as a good day. No network, and behind the
-  bridge wall. Spec `specs/v62-health-dashboard.md`. _(shipped on `main` with the V62 PR)_
+  bridge wall. Spec `specs/v62-health-dashboard.md`. _(shipped 2026-12-20: merged as #230, by-hand checks passed)_
 
 ---
 
