@@ -47,6 +47,9 @@ struct RootView: View {
                     SectionScreen(note: note, key: key, editingLine: editing)
                 case .healthCheckIn(let day, let stepTwo):
                     HealthCheckInSheet(day: day, stepTwo: stepTwo)
+                case .energy:
+                    EnergySheet()
+                        .presentationDetents([.height(300)])
                 }
             }
             .presentationBackground(Theme.surface)

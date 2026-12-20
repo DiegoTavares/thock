@@ -318,6 +318,7 @@ struct DayCanvas: View {
                         CardView(card: card, view: view, note: .day(day))
                         if isToday, card.id == inboxAfter {
                             HealthRowOnToday()
+                            EnergyRowOnToday()
                             InboxRow()
                             BacklogRowOnToday()
                             RemindersRowOnToday()
@@ -325,6 +326,7 @@ struct DayCanvas: View {
                     }
                     if isToday, inboxAfter == nil {
                         HealthRowOnToday()
+                        EnergyRowOnToday()
                         InboxRow()
                         BacklogRowOnToday()
                         RemindersRowOnToday()
@@ -336,6 +338,7 @@ struct DayCanvas: View {
                         .foregroundStyle(Theme.dim)
                     if isToday {
                         HealthRowOnToday()
+                        EnergyRowOnToday()
                         InboxRow()
                         BacklogRowOnToday()
                         RemindersRowOnToday()

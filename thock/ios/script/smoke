@@ -23,7 +23,8 @@
 #   8. with the Health Routine turned on at the desk, the notification's
 #      Nothing unusual writes the day's `## Health` section with no `Had:`,
 #      and the check-in sheet's answer replaces it, on the phone and at the
-#      practice desk.
+#      practice desk; an energy notification's level lands as one line in
+#      the month's health log, on the phone and at the practice desk.
 #
 # Exits non-zero on the first failure.
 #
@@ -269,6 +270,18 @@ section_has "daily/$checkin_day.md" "## Health" "- Took: nothing" || fail "the a
 ! file_has "daily/$checkin_day.md" "nothing unusual" || fail "the sheet's answer did not replace the notification's"
 wait_for "the sheet's answer at the practice desk" desk_has "- Check-in: headache"
 wait_for "the check-in acked by the practice desk" queue_empty
+
+step "health: a level from the energy notification"
+xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
+xcrun simctl launch "$udid" "$bundle" -thock-script "energy:4" >/dev/null
+energy_log="health/log/$(date +%Y-%m).md"
+wait_for "the reading in the phone's health log" file_has "$energy_log" "- $today energy "
+file_has "$energy_log" "# Health log $(date +%Y-%m)" || fail "the health log was not created from its title"
+[[ "$(count_in "$energy_log" " energy ")" == 1 ]] || fail "the energy answer wrote more than one line"
+sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = '$energy_log'" |
+    grep -qE "^- $today energy [0-9]{2}:[0-9]{2} 4\$" || fail "the reading is not the level answered at a minute"
+wait_for "the reading at the practice desk" desk_has "- $today energy "
+wait_for "the reading acked by the practice desk" queue_empty
 
 step "watch: captures and a tick through the link, each sent twice"
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true

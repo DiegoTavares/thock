@@ -45,6 +45,8 @@ enum AppSheet: Identifiable, Equatable {
     /// The bedtime check-in for a day (V59 §11.2), on its second step after
     /// the notification's *Nothing unusual*.
     case healthCheckIn(day: VaultDay, stepTwo: Bool)
+    /// The energy picker (V63 §10): five levels, one tap writes.
+    case energy
 
     // The id stays put while the sheet's own state moves, so a restore of
     // the sheet that is already up updates it instead of presenting again.
@@ -59,6 +61,7 @@ enum AppSheet: Identifiable, Equatable {
         case .calendar: return "calendar"
         case .section: return "section"
         case .healthCheckIn: return "health"
+        case .energy: return "energy"
         }
     }
 
@@ -66,7 +69,7 @@ enum AppSheet: Identifiable, Equatable {
     /// lock. A capture or a clip shows only what the person types.
     var readsVault: Bool {
         switch self {
-        case .capture, .clip: return false
+        case .capture, .clip, .energy: return false
         default: return true
         }
     }
@@ -461,7 +464,9 @@ final class AppModel {
     private func refreshAlerts() async {
         guard let session else { return }
         await AppDelegate.notifier.refresh(alerts: session.reminderAlerts(), open: session.openReminderIdentifiers(), health: session.healthAlert(),
-                                           checkInDone: { session.isCheckInNotificationDone(ringAt: $0) })
+                                           energy: session.energyAlerts(),
+                                           checkInDone: { session.isCheckInNotificationDone(ringAt: $0) },
+                                           energyDone: { session.isEnergyNotificationDone(identifier: $0, ringAt: $1) })
         // Health's wakes follow the Routine, as its notification does.
         await updateHealthDelivery()
         await askToRingForCheckIn()
@@ -469,11 +474,14 @@ final class AppModel {
 
     @ObservationIgnored private var askedToRingForCheckIn = false
 
-    /// The first time the Health Routine is on the phone with a bedtime, the
-    /// phone asks to ring (V59 §11.1), as the Reminder chip does; never at
-    /// first launch, and never from the background.
+    /// The first time the Health Routine is on the phone with a bedtime or
+    /// an energy time, the phone asks to ring (V59 §11.1, V63 §10), as the
+    /// Reminder chip does; never at first launch, and never from the
+    /// background.
     private func askToRingForCheckIn() async {
-        guard !askedToRingForCheckIn, UIApplication.shared.applicationState == .active, session?.healthAlert() != nil else { return }
+        guard !askedToRingForCheckIn, UIApplication.shared.applicationState == .active, let session,
+              session.healthAlert() != nil || !session.energyAlerts().isEmpty
+        else { return }
         askedToRingForCheckIn = true
         await askToRing()
     }
@@ -583,6 +591,55 @@ final class AppModel {
     private func offerStepTwo() {
         guard sheet == nil, let day = session?.takeStepTwoOffer() else { return }
         openCheckIn(day: day, stepTwo: true)
+    }
+
+    // MARK: Energy (V63 §10)
+
+    /// A level from the energy notification, which may have launched the
+    /// app in the background: the reading stamped with the tap, then one
+    /// round, inside one background task, as a reminder's answer is. No
+    /// Health import.
+    func answerEnergy(level: Int) async {
+        await withBackgroundTime {
+            await boot()
+            await writeEnergy(level: level)
+        }
+    }
+
+    /// `answerEnergy` once the notebook is open; the smoke script calls it
+    /// directly.
+    private func writeEnergy(level: Int) async {
+        guard phase == .ready else { return }
+        guard perform({ try $0.logEnergy(level: level) }) else { return }
+        await refreshAlerts()
+        await syncInBackground()
+    }
+
+    /// A tap on the energy notification: the picker, once the app has
+    /// greeted its person.
+    func openEnergyFromNotification() async {
+        await boot()
+        EntryPoint.leave(.energy)
+        if phase == .ready, !needsGreeting {
+            takePendingEntry()
+        }
+    }
+
+    func openEnergyPicker() {
+        guard phase == .ready, let session, session.hasHealthRoutine else {
+            show(HealthRoutineMissing().description, action: "")
+            return
+        }
+        sheet = .energy
+    }
+
+    /// A level from the picker or the Today row. The write's round starts
+    /// from the store change, as any in-app write's does.
+    @discardableResult
+    func logEnergy(level: Int) -> Bool {
+        guard perform({ try $0.logEnergy(level: level) }) else { return false }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        return true
     }
 
     static let health = HealthKitSource()
@@ -951,6 +1008,7 @@ final class AppModel {
         case .clip: sheet = .clip
         case .ask: sheet = .ask
         case .healthCheckIn: openCheckIn(day: day)
+        case .energy: openEnergyPicker()
         }
     }
 
@@ -1024,7 +1082,7 @@ final class AppModel {
         case .calendar?: point.sheet = .calendar
         // A check-in is a few taps; the notification or the Today row brings
         // it back, so it is not one of the places the app returns to.
-        case .healthCheckIn?, nil: break
+        case .healthCheckIn?, .energy?, nil: break
         }
         do {
             if point.isHome {
@@ -1347,7 +1405,7 @@ final class AppModel {
 
     /// Launch arguments for looking at a screen without tapping to it:
     /// `-thock-practice` opens the practice notebook from a fresh install,
-    /// `-thock-open <journal|idea|clip|ask|checkin|receipts|you|dock|calendar|backlog|reminders>` opens a sheet, the backlog or Reminders,
+    /// `-thock-open <journal|idea|clip|ask|checkin|energy|receipts|you|dock|calendar|backlog|reminders>` opens a sheet, the backlog or Reminders,
     /// `-thock-day <offset>` shows another day, `-thock-week <offset>` a week,
     /// `-thock-looks <dark|light|system>` sets the appearance.
     private func applyLaunchArguments() async {
@@ -1482,6 +1540,11 @@ final class AppModel {
             case "checkin-nothing":
                 // The notification's *Nothing unusual* (V59 §11.1).
                 await writeNothingUnusual(ringAt: Date())
+            case "energy" where parts.count == 2:
+                // `energy:<level>`: a level from the notification (V63 §10).
+                if let level = Int(parts[1]) {
+                    await writeEnergy(level: level)
+                }
             case "checkin" where parts.count >= 2:
                 // `checkin:<symptom keys>:<exposure keys>`, comma-separated:
                 // the sheet ticked and saved (V59 §11.2).
@@ -1579,6 +1642,8 @@ final class AppModel {
             show("That reminder changed since this list was drawn. Look again.")
         } catch let error as HealthPlacementError {
             show("The check-in didn't save: \(error).", action: "")
+        } catch let error as HealthRoutineMissing {
+            show(error.description, action: "")
         } catch {
             show("That didn't save. Try again.")
         }

@@ -223,6 +223,8 @@ public struct HealthCheckInForm: Equatable, Sendable {
 
 /// A write that needs the Health Routine on this phone.
 public struct HealthRoutineMissing: Error, CustomStringConvertible {
+    public init() {}
+
     public var description: String { "The Health Routine isn't on this phone. Turn it on at your desk." }
 }
 
