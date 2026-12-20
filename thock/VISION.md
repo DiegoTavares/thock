@@ -231,7 +231,7 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
 - [x] **Week Review skill** — ships with the Timeline Routine: aggregate daily/weekly notes + GitHub PRs (`gh`) / GitLab MRs (`glab`), append an AI review to the weekly note, and feed the dashboard. Rides the `gh`/`glab` CLIs; guided MCP connectors still pending. _(shipped)_
 - [x] **Lifestyle Routine — money in the service of a life you named** — the routine that replaces the planned Friday Finance skill with something wider: an editable **Coach** persona (Cal Newport's lifestyle-centric planning, Morgan Housel's psychology of money) that every skill adopts; a ten-question setup interview writing `lifestyle/vision.md`, then — only once real numbers have landed — `lifestyle/plan.md` (cost of the vision → gap → dated targets → weekly mechanics, every number citing the sentence it came from); one source-agnostic data contract over an MCP server, a folder of statements, or plain conversation, normalizing into `lifestyle/site/data.js` as the single numeric record; and a **Money Ritual** that proposes the period's moves from `accounts.md` rules, checks plan drift, ties the week back to the vision, and logs only what the user confirms they did. Read-only toward every source — Thock never moves money. Ships in the Add Routine catalog (not default-installed) with a burn-vs-income Money Dashboard; all prose and HTML in the vault, the only Rust a catalog registration. Spec `specs/v14-lifestyle-routine.md`. _(shipped)_
 - [ ] **Journaling Topic skill** — detect avoidance/momentum, surface a neglected topic. Read-only. _(planned)_
-- [x] **Dashboard output type** — `data.js → static HTML that computes its own analytics`, shipped as the Timeline Routine's Weekly Dashboard and generalized into the Routine format as an openable browser link. _(shipped)_
+- [x] **Dashboard output type** — `data.js → static HTML that computes its own analytics`, shipped as the Timeline Routine's Weekly Dashboard and generalized into the Routine format as an openable browser link, shown in Thock's web pane on macOS since V61. _(shipped)_
 
 ### Milestone 4 — Onboarding & de-Zed-ification
 - [x] **First-run onboarding** — a fresh vault opens on a *rendered* welcome note; a vault-local
@@ -627,6 +627,14 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   it changes a row; the timeline marks a row whose flag disagrees with its range and a value that
   sits on a limit, and opens the current month with the latest exam of each kind and its age.
   Spec `specs/v60-exam-fidelity.md`. _(shipped 2026-12-15: merged as #224, by-hand checks passed)_
+
+- [x] **Dashboards open inside Thock:** on macOS a Routine's `browser` link to an HTML file in the
+  vault opens in a centre tab instead of the system browser, and reloads when the agent (or anyone)
+  changes its files. The page reads its own folder and nothing else: no network, no other vault
+  folder, and a web link reaches the browser only when you clicked it. Arrows, `j`/`k`, page keys
+  and `g g`/`shift-g` scroll it; `enter` hands the keyboard to the page and `escape` takes it back.
+  The files are unchanged and still open in any browser; Linux keeps opening the system browser.
+  Spec `specs/v61-web-pane.md`. _(shipped on `main` with the V61 PR, by-hand checks passed)_
 
 ---
 
