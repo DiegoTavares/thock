@@ -371,14 +371,17 @@ fn paint_line(
             ),
             origin.y,
         );
-        let mut prev_glyph_position = Point::default();
+        // Each glyph is placed from an anchor, not by adding up the steps from the start of
+        // the line: in f32 the sum drifts by whole pixels over thousands of glyphs.
+        let mut anchor_x = glyph_origin.x;
+        let mut anchor_position = px(0.);
         let mut max_glyph_size = size(px(0.), px(0.));
         let mut first_glyph_x = origin.x;
         for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
-                glyph_origin.x += glyph.position.x - prev_glyph_position.x;
+                glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
                 if glyph_ix == 0 && run_ix == 0 {
                     first_glyph_x = glyph_origin.x;
                 }
@@ -429,8 +432,9 @@ fn paint_line(
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
+                    anchor_x = glyph_origin.x;
+                    anchor_position = glyph.position.x;
                 }
-                prev_glyph_position = glyph.position;
 
                 let mut finished_underline: Option<(Point<Pixels>, UnderlineStyle)> = None;
                 let mut finished_strikethrough: Option<(Point<Pixels>, StrikethroughStyle)> = None;
@@ -614,13 +618,16 @@ fn paint_line_background(
             ),
             origin.y,
         );
-        let mut prev_glyph_position = Point::default();
+        // Each glyph is placed from an anchor, not by adding up the steps from the start of
+        // the line: in f32 the sum drifts by whole pixels over thousands of glyphs.
+        let mut anchor_x = glyph_origin.x;
+        let mut anchor_position = px(0.);
         let mut max_glyph_size = size(px(0.), px(0.));
         for (run_ix, run) in layout.runs.iter().enumerate() {
             max_glyph_size = text_system.bounding_box(run.font_id, layout.font_size).size;
 
             for (glyph_ix, glyph) in run.glyphs.iter().enumerate() {
-                glyph_origin.x += glyph.position.x - prev_glyph_position.x;
+                glyph_origin.x = anchor_x + (glyph.position.x - anchor_position);
 
                 if wraps.peek() == Some(&&WrapBoundary { run_ix, glyph_ix }) {
                     wraps.next();
@@ -653,8 +660,9 @@ fn paint_line_background(
                         wraps.peek(),
                     );
                     glyph_origin.y += line_height;
+                    anchor_x = glyph_origin.x;
+                    anchor_position = glyph.position.x;
                 }
-                prev_glyph_position = glyph.position;
 
                 let mut finished_background: Option<(Point<Pixels>, Hsla)> = None;
                 if glyph.index >= run_end {
@@ -799,7 +807,11 @@ fn aligned_origin_x(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FontId, GlyphId};
+    use crate::{
+        App, AppContext, Context, FontId, GlyphId, IntoElement, Render, ScaledPixels, Styled,
+        TestAppContext, TextRun, Window, black, canvas, font,
+    };
+    use std::rc::Rc;
 
     /// Helper: build a ShapedLine from glyph descriptors without the platform text system.
     /// Each glyph is described as (byte_index, x_position).
@@ -1120,5 +1132,92 @@ mod tests {
         assert_eq!(right.decoration_runs[0].color, green);
         assert_eq!(right.decoration_runs[1].len, 1);
         assert_eq!(right.decoration_runs[1].color, blue);
+    }
+
+    struct UnderlinePaintTestView(Rc<dyn Fn(&mut Window, &mut App)>);
+
+    impl Render for UnderlinePaintTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let paint = self.0.clone();
+            canvas(|_, _, _| {}, move |_, _, window, cx| paint(window, cx)).size_full()
+        }
+    }
+
+    #[gpui::test]
+    fn test_underline_stays_on_its_glyph_on_long_lines(cx: &mut TestAppContext) {
+        const GLYPHS: usize = 20_000;
+        let advance = px(8.1);
+        // Scrolled far right, so the line starts where an f32 steps by 1/64 px and summing the
+        // glyph steps drifts. The last glyph lands inside the window, so its underline is kept.
+        let origin = point(px(50.) - advance * (GLYPHS - 1) as f32, px(0.));
+        let window = cx.add_window(move |_, _| {
+            UnderlinePaintTestView(Rc::new(move |window, cx| {
+                let text = "a".repeat(GLYPHS);
+                let plain = DecorationRun {
+                    len: GLYPHS as u32 - 1,
+                    color: black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let underlined = DecorationRun {
+                    len: 1,
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.),
+                        color: Some(black()),
+                        wavy: false,
+                    }),
+                    ..plain
+                };
+                let mut line = window.text_system().shape_line(
+                    SharedString::new(text.clone()),
+                    px(16.),
+                    &[TextRun {
+                        len: text.len(),
+                        font: font(".ZedMono"),
+                        color: black(),
+                        background_color: None,
+                        underline: None,
+                        strikethrough: None,
+                    }],
+                    None,
+                );
+                line.decoration_runs = SmallVec::from(vec![plain, underlined]);
+                let mut runs = line.layout.runs.clone();
+                // Multiplied, not summed, like the shaper positions glyphs exactly.
+                for (glyph_count, glyph) in
+                    runs.iter_mut().flat_map(|run| &mut run.glyphs).enumerate()
+                {
+                    glyph.position.x = advance * glyph_count as f32;
+                }
+                let last_glyph_x = runs[0].glyphs[GLYPHS - 1].position.x;
+                line.layout = Arc::new(LineLayout {
+                    font_size: line.layout.font_size,
+                    width: advance * GLYPHS as f32,
+                    ascent: line.layout.ascent,
+                    descent: line.layout.descent,
+                    runs,
+                    len: line.layout.len,
+                });
+
+                let underline_count = window.next_frame.scene.underlines.len();
+                line.paint(origin, px(20.), TextAlign::Left, None, window, cx)
+                    .unwrap();
+                let underlines = &window.next_frame.scene.underlines[underline_count..];
+                let scale_factor = window.scale_factor();
+                assert_eq!(
+                    underlines
+                        .iter()
+                        .map(|underline| underline.bounds.origin.x)
+                        .collect::<Vec<_>>(),
+                    vec![ScaledPixels(crate::util::round_to_device_pixel(
+                        (origin.x + last_glyph_x).0,
+                        scale_factor,
+                    ))]
+                );
+            }))
+        });
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
     }
 }

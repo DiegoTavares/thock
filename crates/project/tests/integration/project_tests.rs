@@ -87,10 +87,17 @@ use std::{
 };
 #[cfg(target_os = "linux")]
 use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _};
+#[cfg(unix)]
+use std::{
+    fs::OpenOptions,
+    sync::mpsc::{self, RecvTimeoutError},
+};
 use sum_tree::SumTree;
 use task::{ResolvedTask, ShellKind, TaskContext};
 use text::{Anchor, PointUtf16, ReplicaId, ToOffset, Unclipped};
 use unindent::Unindent as _;
+#[cfg(unix)]
+use util::ResultExt as _;
 use util::{
     RandomCharIter, TryFutureExt as _, assert_set_eq, maybe, path,
     paths::{PathMatcher, PathStyle},
@@ -1351,6 +1358,171 @@ async fn test_managing_project_specific_settings(cx: &mut gpui::TestAppContext) 
             ),
         ]
     );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+async fn test_fifo_settings_file_does_not_block_other_settings_files(
+    cx: &mut gpui::TestAppContext,
+) {
+    init_test(cx);
+    cx.executor().allow_parking();
+
+    let dir = TempTree::new(json!({
+        ".zed": {},
+        "b": {
+            ".zed": {
+                "settings.json": r#"{ "tab_size": 2 }"#,
+            },
+        },
+    }));
+    let fifo = dir.path().join(".zed").join("settings.json");
+    let status = util::command::new_command("mkfifo")
+        .arg(&fifo)
+        .status()
+        .await
+        .unwrap();
+    assert_eq!(status.code(), Some(0), "mkfifo {fifo:?} failed");
+
+    let (settings_loaded_tx, settings_loaded_rx) = mpsc::channel::<()>();
+    let fifo_releaser = std::thread::spawn(move || {
+        if settings_loaded_rx.recv_timeout(Duration::from_secs(10))
+            != Err(RecvTimeoutError::Timeout)
+        {
+            return false;
+        }
+        while settings_loaded_rx.recv_timeout(Duration::from_millis(1))
+            == Err(RecvTimeoutError::Timeout)
+        {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&fifo)
+                .log_err();
+        }
+        true
+    });
+
+    let project = Project::test(RealFs::new(None, cx.executor()), [dir.path()], cx).await;
+    cx.run_until_parked();
+    let worktree = project.read_with(cx, |project, cx| project.worktrees(cx).next().unwrap());
+    let (fifo_entry, tab_sizes) = cx.read(|cx| {
+        let worktree = worktree.read(cx);
+        (
+            worktree
+                .entry_for_path(rel_path(".zed/settings.json"))
+                .map(|entry| entry.is_fifo),
+            cx.global::<SettingsStore>()
+                .local_settings(worktree.id())
+                .map(|(path, content)| (path, content.all_languages.defaults.tab_size))
+                .collect::<Vec<_>>(),
+        )
+    });
+    drop(settings_loaded_tx);
+    let settings_load_blocked = fifo_releaser.join().unwrap();
+
+    assert_eq!(
+        (fifo_entry, tab_sizes, settings_load_blocked),
+        (
+            Some(true),
+            vec![(rel_path("b").into_arc(), NonZeroU32::new(2))],
+            false,
+        )
+    );
+}
+
+#[gpui::test]
+async fn test_project_tasks_and_debug_scenarios_require_trust(cx: &mut gpui::TestAppContext) {
+    use project::trusted_worktrees::{self, DbTrustedPaths, PathTrust, TrustedWorktrees};
+
+    init_test(cx);
+    TaskStore::init(None);
+    cx.update(|cx| trusted_worktrees::init(DbTrustedPaths::default(), cx));
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/dir"),
+        json!({
+            ".zed": {
+                "settings.json": r#"{ "tab_size": 8 }"#,
+                "tasks.json": r#"[{ "label": "initial", "command": "echo initial", "hooks": ["create_worktree"] }]"#,
+                "debug.json": r#"[{ "label": "debug", "adapter": "Debugpy", "request": "launch" }]"#,
+            },
+            "file.rs": ""
+        }),
+    )
+    .await;
+
+    let project = Project::test_with_worktree_trust(fs.clone(), [path!("/dir").as_ref()], cx).await;
+    cx.run_until_parked();
+    let worktree_store = project.read_with(cx, |project, _| project.worktree_store());
+    let worktree_id = worktree_store.read_with(cx, |store, cx| {
+        store.worktrees().next().unwrap().read(cx).id()
+    });
+    let inventory = project.read_with(cx, |project, cx| {
+        project
+            .task_store()
+            .read(cx)
+            .task_inventory()
+            .unwrap()
+            .clone()
+    });
+    let contexts = TaskContexts {
+        active_worktree_context: Some((worktree_id, TaskContext::default())),
+        ..Default::default()
+    };
+    let hooks = HashSet::from_iter([task::TaskHook::CreateWorktree]);
+
+    assert!(inventory.read_with(cx, |inventory, _| {
+        inventory
+            .templates_with_hooks(&hooks, worktree_id)
+            .is_empty()
+    }));
+    let (_, scenarios) = inventory
+        .update(cx, |inventory, cx| {
+            inventory.list_debug_scenarios(&contexts, Vec::new(), Vec::new(), false, cx)
+        })
+        .await;
+    assert!(scenarios.is_empty());
+
+    fs.save(
+        path!("/dir/.zed/tasks.json").as_ref(),
+        &r#"[{ "label": "updated", "command": "echo updated", "hooks": ["create_worktree"] }]"#
+            .into(),
+        Default::default(),
+    )
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    assert!(inventory.read_with(cx, |inventory, _| {
+        inventory
+            .templates_with_hooks(&hooks, worktree_id)
+            .is_empty()
+    }));
+
+    let trusted_worktrees = cx.update(|cx| TrustedWorktrees::try_get_global(cx).unwrap());
+    trusted_worktrees.update(cx, |store, cx| {
+        store.trust(
+            &worktree_store,
+            HashSet::from_iter([PathTrust::Worktree(worktree_id)]),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+
+    let templates = inventory.read_with(cx, |inventory, _| {
+        inventory.templates_with_hooks(&hooks, worktree_id)
+    });
+    assert_eq!(templates.len(), 1);
+    assert_eq!(templates[0].1.label, "updated");
+    assert_eq!(templates[0].1.command, "echo updated");
+    let (_, scenarios) = inventory
+        .update(cx, |inventory, cx| {
+            inventory.list_debug_scenarios(&contexts, Vec::new(), Vec::new(), false, cx)
+        })
+        .await;
+    assert_eq!(scenarios.len(), 1);
+    assert_eq!(scenarios[0].1.label, "debug");
 }
 
 #[gpui::test]
