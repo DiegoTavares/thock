@@ -160,10 +160,10 @@ extension VaultSession {
     }
 
     /// The alerts to hand iOS now: one fewer while the bedtime check-in
-    /// holds a slot (V59 §11.1).
+    /// holds a slot (V59 §11.1), and one fewer per energy time (V63 §10).
     public func reminderAlerts(now: Date = Date()) -> [ReminderAlert] {
         let parts = calendar.dateComponents([.hour, .minute], from: now)
         return ReminderSchedule.alerts(index: reminderIndex(now: now), settings: config.reminders, today: today(now: now), now: ClockTime(clampingHour: parts.hour ?? 0, minute: parts.minute ?? 0),
-                                       limit: ReminderSchedule.limit(withHealth: healthAlert() != nil))
+                                       limit: ReminderSchedule.limit(withHealth: healthAlert() != nil, energyTimes: energyAlerts().count))
     }
 }

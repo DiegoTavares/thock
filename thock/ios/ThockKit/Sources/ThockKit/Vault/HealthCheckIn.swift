@@ -40,10 +40,87 @@ public enum HealthAnswer: String, CaseIterable, Sendable {
     case something = "thock.health.something"
 }
 
+/// One energy notification (V63 §10): repeating every day at `time`.
+public struct EnergyAlert: Hashable, Sendable {
+    /// `health:energy:HH:MM`.
+    public var identifier: String
+    public var time: ClockTime
+    public var title: String
+    public var body: String
+}
+
+/// The energy prompt's notifications (V63 §10), one per `Energy:` time,
+/// under the bedtime notification's rules.
+public enum EnergySchedule {
+    public static let identifierPrefix = "health:energy:"
+    public static let category = "thock.energy"
+    static let title = "How's your energy?"
+    static let body = "1 is drained, 5 is full"
+
+    public static func identifier(_ time: ClockTime) -> String {
+        identifierPrefix + time.description
+    }
+
+    /// The time an identifier was scheduled for, when it is one of ours.
+    public static func time(in identifier: String) -> ClockTime? {
+        guard identifier.hasPrefix(identifierPrefix) else { return nil }
+        let rest = String(identifier.dropFirst(identifierPrefix.count))
+        // Only the zero-padded form we write, so one time has one identifier.
+        guard let time = ClockTime(rest), time.description == rest else { return nil }
+        return time
+    }
+
+    /// The notifications to keep scheduled: none without the Routine in the
+    /// phone's copy or without an `Energy:` line.
+    public static func alerts(definition: CheckInDefinition?) -> [EnergyAlert] {
+        (definition?.energy ?? []).map { EnergyAlert(identifier: identifier($0), time: $0, title: title, body: body) }
+    }
+
+    /// What to take back and what to add, given what iOS holds. Only energy
+    /// requests are looked at; one still wanted with the same words and
+    /// minute is left alone.
+    public static func changes(pending: [ReminderSchedule.Pending], wanted: [EnergyAlert]) -> (remove: [String], add: [EnergyAlert]) {
+        var kept: Set<String> = []
+        var remove: [String] = []
+        for request in pending where request.identifier.hasPrefix(identifierPrefix) {
+            if let alert = wanted.first(where: { $0.identifier == request.identifier }), alert.title == request.title, alert.body == request.body,
+               alert.time == request.time, !kept.contains(request.identifier) {
+                kept.insert(request.identifier)
+            } else {
+                remove.append(request.identifier)
+            }
+        }
+        return (remove, wanted.filter { !kept.contains($0.identifier) })
+    }
+
+    /// The slot a notification scheduled at `time` that rang at `ringAt`
+    /// asked for: `time` on the day it rang, or the day before when the ring
+    /// came in after midnight for a slot that began before it.
+    public static func slot(time: ClockTime, ringAt: LocalMinute) -> LocalMinute {
+        LocalMinute(day: time <= ringAt.time ? ringAt.day : ringAt.day.adding(days: -1), time: time)
+    }
+}
+
+/// The energy notification's five answers (V63 §10), one per level.
+public enum EnergyAnswer {
+    static let prefix = "thock.energy."
+
+    public static func identifier(level: Int) -> String {
+        prefix + String(level)
+    }
+
+    /// The level an action identifier answers with, when it is one of ours.
+    public static func level(in action: String) -> Int? {
+        guard action.hasPrefix(prefix), let level = Int(action.dropFirst(prefix.count)), Health.energyLevels.contains(level) else { return nil }
+        return level
+    }
+}
+
 extension ReminderSchedule {
-    /// iOS's 64, less the one the bedtime check-in holds while scheduled.
-    public static func limit(withHealth: Bool) -> Int {
-        withHealth ? limit - 1 : limit
+    /// iOS's 64, less the one the bedtime check-in holds while scheduled
+    /// and one per scheduled energy time.
+    public static func limit(withHealth: Bool, energyTimes: Int = 0) -> Int {
+        limit - (withHealth ? 1 : 0) - energyTimes
     }
 }
 
@@ -144,6 +221,11 @@ public struct HealthCheckInForm: Equatable, Sendable {
     }
 }
 
+/// A write that needs the Health Routine on this phone.
+public struct HealthRoutineMissing: Error, CustomStringConvertible {
+    public var description: String { "The Health Routine isn't on this phone. Turn it on at your desk." }
+}
+
 /// Which check-in the Today canvas offers (V59 §11.2).
 public struct HealthCheckInOffer: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
@@ -195,6 +277,51 @@ extension VaultSession {
     /// The bedtime notification to keep scheduled.
     public func healthAlert() -> HealthAlert? {
         HealthSchedule.alert(definition: checkInDefinition)
+    }
+
+    // MARK: Energy (V63 §10)
+
+    /// The energy notifications to keep scheduled.
+    public func energyAlerts() -> [EnergyAlert] {
+        EnergySchedule.alerts(definition: checkInDefinition)
+    }
+
+    /// The readings the phone's copy holds around `now`: this month's log
+    /// and last month's, since a slot or its early half hour can straddle
+    /// the turn of a month.
+    func energyReadings(around now: LocalMinute) -> [LocalMinute] {
+        var paths = [Health.logPath(now.day.adding(days: -1)), Health.logPath(now.day)]
+        if paths[0] == paths[1] {
+            paths.removeFirst()
+        }
+        return paths.flatMap { Health.energyReadings(store.content($0) ?? "") }
+    }
+
+    /// The slot open and unanswered at `now` in the phone's copy, by its
+    /// start; `nil` without the Routine or an `Energy:` line.
+    public func openEnergySlot(now: Date = Date()) -> LocalMinute? {
+        guard let times = checkInDefinition?.energy, !times.isEmpty else { return nil }
+        let minute = LocalMinute(now, calendar: calendar)
+        return Health.openEnergySlot(times: times, readings: energyReadings(around: minute), now: minute)
+    }
+
+    /// Logs a reading of `level` (1–5) stamped with `now`, the minute it was
+    /// answered (V63 §5.2): one `append` to the month's log, creating it
+    /// from its title. Refused without the Routine.
+    public func logEnergy(level: Int, now: Date = Date()) throws {
+        guard hasHealthRoutine else { throw HealthRoutineMissing() }
+        let minute = LocalMinute(now, calendar: calendar)
+        let line = HealthLogLine(date: minute.day, record: .energy(Energy(time: minute.time, level: level)), marker: nil)
+        try record(writes(now: now).healthLog([line]))
+    }
+
+    /// Whether a delivered energy notification is done with: the slot it
+    /// rang for is no longer the open, unanswered one (answered anywhere,
+    /// closed, or its time gone from `Energy:`).
+    public func isEnergyNotificationDone(identifier: String, ringAt: Date, now: Date = Date()) -> Bool {
+        guard let time = EnergySchedule.time(in: identifier) else { return true }
+        let slot = EnergySchedule.slot(time: time, ringAt: LocalMinute(ringAt, calendar: calendar))
+        return openEnergySlot(now: now) != slot
     }
 
     /// The sheet for `day`, filled in from its earlier answer.
