@@ -256,7 +256,7 @@ from the phone's lock screen and see the line arrive at the desk.
 - [x] `log_energy`, the two actions, the picker, keymaps (§6.1)
 - [x] The prompt (§6.2)
 - [x] Timeline line and `data.js` field (§7)
-- [ ] The page's Energy section (§8)
+- [x] The page's Energy section (§8)
 - [x] `conventions.md`, `Health.md`, Set Up Health, manifest (§7, §9); wall test (§11)
 
 **Phase 2: the phone**

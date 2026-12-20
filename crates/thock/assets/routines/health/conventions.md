@@ -160,7 +160,8 @@ window.HEALTH = {
 Rules the page keeps, and any edit to it must keep:
 
 - **Unknown is drawn as unknown.** A `"none"` day is a hatched column; a `null` `had` hatches
-  only the exposure rows. A night with no sleep record is a gap, not a zero bar.
+  only the exposure rows. A night with no sleep record is a gap, not a zero bar. A day with no
+  energy reading breaks the energy line: never a zero, never filled in.
 - Text from `data.js` reaches the page through `textContent`, never `innerHTML`: marker names
   and units were transcribed from a lab's report.
 - A chart of exam rows marks a `doubtful` row and an exam with no `checked` as unverified, and

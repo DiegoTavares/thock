@@ -3696,6 +3696,15 @@ mod tests {
             .filter_map(|(index, attribute)| page[index + attribute.len()..].split('"').next())
             .collect();
         assert_eq!(sources, vec!["data.js"]);
+        // V63 §8: the Energy section sits between Sleep and Vitals.
+        let position = |id: &str| {
+            page.find(&format!("<section class=\"panel\" id=\"{id}\">"))
+                .unwrap_or_else(|| panic!("the page has {id}"))
+        };
+        assert!(position("sleepPanel") < position("energyPanel"));
+        assert!(position("energyPanel") < position("vitalsPanel"));
+        assert!(page.contains("No energy readings yet. Add "));
+        assert!(page.contains("\"Energy: 10:00, 14:00\""));
         for range in [
             "data-range=\"30\"",
             "data-range=\"90\"",
