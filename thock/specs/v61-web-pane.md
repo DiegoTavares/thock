@@ -1,6 +1,6 @@
 # Thock V61 - Web pane: dashboards inside the window
 
-**Status:** Implemented (2026-12-20): by-hand checks passed on the Weekly Dashboard
+**Status:** Shipped (2026-12-20): merged as #229, by-hand checks passed
 **Owner:** Diego · **Date:** 2026-12-15
 **Companion docs:** `VISION.md` §12 (Dashboard output type), `v7-dynamic-routines.md` (links),
 `v59-health-routine.md` §10 (the wall around `health/`)
