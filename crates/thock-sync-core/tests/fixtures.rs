@@ -12,15 +12,16 @@ use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use thock_sync_core::{
-    Anchor, Applied, Bedtime, CheckIn, CheckInItem, Context, DailyNotes, DecisionClass, Due, Group,
-    Heading, HealthEntry, HealthLogLine, HealthPlacementError, HealthRecord, Medication,
-    MirrorLine, MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig, ReminderState,
-    Schedule, Sleep, Task, Vitals, When, Workout, Write, add_id, apply, attach, bedtime_on,
-    check_in_day, close, content_hash, cut_text, decision_class, drop_token, effect_present,
-    format_health_log_line, front_matter_date, group, heading_key, health_key, health_log_seed,
-    health_section_lines, health_section_operation, health_section_versions, is_automatic,
-    is_reminder_path, is_syncable_image_path, is_syncable_path, key_check, line_date, line_hash,
-    line_tags, mirror_text, normalize_tag, open, parse_check_in, parse_health_log_line,
+    Anchor, Applied, Bedtime, CheckIn, CheckInItem, Context, DailyNotes, DecisionClass, Due,
+    Energy, Group, Heading, HealthEntry, HealthLogLine, HealthPlacementError, HealthRecord,
+    Medication, MirrorLine, MirrorMark, Operation, Outcome, Place, Placement, ReminderConfig,
+    ReminderState, Schedule, Sleep, Task, Vitals, When, Workout, Write, add_id, apply, attach,
+    bedtime_on, check_in_day, close, content_hash, cut_text, decision_class, drop_token,
+    effect_present, energy_log_line, energy_readings, format_health_log_line, front_matter_date,
+    group, heading_key, health_key, health_log_seed, health_section_lines,
+    health_section_operation, health_section_versions, is_automatic, is_reminder_path,
+    is_syncable_image_path, is_syncable_path, key_check, line_date, line_hash, line_tags,
+    mirror_text, normalize_tag, open, open_energy_slot, parse_check_in, parse_health_log_line,
     parse_health_section, parse_line, parse_medications, parse_note, parse_note_tags,
     parse_triage_log_line, parse_write, place_health_section, place_token, reminder_text, reopen,
     rewrite, seal_with_nonce, section_hash, snoozed_due, strip_reminder, tag_matches,
@@ -1824,6 +1825,7 @@ fn line_hash_of_empty() -> String {
 const HEALTH_DAY: &str = "# 2026-12-11\n\n## Journal\n\n- Long day.\n\n## Health\n\n- Check-in: headache\n- Answered: 2026-12-11 21:42\n\n# Daily Closure\n";
 const HEALTH_SLEEP: &str = "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->";
 const HEALTH_VITALS: &str = "- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->";
+const HEALTH_ENERGY: &str = "- 2026-12-20 energy 10:04 3";
 
 fn owned_lines(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| text.to_string()).collect()
@@ -3126,6 +3128,37 @@ fn hand_cases() -> Vec<Spec> {
             true,
             "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-11 vitals rhr 52 steps 8421 <!--hk:vitals:2026-12-11-->\n",
         ),
+        // V63 §5.2: an energy reading, from either device.
+        spec(
+            "append",
+            "health-log-energy-appends-to-the-existing-file",
+            Some(
+                "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n",
+            ),
+            None,
+            w(
+                "health-energy1",
+                "health/log/2026-12.md",
+                append_op(None, &[HEALTH_ENERGY], Placement::End, false, true),
+            ),
+            Outcome::Applied,
+            false,
+            "# Health log 2026-12\n- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->\n- 2026-12-20 energy 10:04 3\n",
+        ),
+        spec(
+            "append",
+            "health-log-energy-creates-the-file-with-its-title",
+            None,
+            Some("# Health log 2026-12\n"),
+            w(
+                "health-energy2",
+                "health/log/2026-12.md",
+                append_op(None, &[HEALTH_ENERGY], Placement::End, false, true),
+            ),
+            Outcome::Created,
+            false,
+            "# Health log 2026-12\n- 2026-12-20 energy 10:04 3\n",
+        ),
     ];
     // A move whose source is gone leaves the note alone, so its effect is
     // not there to find afterwards either.
@@ -3479,6 +3512,16 @@ struct HealthVectors {
     sections: Vec<HealthSectionVector>,
     build: Vec<HealthBuildVector>,
     log_lines: Vec<HealthLogVector>,
+    energy_slots: Vec<EnergySlotVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EnergySlotVector {
+    name: String,
+    times: Vec<String>,
+    readings: Vec<String>,
+    now: String,
+    open: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3488,6 +3531,7 @@ struct CheckInVector {
     bedtime: String,
     symptoms: Vec<(String, String)>,
     exposures: Vec<(String, String)>,
+    energy: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3592,6 +3636,13 @@ struct HealthLogParsed {
     sleep: Option<SleepVector>,
     workout: Option<WorkoutVector>,
     vitals: Option<VitalsVector>,
+    energy: Option<EnergyVector>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EnergyVector {
+    time: String,
+    level: u8,
 }
 
 #[derive(Debug, Deserialize)]
@@ -3668,8 +3719,13 @@ fn medication_vector(medication: &Medication) -> MedicationVector {
 }
 
 fn health_record(parsed: &HealthLogParsed) -> HealthRecord {
-    match (&parsed.sleep, &parsed.workout, &parsed.vitals) {
-        (Some(sleep), None, None) => HealthRecord::Sleep(Sleep {
+    match (
+        &parsed.sleep,
+        &parsed.workout,
+        &parsed.vitals,
+        &parsed.energy,
+    ) {
+        (Some(sleep), None, None, None) => HealthRecord::Sleep(Sleep {
             start: vector_time(&sleep.start),
             end: vector_time(&sleep.end),
             asleep: sleep.asleep,
@@ -3678,17 +3734,21 @@ fn health_record(parsed: &HealthLogParsed) -> HealthRecord {
             core: sleep.core,
             awake: sleep.awake,
         }),
-        (None, Some(workout), None) => HealthRecord::Workout(Workout {
+        (None, Some(workout), None, None) => HealthRecord::Workout(Workout {
             activity: workout.activity.clone(),
             start: vector_time(&workout.start),
             minutes: workout.minutes,
             energy_kcal: workout.energy_kcal,
         }),
-        (None, None, Some(vitals)) => HealthRecord::Vitals(Vitals {
+        (None, None, Some(vitals), None) => HealthRecord::Vitals(Vitals {
             resting_heart_rate: vitals.rhr,
             heart_rate_variability: vitals.hrv,
             steps: vitals.steps,
             active_kcal: vitals.active_kcal,
+        }),
+        (None, None, None, Some(energy)) => HealthRecord::Energy(Energy {
+            time: vector_time(&energy.time),
+            level: energy.level,
         }),
         _ => panic!("a parsed log line names exactly one record: {parsed:?}"),
     }
@@ -3725,6 +3785,12 @@ fn health_vectors_match() {
             "{}",
             vector.name
         );
+        let energy: Vec<String> = definition
+            .energy
+            .iter()
+            .map(|time| time.format("%H:%M").to_string())
+            .collect();
+        assert_eq!(energy, vector.energy, "{}", vector.name);
     }
     for vector in &vectors.medications {
         let found: Vec<MedicationVector> = parse_medications(&vector.text)
@@ -3847,6 +3913,20 @@ fn health_vectors_match() {
             );
         }
     }
+    for vector in &vectors.energy_slots {
+        let times: Vec<NaiveTime> = vector.times.iter().map(|time| vector_time(time)).collect();
+        let readings: Vec<NaiveDateTime> = vector
+            .readings
+            .iter()
+            .map(|reading| vector_minute(reading))
+            .collect();
+        assert_eq!(
+            open_energy_slot(&times, &readings, vector_minute(&vector.now)),
+            vector.open.as_deref().map(vector_minute),
+            "{}",
+            vector.name
+        );
+    }
 }
 
 /// The V59 write cases (`hand-health-*`) are what the shared builder and
@@ -3939,9 +4019,28 @@ fn health_write_cases_agree_with_the_builder() {
         "append/hand-health-log-creates-the-file-with-its-title.json",
         "append/hand-health-log-appends-to-the-existing-file.json",
         "append/hand-health-log-repeated-line-is-a-noop.json",
+        "append/hand-health-log-energy-appends-to-the-existing-file.json",
+        "append/hand-health-log-energy-creates-the-file-with-its-title.json",
     ] {
         for line in lines_of(&case(relative)) {
             assert!(parse_health_log_line(&line).is_some(), "{relative}: {line}");
         }
     }
+
+    // V63 §5.2: the energy write's line is the core's, and reads back as a
+    // reading at that minute.
+    let answered = vector_minute("2026-12-20 10:04");
+    for relative in [
+        "append/hand-health-log-energy-appends-to-the-existing-file.json",
+        "append/hand-health-log-energy-creates-the-file-with-its-title.json",
+    ] {
+        let energy = case(relative);
+        assert_eq!(lines_of(&energy), vec![energy_log_line(answered, 3)]);
+        let after = text(&energy["after"]).expect("after");
+        assert_eq!(energy_readings(&after), vec![answered], "{relative}");
+    }
+    assert_eq!(
+        text(&case("append/hand-health-log-energy-creates-the-file-with-its-title.json")["seed"]),
+        health_log_seed("health/log/2026-12.md")
+    );
 }

@@ -95,7 +95,11 @@ Pure functions in `health.rs`, shared with the phone, with fixtures:
   slot's time.
 - A slot is **answered** when the day's log has a reading from `T - 30min` up to the slot's
   close. Logging by hand at 09:50 therefore silences the 10:00 prompt.
-- `open_energy_slot(times, readings, now) -> Option<NaiveTime>`: the open, unanswered slot.
+- `open_energy_slot(times, readings, now) -> Option<NaiveDateTime>`: the open, unanswered slot,
+  named by its start. It is a date and time, not a time, because a late slot runs past midnight
+  (a 23:00 slot is still open at 00:30 on the next calendar day), and the prompt's shown ledger
+  is keyed by it. `energy_readings(log)` and `energy_log_line(at, level)` are the shared reader
+  and writer.
 
 ## 6. The desk
 
@@ -248,7 +252,7 @@ from the phone's lock screen and see the line arrive at the desk.
 ## 16. Plan
 
 **Phase 1: grammar and the desk**
-- [ ] §5 in `thock-sync-core` with fixtures
+- [x] §5 in `thock-sync-core` with fixtures
 - [ ] `log_energy`, the two actions, the picker, keymaps (§6.1)
 - [ ] The prompt (§6.2)
 - [ ] Timeline line and `data.js` field (§7)
