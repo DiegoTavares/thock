@@ -61,6 +61,7 @@ pub mod today_note;
 pub mod ui;
 pub mod vault;
 pub mod vault_sync;
+pub mod web_pane;
 pub mod wikilink_completion;
 
 use anyhow::{Context as _, Result};
@@ -204,6 +205,7 @@ pub fn init(cx: &mut App) {
     gmail_service::init(cx);
     inbox_service::init(cx);
     inbox_view::init(cx);
+    web_pane::init(cx);
     email_note_view::init(cx);
     readwise_service::init(cx);
     reminders::init(cx);

@@ -76,6 +76,12 @@ worktree.workspace = true
 zed_actions.workspace = true
 zed_credentials_provider.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+block2.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["block2", "NSEvent", "NSResponder", "NSView", "NSWindow"] }
+wry.workspace = true
+
 [dev-dependencies]
 acp_thread = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

@@ -1050,6 +1050,19 @@
     },
   },
   {
+    "context": "ThockWebPane",
+    "use_key_equivalents": true,
+    "bindings": {
+      "enter": "menu::Confirm",
+      "escape": "menu::Cancel",
+      "pagedown": "thock::ScrollWebPanePageDown",
+      "pageup": "thock::ScrollWebPanePageUp",
+      "ctrl-d": "thock::ScrollWebPanePageDown",
+      "ctrl-u": "thock::ScrollWebPanePageUp",
+      "cmd-r": "thock::ReloadWebPane",
+    },
+  },
+  {
     "context": "ThockInboxView",
     "use_key_equivalents": true,
     "bindings": {

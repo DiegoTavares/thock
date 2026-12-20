@@ -498,8 +498,8 @@ pub enum LinkKind {
     Editor,
     /// Open in rendered-markdown viewing mode.
     Preview,
-    /// Open with the system handler (Zed has no web view, so HTML surfaces
-    /// open in the default browser).
+    /// A vault HTML page in Thock's web pane where the platform has one (V61);
+    /// a web address or any other file opens with the system handler.
     Browser,
 }
 

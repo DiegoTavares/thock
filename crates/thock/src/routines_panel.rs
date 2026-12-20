@@ -46,6 +46,7 @@ use crate::routines::{
 };
 use crate::thock_theme::UNFOCUSED_SELECTION_OPACITY;
 use crate::vault::{OnboardingState, Vault, VaultStatus, scaffold_vault};
+use crate::web_pane::{self, LinkRoute, WebPaneView};
 
 // The pre-V7 key, kept verbatim so the dock's persisted layout survives the
 // panel's rename.
@@ -1304,7 +1305,12 @@ impl RoutinesPanel {
             }
             return;
         }
+        if link.kind == LinkKind::Browser && web_pane::is_web_url(&link.open) {
+            cx.open_url(&link.open);
+            return;
+        }
         let vault = vault.clone();
+        let vault_root = vault.root.clone();
         let now = Local::now();
         let resolved = match routines::resolve_link(&vault, &link.open, now.date_naive()) {
             Ok(resolved) => resolved,
@@ -1364,9 +1370,19 @@ impl RoutinesPanel {
                     crate::open_abs_path_as_preview(workspace.clone(), path, cx).await?;
                 }
                 LinkKind::Browser => {
-                    // Zed has no web view, so browser links open with the
-                    // system handler.
-                    cx.update(|_, cx| cx.open_with_system(&path))?;
+                    workspace.update_in(cx, |workspace, window, cx| {
+                        let target = path.to_string_lossy().into_owned();
+                        match web_pane::route(&target, &vault_root, web_pane::is_supported(cx)) {
+                            LinkRoute::WebPane => WebPaneView::open(
+                                workspace,
+                                path,
+                                Some(link.name.clone().into()),
+                                window,
+                                cx,
+                            ),
+                            LinkRoute::SystemBrowser => cx.open_with_system(&path),
+                        }
+                    })?;
                 }
             }
             Ok(())
