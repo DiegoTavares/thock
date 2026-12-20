@@ -6,6 +6,12 @@
 //! Thock has them, otherwise a notification in the active window that never
 //! takes focus. What was asked is kept in the key-value store, never in the
 //! vault.
+//!
+//! On the same clock, the energy prompt (spec
+//! `thock/specs/v63-energy-check-in.md` §6.2): when an `Energy:` slot is open
+//! and unanswered, *How's your energy?* once per slot, answered with five
+//! levels. It has its own notification, so it and the bedtime prompt never
+//! replace each other.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -17,21 +23,24 @@ use chrono::{Duration as Days, Local, NaiveDate, NaiveDateTime, NaiveTime};
 use db::kvp::KeyValueStore;
 use fs::Fs;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Context, DismissEvent, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, Global, Render, SharedString, SystemNotification,
+    Action, AnyWindowHandle, App, AppContext as _, Context, DismissEvent, Entity, EntityId,
+    EventEmitter, FocusHandle, Focusable, Global, Render, SharedString, SystemNotification,
     SystemNotificationAction, SystemNotificationResponse, Task, WeakEntity, Window, actions,
     prelude::*,
 };
 use serde::{Deserialize, Serialize};
 use thock_sync_core::{
-    Bedtime, CHECK_IN_PATH, bedtime_on, check_in_day, parse_check_in, parse_health_section,
+    Bedtime, CHECK_IN_PATH, ENERGY_MAX, ENERGY_MIN, bedtime_on, check_in_day, energy_readings,
+    health_log_path, open_energy_slot, parse_check_in, parse_health_section,
 };
 use ui::prelude::*;
 use util::ResultExt as _;
 use workspace::Workspace;
 use workspace::notifications::{Notification, NotificationId, SuppressEvent};
 
-use crate::health_check_in::{Opening, open_check_in_on};
+use crate::health_check_in::{
+    LogEnergy, LogEnergyLevel, Opening, log_energy_in_workspace, open_check_in_on,
+};
 use crate::health_timeline::health_enabled;
 use crate::notes::NoteKind;
 use crate::reminders::ReminderClock;
@@ -48,6 +57,8 @@ actions!(
         HealthPromptNothingUnusual,
         /// Put the health prompt away; it won't ask again for that day.
         HealthPromptLater,
+        /// Put the energy prompt away; it won't ask again until its next time.
+        EnergyPromptDismiss,
     ]
 );
 
@@ -59,6 +70,13 @@ const TAG_PREFIX: &str = "health:";
 const ACTION_NOTHING_UNUSUAL: &str = "nothing-unusual";
 const ACTION_SOMETHING: &str = "something";
 const ACTION_LATER: &str = "later";
+const ENERGY_KIND: &str = "energy";
+const ACTION_ENERGY_PREFIX: &str = "energy-";
+/// How an energy slot is written in a notification tag; no `:`, which
+/// separates the tag's parts.
+const SLOT_TAG_FORMAT: &str = "%Y-%m-%dT%H%M";
+const ENERGY_TITLE: &str = "How's your energy?";
+const ENERGY_BODY: &str = "1 is drained, 5 is full";
 /// Days the ledger remembers.
 const LEDGER_DAYS: i64 = 14;
 
@@ -100,8 +118,35 @@ pub fn init(cx: &mut App) {
             }
             workspace.dismiss_notification(&notification_id(), cx);
         });
+        workspace.register_action(|_, _: &EnergyPromptDismiss, _, cx| {
+            if let Some(prompt) = prompt_for_workspace(cx.entity_id(), cx) {
+                prompt.update(cx, |prompt, cx| prompt.clear_energy(cx));
+            }
+        });
     })
     .detach();
+}
+
+/// An energy reading was written: every prompt looks again at once, so one
+/// whose slot is now answered goes away.
+pub fn energy_logged(cx: &mut App) {
+    let prompts: Vec<Entity<HealthPrompt>> = cx
+        .try_global::<GlobalPrompts>()
+        .map(|global| {
+            global
+                .by_vault
+                .values()
+                .filter_map(WeakEntity::upgrade)
+                .collect()
+        })
+        .unwrap_or_default();
+    for prompt in prompts {
+        prompt.update(cx, |prompt, cx| {
+            // A read already in flight may predate the new line.
+            prompt.energy_reading = None;
+            prompt.check_energy(cx);
+        });
+    }
 }
 
 fn attach_workspace(
@@ -132,6 +177,14 @@ fn prompt_for_workspace(workspace_id: EntityId, cx: &App) -> Option<Entity<Healt
 
 fn notification_id() -> NotificationId {
     NotificationId::unique::<HealthPromptNotification>()
+}
+
+/// One id per slot, so putting one slot's prompt away never takes down the
+/// next slot's, shown in the same breath.
+fn energy_notification_id(slot: NaiveDateTime) -> NotificationId {
+    NotificationId::composite::<EnergyPromptNotification>(SharedString::from(
+        slot.format(SLOT_TAG_FORMAT).to_string(),
+    ))
 }
 
 /// Answers the prompt shown in this workspace, if there is one.
@@ -199,6 +252,9 @@ struct Ledger {
     /// Missed days that were offered (or turned out answered).
     #[serde(default)]
     offered: BTreeSet<NaiveDate>,
+    /// Energy slots the prompt was shown for, by their start.
+    #[serde(default)]
+    energy: BTreeSet<NaiveDateTime>,
 }
 
 impl Ledger {
@@ -226,6 +282,27 @@ impl Ledger {
             self.offered.retain(|day| *day >= oldest);
         }
     }
+
+    fn record_energy(&mut self, slot: NaiveDateTime) {
+        self.energy.insert(slot);
+        if let Some(oldest) = slot.checked_sub_signed(Days::days(LEDGER_DAYS)) {
+            self.energy.retain(|shown| *shown >= oldest);
+        }
+    }
+}
+
+/// Where the energy prompt for a slot is showing.
+enum EnergyPlace {
+    Os,
+    Window {
+        workspace: WeakEntity<Workspace>,
+        notification: WeakEntity<EnergyPromptNotification>,
+    },
+}
+
+struct EnergyShown {
+    slot: NaiveDateTime,
+    place: EnergyPlace,
 }
 
 /// An in-window prompt on screen: what it asks, and where.
@@ -268,6 +345,9 @@ pub struct HealthPrompt {
     checked_once: bool,
     /// The in-window prompt waiting for an answer.
     pending: Option<Shown>,
+    /// The energy prompt showing, OS or in-window.
+    energy: Option<EnergyShown>,
+    energy_reading: Option<Task<()>>,
     /// The last read failure shown, so it is shown once.
     error: Option<String>,
     reading: Option<Task<()>>,
@@ -305,6 +385,8 @@ impl HealthPrompt {
                 ledger,
                 checked_once: false,
                 pending: None,
+                energy: None,
+                energy_reading: None,
                 error: None,
                 reading: None,
                 wake: None,
@@ -349,6 +431,7 @@ impl HealthPrompt {
             cx.background_executor().timer(CHECK_INTERVAL).await;
             this.update(cx, |this, cx| this.check(cx)).log_err();
         }));
+        self.check_energy(cx);
         if self.reading.is_some() {
             return;
         }
@@ -424,18 +507,172 @@ impl HealthPrompt {
         days: impl Iterator<Item = NaiveDate>,
         cx: &App,
     ) -> HashMap<PathBuf, String> {
+        self.open_texts(days.map(|day| vault.note_path(NoteKind::Daily, day)), cx)
+    }
+
+    /// The text of each file open in an editor, unsaved changes included.
+    fn open_texts(
+        &self,
+        paths: impl Iterator<Item = PathBuf>,
+        cx: &App,
+    ) -> HashMap<PathBuf, String> {
         // From the tag index, not a workspace: the first check runs while
         // the workspace is still being created.
         let project = self.tags.upgrade().and_then(|tags| tags.read(cx).project());
         let Some(project) = project else {
             return HashMap::new();
         };
-        days.filter_map(|day| {
-            let path = vault.note_path(NoteKind::Daily, day);
-            let text = crate::health_check_in::open_buffer_text(&project, &path, cx)?;
-            Some((path, text))
+        paths
+            .filter_map(|path| {
+                let text = crate::health_check_in::open_buffer_text(&project, &path, cx)?;
+                Some((path, text))
+            })
+            .collect()
+    }
+
+    /// Looks for an open, unanswered energy slot and shows, keeps or puts
+    /// away its prompt.
+    fn check_energy(&mut self, cx: &mut Context<Self>) {
+        if self.energy_reading.is_some() {
+            return;
+        }
+        let Some(vault) = self.vault(cx).filter(health_enabled) else {
+            self.clear_energy(cx);
+            return;
+        };
+        let Some(fs) = self.fs.clone() else {
+            return;
+        };
+        let now = ReminderClock::global(cx).now();
+        // A slot that runs past midnight is answered in yesterday's month.
+        let logs = [now.date() - Days::days(1), now.date()]
+            .map(|day| vault.root.join(health_log_path(day)));
+        let open = self.open_texts(logs.into_iter(), cx);
+        let read = cx.background_spawn(async move { read_energy(&fs, &vault, &open, now).await });
+        self.energy_reading = Some(cx.spawn(async move |this, cx| {
+            let slot = read.await;
+            this.update(cx, |this, cx| {
+                this.energy_reading = None;
+                match slot {
+                    Ok(slot) => this.decide_energy(slot, cx),
+                    Err(error) => this.show_error(format!("{error:#}"), cx),
+                }
+            })
+            .log_err();
+        }));
+    }
+
+    fn decide_energy(&mut self, open: Option<NaiveDateTime>, cx: &mut Context<Self>) {
+        // Closed, answered some other way, or gone on its own: put away.
+        if let Some(shown) = &self.energy {
+            let gone = match &shown.place {
+                EnergyPlace::Os => false,
+                EnergyPlace::Window { notification, .. } => notification.upgrade().is_none(),
+            };
+            if gone || open != Some(shown.slot) {
+                self.clear_energy(cx);
+            }
+        }
+        let Some(slot) = open else {
+            return;
+        };
+        if self.ledger.energy.contains(&slot) {
+            return;
+        }
+        let place = if crate::reminder_notifier::os_notifications_available(cx) {
+            cx.show_system_notification(energy_notification(slot, &self.root));
+            Some(EnergyPlace::Os)
+        } else {
+            self.show_energy_in_window(slot, cx)
+        };
+        if let Some(place) = place {
+            self.energy = Some(EnergyShown { slot, place });
+            self.ledger.record_energy(slot);
+            self.save(cx);
+        }
+    }
+
+    /// Shows the in-window energy prompt in the active Thock window, or
+    /// nothing while Thock isn't active.
+    fn show_energy_in_window(
+        &mut self,
+        slot: NaiveDateTime,
+        cx: &mut Context<Self>,
+    ) -> Option<EnergyPlace> {
+        self.workspaces
+            .retain(|(workspace, _)| workspace.upgrade().is_some());
+        let active = cx.active_window()?;
+        let workspace = self
+            .workspaces
+            .iter()
+            .find(|(_, handle)| *handle == active)
+            .and_then(|(workspace, _)| workspace.upgrade())?;
+        let mut notification = None;
+        workspace.update(cx, |workspace, cx| {
+            workspace.show_notification(energy_notification_id(slot), cx, |cx| {
+                let shown = cx.new(EnergyPromptNotification::new);
+                notification = Some(shown.downgrade());
+                shown
+            });
+        });
+        Some(EnergyPlace::Window {
+            workspace: workspace.downgrade(),
+            notification: notification?,
         })
-        .collect()
+    }
+
+    /// Puts the energy prompt away wherever it shows. Its slot stays in the
+    /// ledger, so it doesn't come back.
+    fn clear_energy(&mut self, cx: &mut Context<Self>) {
+        let Some(shown) = self.energy.take() else {
+            return;
+        };
+        match shown.place {
+            EnergyPlace::Os => {
+                cx.dismiss_system_notification(&energy_tag(shown.slot, &self.root));
+            }
+            // Deferred, because the caller may be updating that workspace.
+            EnergyPlace::Window { workspace, .. } => cx.defer(move |cx| {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        workspace.dismiss_notification(&energy_notification_id(shown.slot), cx)
+                    })
+                    .ok();
+            }),
+        }
+    }
+
+    /// Handles an answer to this vault's energy notification: a level writes
+    /// a reading, the notification itself opens the picker.
+    fn answer_energy(&mut self, response: &SystemNotificationResponse, cx: &mut Context<Self>) {
+        self.workspaces
+            .retain(|(workspace, _)| workspace.upgrade().is_some());
+        let Some((workspace, handle)) = self.workspaces.last().cloned() else {
+            return;
+        };
+        let level = response
+            .action_id
+            .as_deref()
+            .and_then(|id| id.strip_prefix(ACTION_ENERGY_PREFIX))
+            .and_then(|level| level.parse::<u8>().ok());
+        match level {
+            Some(level) => {
+                workspace
+                    .update(cx, |workspace, cx| {
+                        log_energy_in_workspace(workspace, level, cx)
+                    })
+                    .log_err();
+            }
+            None => {
+                cx.activate(true);
+                handle
+                    .update(cx, |_, window, cx| {
+                        window.activate_window();
+                        window.dispatch_action(LogEnergy.boxed_clone(), cx);
+                    })
+                    .log_err();
+            }
+        }
     }
 
     fn decide(&mut self, reading: Reading, today: NaiveDate, cx: &mut Context<Self>) {
@@ -560,6 +797,10 @@ impl HealthPrompt {
 
     /// Handles an answer to one of this vault's OS notifications.
     fn answer(&mut self, response: &SystemNotificationResponse, cx: &mut Context<Self>) -> bool {
+        if parse_energy_tag(&response.tag, &self.root).is_some() {
+            self.answer_energy(response, cx);
+            return true;
+        }
         let Some(ask) = parse_tag(&response.tag, &self.root) else {
             return false;
         };
@@ -648,6 +889,78 @@ fn parse_tag(tag: &str, root: &Path) -> Option<Ask> {
         "missed" => Some(Ask::MissedDay(day)),
         _ => None,
     }
+}
+
+/// `health:energy:<slot>:<vault root>`, the slot as `YYYY-MM-DDTHHMM`.
+fn energy_tag(slot: NaiveDateTime, root: &Path) -> String {
+    format!(
+        "{TAG_PREFIX}{ENERGY_KIND}:{}:{}",
+        slot.format(SLOT_TAG_FORMAT),
+        root.display()
+    )
+}
+
+fn parse_energy_tag(tag: &str, root: &Path) -> Option<NaiveDateTime> {
+    let rest = tag.strip_prefix(TAG_PREFIX)?.strip_prefix(ENERGY_KIND)?;
+    let (slot, vault) = rest.strip_prefix(':')?.split_once(':')?;
+    if vault != root.display().to_string() {
+        return None;
+    }
+    NaiveDateTime::parse_from_str(slot, SLOT_TAG_FORMAT).ok()
+}
+
+fn energy_notification(slot: NaiveDateTime, root: &Path) -> SystemNotification {
+    SystemNotification {
+        tag: energy_tag(slot, root).into(),
+        title: ENERGY_TITLE.into(),
+        body: ENERGY_BODY.into(),
+        actions: (ENERGY_MIN..=ENERGY_MAX)
+            .map(|level| SystemNotificationAction {
+                id: format!("{ACTION_ENERGY_PREFIX}{level}").into(),
+                label: level.to_string().into(),
+            })
+            .collect(),
+    }
+}
+
+/// The open, unanswered energy slot: reads `check-in.md`, and the health log
+/// only when a slot is open. An open buffer's text counts, unsaved or not.
+async fn read_energy(
+    fs: &Arc<dyn Fs>,
+    vault: &Vault,
+    open: &HashMap<PathBuf, String>,
+    now: NaiveDateTime,
+) -> Result<Option<NaiveDateTime>> {
+    let check_in = vault.root.join(CHECK_IN_PATH);
+    if !fs.is_file(&check_in).await {
+        return Ok(None);
+    }
+    let text = fs
+        .load(&check_in)
+        .await
+        .with_context(|| format!("reading {CHECK_IN_PATH}"))?;
+    let times = parse_check_in(&text).energy;
+    let Some(slot) = open_energy_slot(&times, &[], now) else {
+        return Ok(None);
+    };
+    let mut paths = vec![vault.root.join(health_log_path(slot.date()))];
+    let current = vault.root.join(health_log_path(now.date()));
+    if !paths.contains(&current) {
+        paths.push(current);
+    }
+    let mut readings = Vec::new();
+    for path in paths {
+        let text = match open.get(&path) {
+            Some(text) => text.clone(),
+            None if !fs.is_file(&path).await => continue,
+            None => fs
+                .load(&path)
+                .await
+                .with_context(|| format!("reading {}", path.display()))?,
+        };
+        readings.extend(energy_readings(&text));
+    }
+    Ok(open_energy_slot(&times, &readings, now))
 }
 
 fn notification(ask: Ask, root: &Path) -> SystemNotification {
@@ -815,6 +1128,61 @@ impl Render for HealthPromptNotification {
                         "Later",
                         Box::new(HealthPromptLater),
                     )),
+            )
+    }
+}
+
+/// The in-window energy prompt: five level buttons and a dismiss, each a
+/// named action. It never takes focus, and no single key answers it.
+pub struct EnergyPromptNotification {
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<DismissEvent> for EnergyPromptNotification {}
+impl EventEmitter<SuppressEvent> for EnergyPromptNotification {}
+impl Notification for EnergyPromptNotification {}
+
+impl Focusable for EnergyPromptNotification {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EnergyPromptNotification {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+        }
+    }
+}
+
+impl Render for EnergyPromptNotification {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let levels = (ENERGY_MIN..=ENERGY_MAX).map(|level| {
+            let action = LogEnergyLevel { level };
+            let tooltip = ui::KeyBinding::for_action(&action, cx);
+            Button::new(("energy-prompt-level", level as usize), level.to_string())
+                .key_binding(tooltip)
+                .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
+        });
+        v_flex()
+            .elevation_3(cx)
+            .p_3()
+            .gap_2()
+            .w(rems(26.))
+            .child(Headline::new(ENERGY_TITLE).size(HeadlineSize::XSmall))
+            .child(
+                Label::new(ENERGY_BODY)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(h_flex().gap_1().flex_wrap().children(levels))
+            .child(
+                Button::new("energy-prompt-dismiss", "Not now")
+                    .key_binding(ui::KeyBinding::for_action(&EnergyPromptDismiss, cx))
+                    .on_click(|_, window, cx| {
+                        window.dispatch_action(EnergyPromptDismiss.boxed_clone(), cx)
+                    }),
             )
     }
 }
@@ -1246,6 +1614,215 @@ mod tests {
         let mut setup = setup(cx, &config, tree(CHECK_IN)).await;
         advance(&mut setup, 3);
         assert!(shown(&setup).is_empty(), "{:?}", shown(&setup));
+    }
+
+    const ENERGY_CHECK_IN: &str = "# Check-in\n\nBedtime: 21:30\nEnergy: 10:00, 14:00\n";
+
+    fn energy_shown(setup: &Setup) -> Vec<String> {
+        shown(setup)
+            .into_iter()
+            .filter(|tag| tag.starts_with("health:energy:"))
+            .collect()
+    }
+
+    fn energy_tag_for(setup: &Setup, slot: &str) -> String {
+        energy_tag(at(slot), &setup.root)
+    }
+
+    /// The slot of the in-window energy prompt, if it is showing.
+    fn energy_asking(setup: &mut Setup) -> Option<NaiveDateTime> {
+        let prompt = setup
+            .cx
+            .update(|_, cx| prompt_for_workspace(setup.workspace.entity_id(), cx))?;
+        let slot = prompt.read_with(&setup.cx, |prompt, _| {
+            prompt.energy.as_ref().map(|shown| shown.slot)
+        })?;
+        let showing = setup.workspace.read_with(&setup.cx, |workspace, _| {
+            workspace
+                .notification_ids()
+                .contains(&energy_notification_id(slot))
+        });
+        showing.then_some(slot)
+    }
+
+    async fn energy_log(setup: &Setup) -> Option<String> {
+        setup
+            .fs
+            .load(&setup.root.join("health/log/2026-12.md"))
+            .await
+            .ok()
+    }
+
+    #[gpui::test]
+    async fn the_energy_prompt_rings_once_per_slot(cx: &mut TestAppContext) {
+        start(cx, "2026-12-20 09:58", true);
+        let mut setup = setup(cx, CONFIG, tree(ENERGY_CHECK_IN)).await;
+        advance(&mut setup, 1);
+        assert!(energy_shown(&setup).is_empty(), "not before its time");
+        advance(&mut setup, 2);
+        let tag = energy_tag_for(&setup, "2026-12-20 10:00");
+        assert_eq!(energy_shown(&setup), vec![tag.clone()]);
+        advance(&mut setup, 30);
+        assert_eq!(energy_shown(&setup).len(), 1, "once per slot");
+        let notification = setup
+            .cx
+            .shown_system_notifications()
+            .into_iter()
+            .find(|notification| notification.tag.as_ref() == tag)
+            .unwrap();
+        assert_eq!(notification.title.as_ref(), "How's your energy?");
+        assert_eq!(notification.body.as_ref(), "1 is drained, 5 is full");
+        let labels: Vec<String> = notification
+            .actions
+            .iter()
+            .map(|action| action.label.to_string())
+            .collect();
+        assert_eq!(labels, ["1", "2", "3", "4", "5"]);
+
+        // A level answers from the notification and writes the reading.
+        setup
+            .cx
+            .simulate_system_notification_response(SystemNotificationResponse {
+                tag: tag.clone().into(),
+                action_id: Some("energy-4".into()),
+            });
+        setup.cx.run_until_parked();
+        assert_eq!(
+            energy_log(&setup).await.as_deref(),
+            Some("# Health log 2026-12\n- 2026-12-20 energy 10:31 4\n")
+        );
+        // The afternoon slot asks again.
+        cx.update(|cx| {
+            TestClock::install(at("2026-12-20 14:00"), cx);
+        });
+        advance(&mut setup, 1);
+        assert_eq!(energy_shown(&setup).len(), 2);
+    }
+
+    #[gpui::test]
+    async fn no_energy_line_no_energy_prompt(cx: &mut TestAppContext) {
+        start(cx, "2026-12-20 09:59", true);
+        let mut setup = setup(cx, CONFIG, tree(CHECK_IN)).await;
+        advance(&mut setup, 90);
+        assert!(energy_shown(&setup).is_empty(), "{:?}", shown(&setup));
+    }
+
+    #[gpui::test]
+    async fn a_reading_from_elsewhere_withdraws_the_notification(cx: &mut TestAppContext) {
+        start(cx, "2026-12-20 10:00", true);
+        let mut setup = setup(cx, CONFIG, tree(ENERGY_CHECK_IN)).await;
+        advance(&mut setup, 1);
+        let tag = energy_tag_for(&setup, "2026-12-20 10:00");
+        assert_eq!(energy_shown(&setup), vec![tag.clone()]);
+        // The phone's line arrives.
+        setup
+            .fs
+            .insert_tree(
+                setup.root.join("health/log"),
+                json!({ "2026-12.md": "# Health log 2026-12\n- 2026-12-20 energy 10:01 2\n" }),
+            )
+            .await;
+        advance(&mut setup, 1);
+        assert!(
+            setup
+                .cx
+                .dismissed_system_notifications()
+                .iter()
+                .any(|dismissed| dismissed.as_ref() == tag),
+            "the answered slot's notification is withdrawn"
+        );
+        advance(&mut setup, 10);
+        assert_eq!(energy_shown(&setup).len(), 1, "and not asked again");
+    }
+
+    #[gpui::test]
+    async fn the_in_window_energy_prompt_is_answered_by_chord(cx: &mut TestAppContext) {
+        start(cx, "2026-12-20 09:59", false);
+        let mut setup = setup(cx, CONFIG, tree(ENERGY_CHECK_IN)).await;
+        setup.cx.deactivate_window();
+        advance(&mut setup, 2);
+        assert_eq!(
+            energy_asking(&mut setup),
+            None,
+            "Thock isn't the active window"
+        );
+        setup.cx.update(|window, _| window.activate_window());
+        let before = focused(&mut setup);
+        advance(&mut setup, 1);
+        assert_eq!(energy_asking(&mut setup), Some(at("2026-12-20 10:00")));
+        assert_eq!(focused(&mut setup), before, "the prompt never takes focus");
+        // No single key answers it.
+        setup.cx.simulate_keystrokes("3 enter");
+        setup.cx.run_until_parked();
+        assert_eq!(energy_log(&setup).await, None);
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-3");
+        setup.cx.run_until_parked();
+        assert_eq!(
+            energy_log(&setup).await.as_deref(),
+            Some("# Health log 2026-12\n- 2026-12-20 energy 10:02 3\n")
+        );
+        assert_eq!(energy_asking(&mut setup), None, "answered, it goes away");
+    }
+
+    #[gpui::test]
+    async fn the_energy_prompt_goes_away_when_its_slot_closes(cx: &mut TestAppContext) {
+        start(cx, "2026-12-20 11:58", false);
+        let mut setup = setup(cx, CONFIG, tree(ENERGY_CHECK_IN)).await;
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 1);
+        assert_eq!(energy_asking(&mut setup), Some(at("2026-12-20 10:00")));
+        advance(&mut setup, 2);
+        assert_eq!(energy_asking(&mut setup), None, "closed at 12:00");
+    }
+
+    #[gpui::test]
+    async fn a_slot_that_closed_while_away_is_never_shown(cx: &mut TestAppContext) {
+        start(cx, "2026-12-20 10:00", false);
+        let mut setup = setup(cx, CONFIG, tree(ENERGY_CHECK_IN)).await;
+        setup.cx.deactivate_window();
+        advance(&mut setup, 125);
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 2);
+        assert_eq!(energy_asking(&mut setup), None);
+    }
+
+    #[gpui::test]
+    async fn a_dismissed_energy_prompt_stays_dismissed(cx: &mut TestAppContext) {
+        start(cx, "2026-12-20 10:00", false);
+        let mut setup = setup(cx, CONFIG, tree(ENERGY_CHECK_IN)).await;
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 1);
+        assert_eq!(energy_asking(&mut setup), Some(at("2026-12-20 10:00")));
+        setup.cx.dispatch_action(EnergyPromptDismiss);
+        setup.cx.run_until_parked();
+        assert_eq!(energy_asking(&mut setup), None);
+        advance(&mut setup, 10);
+        assert_eq!(energy_asking(&mut setup), None, "not for this slot");
+        assert_eq!(energy_log(&setup).await, None, "silence is not data");
+        cx.update(|cx| {
+            TestClock::install(at("2026-12-20 14:00"), cx);
+        });
+        advance(&mut setup, 1);
+        assert_eq!(energy_asking(&mut setup), Some(at("2026-12-20 14:00")));
+    }
+
+    #[gpui::test]
+    async fn energy_and_bedtime_prompts_show_side_by_side(cx: &mut TestAppContext) {
+        start(cx, "2026-12-11 21:29", false);
+        let check_in = "# Check-in\n\nBedtime: 21:30\nEnergy: 21:30\n";
+        let mut setup = setup(cx, CONFIG, tree(check_in)).await;
+        setup.cx.update(|window, _| window.activate_window());
+        advance(&mut setup, 2);
+        assert_eq!(asking(&mut setup), Some(Ask::Bedtime(day("2026-12-11"))));
+        assert_eq!(energy_asking(&mut setup), Some(at("2026-12-11 21:30")));
+        // Answering one leaves the other.
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-z");
+        setup.cx.run_until_parked();
+        assert_eq!(asking(&mut setup), None);
+        assert_eq!(energy_asking(&mut setup), Some(at("2026-12-11 21:30")));
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-1");
+        setup.cx.run_until_parked();
+        assert_eq!(energy_asking(&mut setup), None);
     }
 
     #[gpui::test]
