@@ -260,9 +260,9 @@ from the phone's lock screen and see the line arrive at the desk.
 - [x] `conventions.md`, `Health.md`, Set Up Health, manifest (§7, §9); wall test (§11)
 
 **Phase 2: the phone**
-- [ ] Swift grammar passing the fixtures
-- [ ] Notifications, category, the limit; the action's write and sync round
-- [ ] Picker sheet and Today row; withdrawal
+- [x] Swift grammar passing the fixtures
+- [x] Notifications, category, the limit; the action's write and sync round
+- [x] Picker sheet and Today row; withdrawal
 - [ ] `script/test` and `script/smoke` pass; TestFlight build; the five-actions check by hand
 
 `VISION.md` §12 gains its entry when this ships.
