@@ -86,6 +86,17 @@ was written. Thock writes these files from your notes. Don't edit them; your edi
 overwritten. Run `thock: rebuild health timeline` from the command palette if one ever looks
 wrong.
 
+## The dashboard
+
+**Dashboard** in this Routine's links draws your record as charts: sleep per night, resting
+heart rate, HRV, steps and workouts, and a grid of symptoms against what you had and the
+medication you missed, one column per day, over the last 30 days, 90 days or everything. A day
+nobody answered is hatched, never drawn as a good day. Thock keeps the numbers in
+`health/site/data.js` current as you check in and as the phone imports, so the open dashboard
+updates by itself; don't edit that file. The page, `health/site/index.html`, is yours: ask your
+agent for a different chart ("HRV against alcohol") and it edits the page, which reloads on save.
+The page makes no network request and stays on this computer.
+
 ## Asking about your health
 
 Run **Health Check** and say how you feel ("I'm slow today, not sure why"). It reads the

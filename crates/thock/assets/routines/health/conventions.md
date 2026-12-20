@@ -14,6 +14,7 @@ phone.
   `## Lab notes`. `checked:` is the day its rows were last compared with the original.
 - `health/check-in.md`: the symptoms and exposures the person chose to track.
 - The daily note's `## Health` section is the check-in itself; the timeline already has it.
+- `health/site/`: the dashboard. See "The dashboard" below before touching it.
 - `health/notes.md`: durable facts about the person's health that earlier sessions learned, one
   dated line each with its source. Read it with the timeline; it is where such facts go instead
   of `memory/`.
@@ -90,6 +91,80 @@ A day:
 10. Report patterns in the person's own records. **Never diagnose and never recommend a
     treatment.** When something sounds like it needs a clinician (chest pain, a symptom that
     keeps getting worse, a value far outside its range), say so plainly.
+
+## The dashboard
+
+The Routine's **Dashboard** link opens `health/site/index.html` in the web pane: sleep, vitals
+and activity, and symptoms against exposures, over the last 30 days, 90 days or everything. It
+has two files with two owners:
+
+- `health/site/data.js` is the record as data. **Thock writes it** from the same notes and in
+  the same run as the timeline, and overwrites it every time. **Never edit it.**
+- `health/site/index.html` is the page. **It is the person's.** When they ask for a different
+  view ("a chart of HRV against alcohol"), edit this file. The open pane reloads on save, so
+  there is nothing to run afterwards.
+
+When a chart needs data `data.js` doesn't carry, say so. Don't compute it into the page by hand
+from the notes, and don't add numbers to the page yourself.
+
+`data.js` is one assignment, `window.HEALTH = {…};`, read with `<script src="data.js">`:
+
+```js
+window.HEALTH = {
+  "version": 1,
+  "symptoms": [{"key":"brain-fog","name":"Brain fog"}],
+  "exposures": [{"key":"alcohol","name":"Alcohol"}],
+  "medications": [{"key":"vitamin-d3","name":"Vitamin D3"}],
+  "days": [
+    {"date":"2026-12-10","checkIn":"none"},
+    {"date":"2026-12-11","checkIn":"symptoms","symptoms":["brain-fog"],"had":["alcohol"],"took":["vitamin-d3"],"missed":[],"sleep":[{"start":"23:10","end":"06:45","asleep":412,"deep":65,"rem":100,"core":247,"awake":43}],"workouts":[{"activity":"cycling","start":"07:30","minutes":48,"energy":410}],"vitals":{"rhr":52,"hrv":61,"steps":8421,"active":530}}
+  ],
+  "exams": [
+    {"date":"2026-10-14","kind":"blood","title":"Blood panel, 2026-10-14","checked":"2026-10-15","rows":[{"marker":"Ferritin","value":"30","unit":"µg/L","range":"30-400","flag":"","atLimit":true}]}
+  ]
+};
+```
+
+- `version` is the schema's version, 1.
+- `symptoms`, `exposures` and `medications` give each `key` its display `name`, in the
+  person's order, from `health/check-in.md` and `health/medications.md`. A key no longer listed
+  there has no name: show the key.
+- `days` runs oldest first and holds the days the timeline holds. Each has its `date` and:
+  - `checkIn`: `"symptoms"`, `"fine"` (answered, nothing unusual) or `"none"` (**nobody
+    answered: unknown, never fine**). It is absent on today while unanswered.
+  - `symptoms`: the symptom keys ticked, empty on a fine day.
+  - `had` and `took`: exposure and medication keys. **`null` means the check-in didn't ask**
+    (answered from the phone's notification, or no medication was active): unknown, not
+    nothing.
+  - `missed`: medications expected and not taken; absent when that is unknown.
+  - `sleep`: the nights that ended that day, each with `start` and `end` (`HH:MM`), `asleep`,
+    and `deep`, `rem`, `core` and `awake` when the watch gave stages.
+  - `workouts`: each with `activity`, `start`, `minutes` and `energy` (kcal) when known.
+  - `vitals`: `rhr` (bpm), `hrv` (ms), `steps` and `active` (kcal).
+  - Durations are minutes. **A value the log doesn't have is absent, never `0`.**
+- `exams` runs oldest first, one per exam note, with its `date`, `kind`, `title`, `checked`
+  (absent when nobody has compared the note with the original) and every one of its `rows`:
+  `marker`, `value`, `unit`, `range` and `flag` as written (strings: a lab writes `<5` and
+  `negative`; parse the numeric ones), with `atLimit` and `doubtful` present when true. `flag`
+  is `low`, `high`, other text or empty.
+- The check-in's note, tagged lines and the lab's comments are not in the file.
+
+Rules the page keeps, and any edit to it must keep:
+
+- **Unknown is drawn as unknown.** A `"none"` day is a hatched column; a `null` `had` hatches
+  only the exposure rows. A night with no sleep record is a gap, not a zero bar.
+- Text from `data.js` reaches the page through `textContent`, never `innerHTML`: marker names
+  and units were transcribed from a lab's report.
+- A chart of exam rows marks a `doubtful` row and an exam with no `checked` as unverified, and
+  gives the exam's date with every value (rules 6 and 7 above).
+- No network: no fonts, scripts or images from outside `health/site/`. Keep the
+  `Content-Security-Policy` meta tag as it is.
+- Colours follow `prefers-color-scheme`.
+- Controls are real `<button>`s, reachable with `tab`.
+- An empty state names what is missing.
+
+"Never diagnose" and "What never leaves the desk" apply to the page as they do to an answer: no
+chart labels a pattern as a condition.
 
 ## What never leaves the desk
 

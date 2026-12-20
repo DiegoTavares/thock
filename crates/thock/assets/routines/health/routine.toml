@@ -1,7 +1,7 @@
 schema  = 2
 id      = "health"
 name    = "Health"
-version = 1
+version = 2
 summary = "How you felt, what you took, how you slept: one bedtime check-in and a timeline that links them by day."
 icon    = "flame"
 doc     = "routines/health/Health.md"
@@ -19,6 +19,13 @@ id   = "timeline"
 name = "This month's timeline"
 open = "health/timeline/{this_month}.md"
 kind = "preview"
+
+# The page is the person's to change; Thock rewrites only data.js beside it.
+[[link]]
+id   = "dashboard"
+name = "Dashboard"
+open = "health/site/index.html"
+kind = "browser"
 
 [[link]]
 name = "Medications"
@@ -46,6 +53,10 @@ kind = "dir"
 path = "health/timeline"
 
 [[scaffold]]
+kind = "dir"
+path = "health/site"
+
+[[scaffold]]
 kind   = "file"
 path   = "health/check-in.md"
 source = "check-in.md"
@@ -61,6 +72,12 @@ source = "medications.md"
 kind   = "file"
 path   = "health/notes.md"
 source = "notes.md"
+
+[[scaffold]]
+kind    = "file"
+path    = "health/site/index.html"
+source  = "assets/index.html"
+upgrade = true
 
 [[scaffold]]
 kind    = "file"

@@ -636,6 +636,15 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   The files are unchanged and still open in any browser; Linux keeps opening the system browser.
   Spec `specs/v61-web-pane.md`. _(shipped on `main` with the V61 PR, by-hand checks passed)_
 
+- [x] **Health dashboard:** the Health Routine ships a page of charts, opened in the web pane:
+  sleep per night with its stages, resting heart rate, HRV, steps and workouts, and a grid of
+  symptoms against exposures and missed medication, one column per day over 30 days, 90 days or
+  everything. Thock writes the numbers (`health/site/data.js`) in the same run as the timeline,
+  so the open page follows a check-in or a phone import by itself; the page
+  (`health/site/index.html`) is the person's, and their agent changes what it draws by editing
+  it. A day nobody answered is drawn as unknown, never as a good day. No network, and behind the
+  bridge wall. Spec `specs/v62-health-dashboard.md`. _(shipped on `main` with the V62 PR)_
+
 ---
 
 _This is a starting point, not a spec. It exists to give designers and engineers a shared picture of the destination so we can argue productively about the route._

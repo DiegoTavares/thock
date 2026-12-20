@@ -114,6 +114,8 @@ pub(crate) const HEALTH_CONVENTIONS: &str =
 const HEALTH_CHECK_IN_SEED: &str = include_str!("../assets/routines/health/check-in.md");
 const HEALTH_MEDICATIONS_SEED: &str = include_str!("../assets/routines/health/medications.md");
 const HEALTH_NOTES_SEED: &str = include_str!("../assets/routines/health/notes.md");
+pub(crate) const HEALTH_DASHBOARD_HTML: &str =
+    include_str!("../assets/routines/health/assets/index.html");
 const HEALTH_CHECK_SKILL: &str = include_str!("../assets/routines/health/skills/health-check.md");
 pub(crate) const HEALTH_IMPORT_EXAM_SKILL: &str =
     include_str!("../assets/routines/health/skills/import-exam.md");
@@ -1331,6 +1333,7 @@ pub fn catalog() -> Result<Vec<CatalogRoutine>> {
                 ("check-in.md", HEALTH_CHECK_IN_SEED),
                 ("medications.md", HEALTH_MEDICATIONS_SEED),
                 ("notes.md", HEALTH_NOTES_SEED),
+                ("assets/index.html", HEALTH_DASHBOARD_HTML),
                 ("skills/health-check.md", HEALTH_CHECK_SKILL),
                 ("skills/import-exam.md", HEALTH_IMPORT_EXAM_SKILL),
                 ("skills/setup-health.md", HEALTH_SETUP_SKILL),
@@ -2687,8 +2690,25 @@ mod tests {
                     None,
                     "health/timeline/{this_month}.md"
                 ),
+                ("Dashboard", None, "health/site/index.html"),
                 ("Medications", None, "health/medications.md"),
             ]
+        );
+        assert_eq!(manifest.version, 2);
+        let dashboard = manifest
+            .links
+            .iter()
+            .find(|link| link.id == "dashboard")
+            .expect("the dashboard link");
+        assert_eq!(dashboard.kind, LinkKind::Browser);
+        assert!(manifest.scaffold.iter().any(|entry| matches!(
+            entry,
+            ScaffoldEntry::File { path, source, upgrade: true }
+                if path == "health/site/index.html" && source.as_deref() == Some("assets/index.html")
+        )));
+        assert_eq!(
+            crate::web_pane::route("/vault/health/site/index.html", Path::new("/vault"), true),
+            crate::web_pane::LinkRoute::WebPane
         );
         assert_eq!(manifest.collections.len(), 1);
         assert_eq!(manifest.collections[0].path, "health/exams");
@@ -2723,7 +2743,13 @@ mod tests {
             .collect();
         assert_eq!(
             dirs,
-            vec!["health", "health/exams", "health/log", "health/timeline"]
+            vec![
+                "health",
+                "health/exams",
+                "health/log",
+                "health/timeline",
+                "health/site"
+            ]
         );
         for file in declared_files(manifest) {
             if let Some(source) = &file.source {
@@ -2775,10 +2801,16 @@ mod tests {
             "routines/health/skills/setup-health.md",
             "health/medications.md",
             "health/notes.md",
+            "health/site/index.html",
         ] {
             assert!(root.path().join(path).is_file(), "{path} was not written");
         }
-        for dir in ["health/exams", "health/log", "health/timeline"] {
+        for dir in [
+            "health/exams",
+            "health/log",
+            "health/timeline",
+            "health/site",
+        ] {
             assert!(root.path().join(dir).is_dir(), "{dir} was not created");
         }
         assert_eq!(
