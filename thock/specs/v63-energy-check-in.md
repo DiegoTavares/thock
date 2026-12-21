@@ -38,7 +38,7 @@ gains an energy chart on the same day axis as sleep and symptoms.
 - A note with the reading. Words go in the journal, tagged.
 - Editing or deleting a reading from the UI. The log is a file; a wrong line is deleted by hand.
 - Reading the number back in a nudge ("your energy is low this week"). V59's non-goal stands.
-- An App Intent or a watch complication. See §11.
+- An App Intent or a watch complication. See §15.
 
 ## 4. Decided
 
@@ -128,8 +128,10 @@ In `health_prompt.rs`, on the same 60-second clock, after the bedtime and missed
 - When `open_energy_slot` names a slot that hasn't been shown today: with OS notifications
   available, one notification ("How's your energy?", body "1 is drained, 5 is full", actions
   `1`–`5`); otherwise, when Thock is the active window, a notification in the window with the
-  same five buttons and a dismiss. It never takes focus.
-- It has its own notification id, so it and the bedtime prompt don't replace each other.
+  same five buttons and **Not now** (`thock::EnergyPromptDismiss`, palette only: the spec asks
+  for no chord). It never takes focus. Clicking the body of the OS notification opens the picker.
+- It has its own notification id per slot, so it and the bedtime prompt don't replace each
+  other, and putting one slot's prompt away can't take the next slot's with it.
 - It is put away when its slot closes, when the slot is answered some other way (the phone's
   line arrived, logged by hand), or when it went away on its own. Dismissed, it doesn't return
   for that slot.
@@ -195,7 +197,7 @@ staged under `.thock/pending/` (V29). The Routine's `version` goes to 3.
 - **Today canvas.** While a slot is open and unanswered in the phone's copy, a row "How's your
   energy?" with the five buttons inline. It is also the path when notifications are denied.
 - A delivered notification is withdrawn the next time the phone looks (foreground, after a sync)
-  once its slot is answered or closed.
+  once its slot is answered or closed, or its time was removed from `Energy:`.
 - A notification answered from the lock screen hours late logs a reading at the time of the tap
   (G4). That is a true reading, so it is kept.
 - V33 §14's row for `health/log/YYYY-MM.md` already covers the write.
