@@ -350,6 +350,9 @@ pub struct HealthPrompt {
     energy_reading: Option<Task<()>>,
     /// The last read failure shown, so it is shown once.
     error: Option<String>,
+    /// The energy check's own last failure: the bedtime check clears `error`
+    /// each time it reads well, which would show this one again every minute.
+    energy_error: Option<String>,
     reading: Option<Task<()>>,
     wake: Option<Task<()>>,
 }
@@ -388,6 +391,7 @@ impl HealthPrompt {
                 energy: None,
                 energy_reading: None,
                 error: None,
+                energy_error: None,
                 reading: None,
                 wake: None,
             };
@@ -544,22 +548,40 @@ impl HealthPrompt {
             return;
         };
         let now = ReminderClock::global(cx).now();
-        // A slot that runs past midnight is answered in yesterday's month.
-        let logs = [now.date() - Days::days(1), now.date()]
-            .map(|day| vault.root.join(health_log_path(day)));
-        let open = self.open_texts(logs.into_iter(), cx);
-        let read = cx.background_spawn(async move { read_energy(&fs, &vault, &open, now).await });
+        // A slot that runs past midnight is answered in yesterday's month,
+        // and so is one just after midnight answered in the half hour before.
+        let mut logs = vec![vault.root.join(health_log_path(now.date() - Days::days(1)))];
+        let current = vault.root.join(health_log_path(now.date()));
+        if !logs.contains(&current) {
+            logs.push(current);
+        }
+        let open = self.open_texts(logs.iter().cloned(), cx);
+        let read =
+            cx.background_spawn(async move { read_energy(&fs, &vault, &logs, &open, now).await });
         self.energy_reading = Some(cx.spawn(async move |this, cx| {
             let slot = read.await;
             this.update(cx, |this, cx| {
                 this.energy_reading = None;
                 match slot {
-                    Ok(slot) => this.decide_energy(slot, cx),
-                    Err(error) => this.show_error(format!("{error:#}"), cx),
+                    Ok(slot) => {
+                        this.energy_error = None;
+                        this.decide_energy(slot, cx);
+                    }
+                    Err(error) => this.show_energy_error(format!("{error:#}"), cx),
                 }
             })
             .log_err();
         }));
+    }
+
+    /// An energy read failure, shown once however often the bedtime check
+    /// reads well in between.
+    fn show_energy_error(&mut self, error: String, cx: &mut Context<Self>) {
+        if self.energy_error.as_ref() == Some(&error) {
+            return;
+        }
+        self.energy_error = Some(error.clone());
+        self.show_error(error, cx);
     }
 
     fn decide_energy(&mut self, open: Option<NaiveDateTime>, cx: &mut Context<Self>) {
@@ -923,11 +945,13 @@ fn energy_notification(slot: NaiveDateTime, root: &Path) -> SystemNotification {
     }
 }
 
-/// The open, unanswered energy slot: reads `check-in.md`, and the health log
-/// only when a slot is open. An open buffer's text counts, unsaved or not.
+/// The open, unanswered energy slot: reads `check-in.md`, and the health
+/// `logs` only when a slot is open. An open buffer's text counts, unsaved or
+/// not.
 async fn read_energy(
     fs: &Arc<dyn Fs>,
     vault: &Vault,
+    logs: &[PathBuf],
     open: &HashMap<PathBuf, String>,
     now: NaiveDateTime,
 ) -> Result<Option<NaiveDateTime>> {
@@ -940,21 +964,16 @@ async fn read_energy(
         .await
         .with_context(|| format!("reading {CHECK_IN_PATH}"))?;
     let times = parse_check_in(&text).energy;
-    let Some(slot) = open_energy_slot(&times, &[], now) else {
+    if open_energy_slot(&times, &[], now).is_none() {
         return Ok(None);
-    };
-    let mut paths = vec![vault.root.join(health_log_path(slot.date()))];
-    let current = vault.root.join(health_log_path(now.date()));
-    if !paths.contains(&current) {
-        paths.push(current);
     }
     let mut readings = Vec::new();
-    for path in paths {
-        let text = match open.get(&path) {
+    for path in logs {
+        let text = match open.get(path) {
             Some(text) => text.clone(),
-            None if !fs.is_file(&path).await => continue,
+            None if !fs.is_file(path).await => continue,
             None => fs
-                .load(&path)
+                .load(path)
                 .await
                 .with_context(|| format!("reading {}", path.display()))?,
         };
@@ -1733,6 +1752,51 @@ mod tests {
         );
         advance(&mut setup, 10);
         assert_eq!(energy_shown(&setup).len(), 1, "and not asked again");
+    }
+
+    #[gpui::test]
+    async fn an_early_reading_last_month_answers_a_slot_after_midnight(cx: &mut TestAppContext) {
+        start(cx, "2026-12-01 00:09", true);
+        let mut tree = tree("# Check-in\n\nBedtime: off\nEnergy: 00:10\n");
+        tree["health"]["log"] = json!({
+            "2026-11.md": "# Health log 2026-11\n- 2026-11-30 energy 23:50 3\n",
+        });
+        let mut setup = setup(cx, CONFIG, tree).await;
+        advance(&mut setup, 5);
+        assert!(energy_shown(&setup).is_empty(), "{:?}", shown(&setup));
+    }
+
+    #[gpui::test]
+    async fn an_unreadable_log_is_shown_once(cx: &mut TestAppContext) {
+        // Before bedtime, so the bedtime check reads well every minute.
+        start(cx, "2026-12-20 10:00", true);
+        let mut tree = tree(ENERGY_CHECK_IN);
+        tree["health"]["log"] = json!({});
+        let mut setup = setup(cx, CONFIG, tree).await;
+        setup
+            .fs
+            .insert_file(
+                setup.root.join("health/log/2026-12.md"),
+                vec![0xff, 0xfe, b'\n'],
+            )
+            .await;
+        advance(&mut setup, 1);
+        let errors = |setup: &Setup| {
+            setup
+                .workspace
+                .read_with(&setup.cx, |workspace, _| workspace.notification_ids().len())
+        };
+        assert_eq!(errors(&setup), 1);
+        let ids = setup
+            .workspace
+            .read_with(&setup.cx, |workspace, _| workspace.notification_ids());
+        setup.workspace.update(&mut setup.cx, |workspace, cx| {
+            for id in &ids {
+                workspace.dismiss_notification(id, cx);
+            }
+        });
+        advance(&mut setup, 10);
+        assert_eq!(errors(&setup), 0, "dismissed, it doesn't come back");
     }
 
     #[gpui::test]
