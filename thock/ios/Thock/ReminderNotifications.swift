@@ -91,9 +91,11 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
             stale.append(HealthSchedule.identifier)
         }
         // So does an energy prompt whose slot was answered or has closed.
-        stale += deliveredNotifications
-            .filter { $0.request.identifier.hasPrefix(EnergySchedule.identifierPrefix) && energyDone($0.request.identifier, $0.date) }
-            .map(\.request.identifier)
+        // Removal is by identifier and a time's rings share one, so an old
+        // ring still listed never takes the open slot's with it.
+        let energyRings = deliveredNotifications.filter { $0.request.identifier.hasPrefix(EnergySchedule.identifierPrefix) }
+        let liveEnergy = Set(energyRings.filter { !energyDone($0.request.identifier, $0.date) }.map(\.request.identifier))
+        stale += Set(energyRings.map(\.request.identifier)).subtracting(liveEnergy)
         if !stale.isEmpty {
             center.removeDeliveredNotifications(withIdentifiers: stale)
         }

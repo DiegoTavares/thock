@@ -306,6 +306,15 @@ struct EnergyRowOnToday: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
+        let _ = model.revision
+        // Only with an `Energy:` line: the timeline is a view even when it
+        // draws nothing, and the canvas would space around it.
+        if model.session?.energyAlerts().isEmpty == false {
+            row
+        }
+    }
+
+    private var row: some View {
         // Redrawn each minute: a slot opens and closes without a store change.
         TimelineView(.everyMinute) { context in
             let _ = model.revision

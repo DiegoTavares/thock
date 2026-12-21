@@ -609,7 +609,7 @@ final class AppModel {
     /// `answerEnergy` once the notebook is open; the smoke script calls it
     /// directly.
     private func writeEnergy(level: Int) async {
-        guard phase == .ready else { return }
+        guard phase == .ready, Health.energyLevels.contains(level) else { return }
         guard perform({ try $0.logEnergy(level: level) }) else { return }
         await refreshAlerts()
         await syncInBackground()
