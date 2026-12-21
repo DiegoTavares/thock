@@ -1,6 +1,6 @@
 # Thock V63 - Energy: a number twice a day
 
-**Status:** Approved (2026-12-20); implementing
+**Status:** Implemented (2026-12-20): PR #233, TestFlight build 31; by-hand checks pending
 **Owner:** Diego · **Date:** 2026-12-20
 **Companion docs:** `v59-health-routine.md` §6.1 (`check-in.md`), §6.4 (the log), §7 (the
 timeline), §8.4 (the bedtime prompt and its clock), §10 (the bridge wall), §11.1 (the phone's
