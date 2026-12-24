@@ -15,7 +15,7 @@ extension NSAttributedString.Key {
     static let noteRule = NSAttributedString.Key("thock.note.rule")
     /// A hairline through the paragraph: a `---` the person wrote.
     static let noteHairline = NSAttributedString.Key("thock.note.hairline")
-    /// The agent's block: amber ground and its left rule.
+    /// The agent's block: its amber left rule.
     static let noteAgent = NSAttributedString.Key("thock.note.agent")
     /// Words drawn at the right end of the paragraph's first line.
     static let noteAside = NSAttributedString.Key("thock.note.aside")
@@ -30,6 +30,8 @@ extension NSAttributedString.Key {
     static let noteActive = NSAttributedString.Key("thock.note.active")
     /// A table or fenced code: one sunken block with its own padding.
     static let noteBlock = NSAttributedString.Key("thock.note.block")
+    /// A table's inner `|`, drawn as a tab to the next column's stop.
+    static let noteCellTab = NSAttributedString.Key("thock.note.cellTab")
 }
 
 enum NoteGutter: Equatable {
@@ -116,18 +118,88 @@ enum NoteStyle {
         return style
     }
 
+    /// The words of each cell of a table row, as ranges of the line: what
+    /// lies between its pipes, without the spaces around it. An empty cell
+    /// is an empty range where its words would start.
+    static func tableCells(_ text: String) -> [NSRange] {
+        let units = Array(text.utf16)
+        var pipes: [Int] = []
+        var index = 0
+        while index < units.count {
+            if units[index] == 92 { index += 2; continue }
+            if units[index] == 124 { pipes.append(index) }
+            index += 1
+        }
+        guard let first = pipes.first else { return [] }
+        let leadingOnly = units[..<first].allSatisfy { $0 == 32 || $0 == 9 }
+        var bounds = leadingOnly ? pipes : [-1] + pipes
+        if let last = pipes.last, !units[(last + 1)...].allSatisfy({ $0 == 32 || $0 == 9 }) {
+            bounds.append(units.count)
+        }
+        var cells: [NSRange] = []
+        for (left, right) in zip(bounds, bounds.dropFirst()) {
+            var from = left + 1
+            var to = right
+            while from < to, units[from] == 32 || units[from] == 9 { from += 1 }
+            while to > from, units[to - 1] == 32 || units[to - 1] == 9 { to -= 1 }
+            cells.append(NSRange(location: from, length: to - from))
+        }
+        return cells
+    }
+
+    /// A cell of the row under a table's header made only of `-` and `:`.
+    static func isTableDelimiter(_ text: String, _ cell: NSRange) -> Bool {
+        let words = (text as NSString).substring(with: cell)
+        return words.contains("-") && words.allSatisfy { $0 == "-" || $0 == ":" }
+    }
+
+    /// The pipe between two cells, as an offset in the line.
+    static func pipe(in text: String, between from: Int, and to: Int) -> Int? {
+        let units = Array(text.utf16)
+        return (from..<min(to, units.count)).first { units[$0] == 124 }
+    }
+
+    /// The kerning that makes a shown lead (`  - [ ] `) exactly as wide as
+    /// what it stands in for: the nesting, then the marker's column, the
+    /// marker's own characters drawn narrower when they would not fit with a
+    /// gap before the words.
+    static func leadKerns(_ lead: String, column: CGFloat, total: CGFloat, font: UIFont) -> [(NSRange, CGFloat)] {
+        let units = Array(lead.utf16)
+        guard !units.isEmpty else { return [] }
+        let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+        let isSpace: (UInt16) -> Bool = { $0 == 32 || $0 == 9 }
+        let leading = units.prefix(while: isSpace).count
+        let visibleEnd = (units.lastIndex { !isSpace($0) } ?? (leading - 1)) + 1
+        let visible = max(visibleEnd - leading, 0)
+        let trailing = units.count - max(visibleEnd, leading)
+        let markerColumn = min(column, total)
+        var kerns: [(NSRange, CGFloat)] = []
+        if leading > 0 {
+            kerns.append((NSRange(location: 0, length: leading), max(total - markerColumn, 0) / CGFloat(leading) - advance))
+        }
+        let gap: CGFloat = trailing > 0 ? 6 : 0
+        let visibleWidth = min(CGFloat(visible) * advance, markerColumn - gap)
+        if visible > 0 {
+            kerns.append((NSRange(location: leading, length: visible), visibleWidth / CGFloat(visible) - advance))
+        }
+        if trailing > 0 {
+            kerns.append((NSRange(location: units.count - trailing, length: trailing), (markerColumn - max(visibleWidth, 0)) / CGFloat(trailing) - advance))
+        }
+        return kerns
+    }
+
     /// The attributes of one line. `active` is the line the cursor is on,
     /// which shows its syntax; a protected line never does.
     static func attributes(for line: SyntaxLine, active: Bool, groupColor: (String) -> UIColor) -> (base: [NSAttributedString.Key: Any], runs: [(NSRange, [NSAttributedString.Key: Any])]) {
         let showsSyntax = active && !line.isProtected
-        // The active line shows its list marker or stamp as typed, dim. A list
-        // marker takes the gutter the checkbox or bullet leaves, so the words
-        // stay where they were (council round 1).
+        // The active line shows its list marker or stamp as typed. A list
+        // marker fills exactly the gutter the checkbox or bullet leaves, so the
+        // words never move on focus (council round 2).
         let hasStamp = line.spans.contains { $0.style == .stamp }
         let revealsLead = showsSyntax && line.contentStart > 0 && (line.kind.isListItem || line.kind == .quote || hasStamp)
         let leadAttributes: [NSAttributedString.Key: Any] = hasStamp
             ? [.foregroundColor: Theme.dimUI]
-            : [.font: mono(12), .foregroundColor: Theme.dimUI, .kern: -0.8]
+            : [.font: mono(12), .foregroundColor: Theme.mutedUI]
         var base: [NSAttributedString.Key: Any] = [.font: font(17), .foregroundColor: Theme.inkUI]
         var runs: [(NSRange, [NSAttributedString.Key: Any])] = []
         let length = line.text.utf16.count
@@ -298,13 +370,21 @@ enum NoteStyle {
             let revealed = revealsLead && range.end <= line.contentStart
             runs.append((NSRange(location: range.start, length: range.length), revealed ? leadAttributes : hidden))
         }
-        if revealsLead, !hasStamp {
+        if revealsLead, !hasStamp, let style = base[.paragraphStyle] as? NSParagraphStyle,
+           let copy = style.mutableCopy() as? NSMutableParagraphStyle
+        {
             let lead = (line.text as NSString).substring(to: min(line.contentStart, (line.text as NSString).length))
-            let width = (lead as NSString).size(withAttributes: leadAttributes).width
-            if let style = base[.paragraphStyle] as? NSParagraphStyle, let copy = style.mutableCopy() as? NSMutableParagraphStyle {
-                copy.firstLineHeadIndent = max(agentInset, style.headIndent - width)
-                base[.paragraphStyle] = copy
+            let column: CGFloat
+            switch line.kind {
+            case .bullet: column = bulletIndent
+            case .quote: column = 14
+            default: column = gutter
             }
+            for (range, kern) in leadKerns(lead, column: column, total: style.headIndent - agentInset, font: mono(12)) {
+                runs.append((range, [.kern: kern]))
+            }
+            copy.firstLineHeadIndent = agentInset
+            base[.paragraphStyle] = copy
             base.removeValue(forKey: .noteGutter)
         }
         if active {
@@ -360,6 +440,9 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         if textStorage?.attribute(.noteSoftBreak, at: charIndex, effectiveRange: nil) != nil {
             return .whitespace
         }
+        if textStorage?.attribute(.noteCellTab, at: charIndex, effectiveRange: nil) != nil {
+            return .horizontalTab
+        }
         // Hidden characters keep their place on their own line, with no
         // width. As null glyphs, TextKit hung those starting a line on the
         // line above, and the words lost their paragraph's spacing.
@@ -408,7 +491,7 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             return
         }
         drawAgentBlocks(in: storage, container: container, origin: origin)
-        drawBands(.noteActive, in: storage, container: container, origin: origin, color: Theme.surfaceUI, outset: 10, padding: 3)
+        drawBands(.noteActive, in: storage, container: container, origin: origin, color: Theme.surfaceUI, outset: 0, padding: 2)
         drawBands(.noteBlock, in: storage, container: container, origin: origin, color: Theme.sunkenUI, outset: 0, padding: 6)
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
         let string = storage.string as NSString
@@ -542,7 +625,8 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         }
     }
 
-    /// The agent's sections as one amber block each, behind their text.
+    /// The agent's sections as a quoted part of the file: the amber rule at
+    /// their left and the label, no ground of their own (council round 2).
     private func drawAgentBlocks(in storage: NSTextStorage, container: NSTextContainer, origin: CGPoint) {
         var blocks: [CGRect] = []
         storage.enumerateAttribute(.noteAgent, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
@@ -564,8 +648,6 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         }
         for block in blocks {
             let rect = block.offsetBy(dx: origin.x, dy: origin.y)
-            Theme.amberSoftUI.setFill()
-            UIBezierPath(roundedRect: rect, byRoundingCorners: [.topRight, .bottomRight], cornerRadii: CGSize(width: 10, height: 10)).fill()
             Theme.amberUI.setFill()
             UIBezierPath(rect: CGRect(x: rect.minX, y: rect.minY, width: 2, height: rect.height)).fill()
         }
@@ -863,7 +945,12 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             var base = styled.base
             if reading.bodyStart + index == reading.plannerHeading, reading.plannerTotal > 0 {
                 // The planner's own tasks; the calendar's lines are not counted.
-                base[.noteAside] = "\(reading.plannerDone) of \(reading.plannerTotal) tasks"
+                // The week's goals are not tasks, so their count names nothing.
+                if case .week = note {
+                    base[.noteAside] = "\(reading.plannerDone) of \(reading.plannerTotal)"
+                } else {
+                    base[.noteAside] = "\(reading.plannerDone) of \(reading.plannerTotal) tasks"
+                }
             }
             // A table or code block keeps its padding clear of the lines around it.
             if line.kind == .table || line.kind == .code, let style = base[.paragraphStyle] as? NSParagraphStyle,
@@ -888,6 +975,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 storage.addAttribute(.kern, value: space, range: NSRange(location: range.location + range.length - 1, length: 1))
             }
         }
+        layOutTables(body: body, ranges: ranges, active: active)
         storage.endEditing()
         let all = NSRange(location: 0, length: storage.length)
         textView.layout.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
@@ -896,6 +984,86 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         textView.setNeedsDisplay()
         textView.cachedElements = nil
         textView.typingAttributes = typingAttributes()
+    }
+
+    /// A table the cursor is not in reads as aligned columns over its
+    /// untouched source (council round 2): its pipes and the spaces around
+    /// them take no room, each inner pipe tabs to its column, and the
+    /// delimiter row is a hairline under the header. A table too wide for
+    /// the screen, or the one being edited, stays as its source.
+    private func layOutTables(body: [SyntaxLine], ranges: [NSRange], active: Set<Int>) {
+        let storage = textView.textStorage
+        let width = textView.textContainer.size.width
+        guard width > 0 else { return }
+        var start = 0
+        while start < body.count {
+            guard body[start].kind == .table, body[start].role != .agent else {
+                start += 1
+                continue
+            }
+            var end = start
+            while end + 1 < body.count, body[end + 1].kind == .table { end += 1 }
+            let rows = Array(start...end)
+            start = end + 1
+            guard rows.allSatisfy({ !active.contains($0) && $0 < ranges.count }) else { continue }
+            let cells = rows.map { NoteStyle.tableCells(body[$0].text) }
+            guard cells.allSatisfy({ !$0.isEmpty }) else { continue }
+            let delimiter = zip(rows, cells).map { index, row in row.allSatisfy { NoteStyle.isTableDelimiter(body[index].text, $0) } }
+            let header = rows.count > 1 && delimiter[1] ? 0 : nil
+            func font(_ row: Int) -> UIFont { row == header ? NoteStyle.font(15, weight: .semibold) : NoteStyle.font(16) }
+            let columns = cells.map(\.count).max() ?? 0
+            var widths = [CGFloat](repeating: 0, count: columns)
+            for (row, line) in cells.enumerated() where !delimiter[row] {
+                let text = body[rows[row]].text as NSString
+                for (column, cell) in line.enumerated() {
+                    let size = text.substring(with: cell).size(withAttributes: [.font: font(row)])
+                    widths[column] = max(widths[column], ceil(size.width))
+                }
+            }
+            let gap: CGFloat = 20
+            guard widths.reduce(0, +) + gap * CGFloat(max(columns - 1, 0)) <= width else { continue }
+            var stops: [NSTextTab] = []
+            var x: CGFloat = 0
+            for column in widths.dropLast() {
+                x += column + gap
+                stops.append(NSTextTab(textAlignment: .left, location: x))
+            }
+            for (row, index) in rows.enumerated() {
+                let range = ranges[index]
+                let paragraph = NSRange(location: range.location, length: min(range.length + 1, storage.length - range.location))
+                let style = NoteStyle.paragraph(before: row == 0 ? 8 : 0, after: row == rows.count - 1 ? 8 : 0, line: delimiter[row] ? 9 : nil)
+                let tabbed = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+                tabbed.tabStops = stops
+                tabbed.defaultTabInterval = 0
+                storage.removeAttribute(.noteBlock, range: paragraph)
+                storage.addAttributes([
+                    .paragraphStyle: tabbed,
+                    .font: font(row),
+                    .foregroundColor: row == header ? Theme.mutedUI : Theme.inkUI,
+                ], range: paragraph)
+                let hidden: [NSAttributedString.Key: Any] = [.noteHidden: true, .kern: 0]
+                if delimiter[row] {
+                    storage.addAttributes(hidden, range: range)
+                    storage.addAttribute(.noteHairline, value: true, range: paragraph)
+                    continue
+                }
+                // Everything that is not a cell's words is hidden; the pipe
+                // between two cells is the tab.
+                var cursor = 0
+                for (column, cell) in cells[row].enumerated() {
+                    if cell.location > cursor {
+                        storage.addAttributes(hidden, range: NSRange(location: range.location + cursor, length: cell.location - cursor))
+                        if column > 0, let pipe = NoteStyle.pipe(in: body[index].text, between: cursor, and: cell.location) {
+                            storage.addAttribute(.noteCellTab, value: true, range: NSRange(location: range.location + pipe, length: 1))
+                        }
+                    }
+                    cursor = cell.location + cell.length
+                }
+                if range.length > cursor {
+                    storage.addAttributes(hidden, range: NSRange(location: range.location + cursor, length: range.length - cursor))
+                }
+            }
+        }
     }
 
     /// A chip goes after the paragraph's last word when it fits on that line;
@@ -1599,6 +1767,20 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         }
     }
 
+    /// The bar's Bold and Italic: the selection wrapped in `**` or `_`.
+    func wrapSelection(with delimiter: String) {
+        let range = textView.selectedRange
+        guard range.length > 0 else { return }
+        wrap(range, with: delimiter)
+    }
+
+    /// Whether the caret's list line can go one level deeper: only under
+    /// an item at least as deep, which it would then belong to.
+    var canIndent: Bool {
+        guard let line = currentSyntax, let above = syntax(currentLine - 1) else { return false }
+        return above.kind.isListItem && above.depth >= line.depth && !above.isProtected
+    }
+
     private func wrap(_ range: NSRange, with delimiter: String) {
         let string = textView.textStorage.string as NSString
         replace(range, with: delimiter + string.substring(with: range) + delimiter, cursor: range.location + range.length + delimiter.utf16.count * 2)
@@ -1643,14 +1825,6 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     func cycleBullet() {
         if currentSyntax?.kind == .bullet { setMarker("") } else { setMarker("- ") }
-    }
-
-    func cycleHeading() {
-        switch currentSyntax?.kind {
-        case .heading(let level) where level == 2: setMarker("### ")
-        case .heading: setMarker("")
-        default: setMarker("## ")
-        }
     }
 
     func indent(_ deeper: Bool) {
@@ -1865,6 +2039,7 @@ final class NoteBar: UIInputView {
     private let chips = UIStackView()
     private var clock: UIButton?
     private var undo: UIButton?
+    private var style: UIButton?
     private var indent: UIButton?
     private var indentGroup: UIView?
 
@@ -1916,45 +2091,65 @@ final class NoteBar: UIInputView {
         fatalError("init(coder:) is not used")
     }
 
-    private func button(_ symbol: String, label: String, action: @escaping (NoteEditorController) -> Void) -> MenuButton {
-        BarStyle.button(symbol, label: label) { [weak self] in
+    private func button(_ barAction: BarAction, action: @escaping (NoteEditorController) -> Void) -> MenuButton {
+        BarStyle.button(barAction) { [weak self] in
             guard let controller = self?.controller else { return }
             action(controller)
             self?.refresh()
         }
     }
 
-    /// Writing marks, then the line's time and links, then (on a list line)
-    /// its depth; Undo and the dismissal sit apart on the right, as in Notes.
+    /// The bar both editors share (`BarStyle`). Pictures don't apply to a
+    /// note; the depth control shows only where a line can change depth.
     private func build() {
-        let clock = button("clock", label: "Time") { $0.clock() }
+        let clock = button(.time) { $0.clock() }
         // The menu covers the line it acts on; the line shows through tinted.
         clock.onMenu = { [weak self] open in self?.controller?.tint(open) }
         self.clock = clock
-        // Indent and outdent are one control, shown only on a list line.
-        let indent = button("increase.indent", label: "Indent or outdent") { _ in }
+        let style = button(.style) { _ in }
+        style.showsMenuAsPrimaryAction = true
+        self.style = style
+        // Indent and outdent are one control.
+        let indent = button(.indent) { _ in }
         indent.showsMenuAsPrimaryAction = true
         self.indent = indent
-        let indentGroup = BarStyle.group([indent])
-        self.indentGroup = indentGroup
-        let undo = button("arrow.uturn.backward", label: "Undo") { $0.undo() }
+        let undo = button(.undo) { $0.undo() }
         self.undo = undo
-        BarStyle.fill(stack, leading: [
-            BarStyle.group([
-                button("checkmark.square", label: "Task") { $0.cycleTask() },
-                button("list.bullet", label: "List") { $0.cycleBullet() },
-                button("number", label: "Heading") { $0.cycleHeading() },
-            ]),
-            BarStyle.group([
-                clock,
-                button("link", label: "Link to a note") { controller in
-                    controller.replace(controller.textView.selectedRange, with: "[[", cursor: controller.textView.selectedRange.location + 2)
-                },
-            ]),
-            indentGroup,
-        ], trailing: [
-            BarStyle.group([undo]),
-            BarStyle.group([button("keyboard.chevron.compact.down", label: "Hide keyboard") { $0.textView.resignFirstResponder() }]),
+        let groups = BarStyle.fill(stack, with: [
+            .task: button(.task) { $0.cycleTask() },
+            .list: button(.list) { $0.cycleBullet() },
+            .style: style,
+            .time: clock,
+            .link: button(.link) { controller in
+                controller.replace(controller.textView.selectedRange, with: "[[", cursor: controller.textView.selectedRange.location + 2)
+            },
+            .indent: indent,
+            .undo: undo,
+            .hide: button(.hide) { $0.textView.resignFirstResponder() },
+        ])
+        indentGroup = groups[.indent]
+    }
+
+    /// Heading levels for the line, and Bold and Italic for a selection.
+    private func styleMenu(_ controller: NoteEditorController) -> UIMenu? {
+        guard let line = controller.currentSyntax, !line.isProtected else { return nil }
+        var level = 0
+        if case .heading(let current) = line.kind { level = current }
+        let selected = controller.textView.selectedRange.length > 0
+        let levels = [("Heading", "## ", 2, "textformat.size.larger"), ("Subheading", "### ", 3, "textformat.size"), ("Body", "", 0, "textformat.size.smaller")]
+        return UIMenu(children: [
+            UIMenu(options: .displayInline, children: levels.map { title, marker, value, symbol in
+                UIAction(title: title, image: UIImage(systemName: symbol), state: level == value ? .on : .off) { [weak self] _ in
+                    self?.controller?.setMarker(marker)
+                    self?.refresh()
+                }
+            }),
+            UIMenu(options: .displayInline, children: [("Bold", "**", "bold"), ("Italic", "_", "italic")].map { title, delimiter, symbol in
+                UIAction(title: title, image: UIImage(systemName: symbol), attributes: selected ? [] : .disabled) { [weak self] _ in
+                    self?.controller?.wrapSelection(with: delimiter)
+                    self?.refresh()
+                }
+            }),
         ])
     }
 
@@ -1963,10 +2158,14 @@ final class NoteBar: UIInputView {
     func refresh() {
         // Undo that would do nothing looks it.
         undo?.isEnabled = controller?.canUndo ?? false
-        if let controller, let line = controller.currentSyntax, line.kind.isListItem || line.kind == .quote, !line.isProtected {
+        style?.menu = controller.flatMap(styleMenu)
+        style?.isEnabled = style?.menu != nil
+        if let controller, let line = controller.currentSyntax, line.kind.isListItem || line.kind == .quote, !line.isProtected,
+           controller.canIndent || line.text.hasPrefix("  ")
+        {
             let nested = line.text.hasPrefix("  ")
             indent?.menu = UIMenu(children: [
-                UIAction(title: "Indent", image: UIImage(systemName: "increase.indent")) { [weak self] _ in
+                UIAction(title: "Indent", image: UIImage(systemName: "increase.indent"), attributes: controller.canIndent ? [] : .disabled) { [weak self] _ in
                     self?.controller?.indent(true)
                     self?.refresh()
                 },
@@ -1984,10 +2183,13 @@ final class NoteBar: UIInputView {
             clock?.menu = actions.isEmpty ? nil : UIMenu(children: actions)
             clock?.showsMenuAsPrimaryAction = !actions.isEmpty
             clock?.accessibilityLabel = actions.isEmpty ? "Time" : "Line actions"
+            // A clock that opens a list of actions would say less than it does.
+            clock?.configuration?.image = BarStyle.image(actions.isEmpty ? BarAction.time.symbol : "ellipsis.circle")
         } else {
             clock?.menu = nil
             clock?.showsMenuAsPrimaryAction = false
             clock?.accessibilityLabel = "Time"
+            clock?.configuration?.image = BarStyle.image(BarAction.time.symbol)
         }
         guard let suggestions = controller?.suggestions(), !suggestions.isEmpty else {
             scroll.isHidden = true
@@ -2075,7 +2277,7 @@ extension NoteEditorController {
                 element.accessibilityTraits = .header
             case .task(let done):
                 element.accessibilityTraits = .button
-                element.accessibilityValue = (done ? "Done" : "Not done") + (line.chip.map { ", reminder \($0.label)" } ?? "")
+                element.accessibilityValue = (line.isDropped ? "Skipped" : done ? "Done" : "Not done") + (line.chip.map { ", reminder \($0.label)" } ?? "")
                 if line.role == .calendar || line.text.contains("<!--gcal:") {
                     element.accessibilityHint = "From your calendar"
                 }

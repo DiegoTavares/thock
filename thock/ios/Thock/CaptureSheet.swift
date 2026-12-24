@@ -17,6 +17,8 @@ struct CaptureSheet: View {
     @State private var choosingTime = false
     @State private var blocks: [Block] = []
     @State private var images: [ImageAttachment] = []
+    @State private var choosingPhoto = false
+    @State private var takingPicture = false
     @State private var handle = EditorHandle()
     @State private var finished = false
     @State private var initial: [Block] = []
@@ -54,11 +56,15 @@ struct CaptureSheet: View {
             }
             RichTextEditor(initial: initial, handle: handle, placeholder: "What's on your mind?", fontSize: 19) { query in
                 model.session?.noteTitles(matching: query) ?? []
-            } onChange: { blocks = $0 }
+            } onChange: { blocks = $0 } onPhoto: {
+                if images.count < AttachmentStrip.limit { choosingPhoto = true }
+            } onCamera: {
+                if images.count < AttachmentStrip.limit { takingPicture = true }
+            }
             .id(initial.isEmpty ? 0 : 1)
             .frame(maxHeight: .infinity)
 
-            AttachmentStrip(images: $images)
+            AttachmentStrip(images: $images, choosingPhoto: $choosingPhoto, takingPicture: $takingPicture)
 
             HStack(spacing: 8) {
                 ForEach(CaptureDestination.allCases, id: \.self) { option in

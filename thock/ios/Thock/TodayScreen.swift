@@ -348,14 +348,18 @@ struct DayHeader: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        // The chips' 44 pt targets reach up into the title's spacing, so the
+        // first rule sits as far under them as it does under a past day's
+        // title (council round 2).
+        let today = day == .today()
+        VStack(alignment: .leading, spacing: today ? -10 : 4) {
             NoteHeader(eyebrow: eyebrow, title: day.formatted("dddd, MMMM D"))
                 .padding(.horizontal, 22)
-            if day == .today() {
+            if today {
                 TodayChips()
             }
         }
-        .padding(.bottom, 4)
+        .padding(.bottom, today ? 0 : 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         // Part of the header, so it scrolls away with the date instead of
         // floating over the note's lines (V64 §3).
@@ -379,13 +383,15 @@ struct NoteHeader: View {
                     .font(Theme.label())
                     .tracking(0.9)
                     .foregroundStyle(Theme.dim)
-                // One line when it fits, a little smaller if need be. The
+                // One size for every day, the longest weekday and month
+                // included, so the title never changes size between days;
+                // only a large text size makes it smaller, then wrap. The
                 // chevron is part of the text, held to the last word by a
                 // no-break space, so a title that still wraps carries it.
                 ViewThatFits(in: .horizontal) {
-                    titleText(size: 30).lineLimit(1)
-                    titleText(size: 26).lineLimit(1)
-                    titleText(size: 30)
+                    titleText(size: 27).lineLimit(1)
+                    titleText(size: 23).lineLimit(1)
+                    titleText(size: 27)
                 }
             }
             .contentShape(Rectangle())
@@ -600,9 +606,16 @@ struct Chip: View {
                         .font(.system(size: 14, weight: .semibold).monospacedDigit())
                         .foregroundStyle(tone)
                 }
+                // The one cue that it goes somewhere, still plain text.
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Theme.dim)
             }
             .padding(.horizontal, 6)
-            .frame(height: 44)
+            // The words sit low in the 44 pt target, which reaches up into
+            // the title's spacing instead of leaving a gap under the row.
+            .padding(.bottom, 4)
+            .frame(height: 44, alignment: .bottom)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

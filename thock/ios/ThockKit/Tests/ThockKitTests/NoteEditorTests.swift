@@ -98,6 +98,13 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertFalse(read("- [ ] Gym").isDropped)
     }
 
+    func testADroppedTaskIsNotCountedAsOpen() {
+        let note = Self.note.replacingOccurrences(of: "- [ ] Read 20 pages", with: "- [ ] ~~Read 20 pages~~")
+        let reading = NoteSyntax.read(note, config: config)
+        XCTAssertEqual(reading.plannerTotal, 2, "set aside is neither open nor done")
+        XCTAssertEqual(reading.plannerDone, 1)
+    }
+
     func testInlineSyntaxIsHiddenNotRemoved() throws {
         let paragraph = try XCTUnwrap(line("Slept"))
         XCTAssertEqual(paragraph.kind, .paragraph)

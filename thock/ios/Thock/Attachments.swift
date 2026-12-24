@@ -4,15 +4,17 @@ import ThockKit
 import UIKit
 
 /// The pictures attached to a capture (V39 §7.1): thumbnails above the
-/// chips, each removable with a tap, a photo button for the library and a
-/// camera button beside it. Every picture is downsized as it arrives, so
-/// what the strip shows is what will be written.
+/// chips, each removable with a tap. The keyboard bar's Photo and Camera
+/// buttons open the library and the camera (council round 2). Every picture
+/// is downsized as it arrives, so what the strip shows is what will be
+/// written.
 struct AttachmentStrip: View {
     @Binding var images: [ImageAttachment]
+    @Binding var choosingPhoto: Bool
+    @Binding var takingPicture: Bool
     @State private var picked: [PhotosPickerItem] = []
-    @State private var showingCamera = false
 
-    private static let limit = 4
+    static let limit = 4
 
     var body: some View {
         HStack(spacing: 10) {
@@ -41,24 +43,9 @@ struct AttachmentStrip: View {
                 .accessibilityLabel("Picture \(index + 1)")
                 .accessibilityHint("Removes it")
             }
-            if images.count < Self.limit {
-                PhotosPicker(selection: $picked, maxSelectionCount: Self.limit - images.count, matching: .images) {
-                    stripButton("photo.on.rectangle", label: "Photo")
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Add a picture from your photos")
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    Button {
-                        showingCamera = true
-                    } label: {
-                        stripButton("camera", label: "Camera")
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Take a picture")
-                }
-            }
             Spacer(minLength: 0)
         }
+        .photosPicker(isPresented: $choosingPhoto, selection: $picked, maxSelectionCount: max(Self.limit - images.count, 1), matching: .images)
         .onChange(of: picked) { _, items in
             guard !items.isEmpty else { return }
             picked = []
@@ -72,28 +59,15 @@ struct AttachmentStrip: View {
                 }
             }
         }
-        .fullScreenCover(isPresented: $showingCamera) {
+        .fullScreenCover(isPresented: $takingPicture) {
             CameraPicker { data in
                 if let data, let attachment = ImageDownsizer.prepare(data, name: "photo"), images.count < Self.limit {
                     images.append(attachment)
                 }
-                showingCamera = false
+                takingPicture = false
             }
             .ignoresSafeArea()
         }
-    }
-
-    private func stripButton(_ symbol: String, label: String) -> some View {
-        VStack(spacing: 3) {
-            Image(systemName: symbol)
-                .font(.system(size: 18))
-            Text(label)
-                .font(.system(size: 10, weight: .medium))
-        }
-        .foregroundStyle(Theme.muted)
-        .frame(width: 52, height: 52)
-        .background(Theme.ground, in: RoundedRectangle(cornerRadius: 10))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.rule, lineWidth: 1))
     }
 }
 

@@ -40,7 +40,6 @@ struct RootView: View {
                     YouSheet()
                 case .calendar:
                     CalendarSheet()
-                        .presentationDetents([.height(430)])
                 case .healthCheckIn(let day, let stepTwo):
                     HealthCheckInSheet(day: day, stepTwo: stepTwo)
                 case .energy:

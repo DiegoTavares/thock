@@ -66,27 +66,30 @@ struct RemindersScreen: View {
                         row(reminder, today: today)
                     }
                 }
-                Button {
-                    withAnimation(.snappy) { showingDone.toggle() }
-                } label: {
-                    HStack(alignment: .firstTextBaseline) {
-                        CardLabel(title: "Done", note: Self.doneNote(done, today: today))
-                        Image(systemName: showingDone ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.dim)
+                // Nothing finished yet: no row to open onto nothing.
+                if !done.isEmpty {
+                    Button {
+                        withAnimation(.snappy) { showingDone.toggle() }
+                    } label: {
+                        HStack(alignment: .firstTextBaseline) {
+                            CardLabel(title: "Done", note: Self.doneNote(done, today: today))
+                            Image(systemName: showingDone ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.dim)
+                        }
+                        .padding(.top, 22)
+                        .padding(.bottom, 6)
+                        .overlay(alignment: .bottom) { Hairline() }
+                        .contentShape(Rectangle())
                     }
-                    .padding(.top, 22)
-                    .padding(.bottom, 6)
-                    .overlay(alignment: .bottom) { Hairline() }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .plainRow()
-                .accessibilityLabel("Done, \(done.count)")
-                .accessibilityHint(showingDone ? "Hides the finished reminders" : "Shows the finished reminders")
-                if showingDone {
-                    ForEach(done, id: \.entryLine) { reminder in
-                        row(reminder, today: today)
+                    .buttonStyle(.plain)
+                    .plainRow()
+                    .accessibilityLabel("Done, \(done.count)")
+                    .accessibilityHint(showingDone ? "Hides the finished reminders" : "Shows the finished reminders")
+                    if showingDone {
+                        ForEach(done, id: \.entryLine) { reminder in
+                            row(reminder, today: today)
+                        }
                     }
                 }
                 Color.clear.frame(height: 24).plainRow()

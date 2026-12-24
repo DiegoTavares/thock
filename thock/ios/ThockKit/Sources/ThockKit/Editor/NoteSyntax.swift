@@ -265,7 +265,8 @@ public enum NoteSyntax {
                 Self.concealTail(&syntax)
                 Self.readReminder(&syntax, day: kind == .daily ? day : nil, today: today)
             }
-            if case .task(let done) = syntax.kind, role == .planner || role == .goals {
+            // A task set aside (`- [ ] ~~Gym~~`) is neither open nor done.
+            if case .task(let done) = syntax.kind, role == .planner || role == .goals, !syntax.isDropped {
                 reading.plannerTotal += 1
                 if done { reading.plannerDone += 1 }
             }

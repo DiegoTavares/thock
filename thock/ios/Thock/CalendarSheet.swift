@@ -9,6 +9,8 @@ struct CalendarSheet: View {
     @Environment(AppModel.self) private var model
 
     @State private var month: VaultMonth = VaultMonth(.today())
+    /// The sheet is as tall as what it shows, five weeks or six.
+    @State private var height: CGFloat = 400
 
     private static let dayLetters = ["M", "T", "W", "T", "F", "S", "S"]
 
@@ -73,8 +75,12 @@ struct CalendarSheet: View {
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(Theme.amber)
             .padding(.horizontal, 22)
-            Spacer(minLength: 0)
+            .padding(.bottom, 12)
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .presentationDetents([.height(height)])
         .onAppear {
             month = VaultMonth(selectedWeek?.monday ?? selectedDay ?? today)
         }

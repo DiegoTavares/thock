@@ -61,17 +61,11 @@ struct ReceiptsScreen: View {
             SheetHeader(leading: "", title: "", trailing: "Done", onLeading: {}, onTrailing: { dismiss() })
                 .padding(.horizontal, 20)
                 .padding(.bottom, 4)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("INBOX")
-                    .font(Theme.label())
-                    .tracking(0.9)
-                    .foregroundStyle(Theme.dim)
-                Text("Waiting for the desk")
-                    .font(Theme.serif(28, style: .title1))
-                    .foregroundStyle(Theme.ink)
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 14)
+            Text("Inbox")
+                .font(Theme.serif(28, style: .title1))
+                .foregroundStyle(Theme.ink)
+                .padding(.horizontal, 20)
+                .padding(.bottom, 14)
             List {
                 if receipts.isEmpty, others.isEmpty {
                     Text("Nothing in the inbox. The field at the bottom of today is the fastest way in.")
@@ -82,19 +76,35 @@ struct ReceiptsScreen: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(Self.rowInsets)
                 }
-                ForEach(receipts, id: \.record.id) { receipt in
-                    let waiting = receipt.state == .waiting ? receipt.record.inboxPath : nil
-                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), dot: dot(for: receipt.state), muted: receipt.state == .gone,
-                               onEdit: waiting.flatMap(edit(_:)))
-                        .modifier(InboxGestures(path: waiting, enabled: !model.isReadOnly, onEdit: waiting.flatMap(edit(_:))))
+                // What still waits for the desk, then what it has dealt with,
+                // quieter (council round 2).
+                let waiting = receipts.filter { $0.state == .waiting }
+                let done = receipts.filter { $0.state != .waiting }
+                if !waiting.isEmpty || !others.isEmpty {
+                    groupLabel("Waiting")
+                }
+                ForEach(waiting, id: \.record.id) { receipt in
+                    let path = receipt.record.inboxPath
+                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), quiet: false,
+                               onEdit: path.flatMap(edit(_:)))
+                        .modifier(InboxGestures(path: path, enabled: !model.isReadOnly, onEdit: path.flatMap(edit(_:))))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .listRowInsets(Self.rowInsets)
                 }
                 ForEach(others, id: \.path) { note in
-                    ReceiptRow(title: note.title, detail: Text(sourceName(note.source) + " · ") + Text("waiting for the desk").foregroundStyle(Theme.muted), dot: Theme.dim, muted: false,
+                    ReceiptRow(title: note.title, detail: Text(sourceName(note.source)), quiet: false,
                                onEdit: edit(note.path))
                         .modifier(InboxGestures(path: note.path, enabled: !model.isReadOnly, onEdit: edit(note.path)))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(Self.rowInsets)
+                }
+                if !done.isEmpty {
+                    groupLabel("Filed")
+                }
+                ForEach(done, id: \.record.id) { receipt in
+                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), quiet: true, onEdit: nil)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .listRowInsets(Self.rowInsets)
@@ -121,11 +131,17 @@ struct ReceiptsScreen: View {
         return { editing = InboxEdit(path: path, text: text) }
     }
 
-    private func dot(for state: ReceiptState) -> Color {
-        switch state {
-        case .filed, .addedToToday, .addedToBacklog, .addedToReminders, .archived: return Theme.good
-        default: return Theme.dim
-        }
+    private func groupLabel(_ title: String) -> some View {
+        Text(title.uppercased())
+            .font(Theme.label())
+            .tracking(0.9)
+            .foregroundStyle(Theme.muted)
+            .padding(.top, 14)
+            .padding(.bottom, 2)
+            .accessibilityAddTraits(.isHeader)
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(Self.rowInsets)
     }
 
     private func sourceName(_ source: String?) -> String {
@@ -157,9 +173,9 @@ struct ReceiptsScreen: View {
         let emphasis = Theme.muted
         switch state {
         case .waiting:
-            return Text("\(kind) · \(when(record.madeAt)) · ") + Text("waiting for the desk").foregroundStyle(emphasis)
+            return Text("\(kind) · \(when(record.madeAt))")
         case .filed(let destination, let day):
-            return Text("Filed · ") + Text(destination).foregroundStyle(emphasis) + Text(when(day))
+            return Text(destination).foregroundStyle(emphasis) + Text(when(day))
         case .discarded(let day):
             return Text("Discarded at the desk" + when(day))
         case .addedToToday:
@@ -179,18 +195,17 @@ struct ReceiptsScreen: View {
 struct ReceiptRow: View {
     var title: String
     var detail: Text
-    var dot: Color
-    var muted: Bool
+    /// A row the desk has dealt with: drawn quieter than one still waiting.
+    var quiet: Bool
     var onEdit: (() -> Void)?
 
     var body: some View {
         let row = VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 12) {
-                Circle().fill(dot).frame(width: 9, height: 9).padding(.top, 7)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: 17))
-                        .foregroundStyle(muted ? Theme.dim : Theme.ink)
+                        .font(.system(size: quiet ? 16 : 17))
+                        .foregroundStyle(quiet ? Theme.muted : Theme.ink)
                         .lineLimit(2)
                     detail
                         .font(.system(size: 13))
@@ -272,6 +287,8 @@ struct InboxEditSheet: View {
 
     @State private var blocks: [Block] = []
     @State private var images: [ImageAttachment] = []
+    @State private var choosingPhoto = false
+    @State private var takingPicture = false
     @State private var handle = EditorHandle()
     @State private var finished = false
 
@@ -292,9 +309,13 @@ struct InboxEditSheet: View {
             }
             RichTextEditor(initial: Blocks.parse(edit.text), handle: handle, placeholder: "What's on your mind?", fontSize: 19) { query in
                 model.session?.noteTitles(matching: query) ?? []
-            } onChange: { blocks = $0 }
+            } onChange: { blocks = $0 } onPhoto: {
+                if images.count < AttachmentStrip.limit { choosingPhoto = true }
+            } onCamera: {
+                if images.count < AttachmentStrip.limit { takingPicture = true }
+            }
             .frame(maxHeight: .infinity)
-            AttachmentStrip(images: $images)
+            AttachmentStrip(images: $images, choosingPhoto: $choosingPhoto, takingPicture: $takingPicture)
             Text("The first line is its title. It stays in your inbox for triage.")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.dim)

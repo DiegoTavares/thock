@@ -33,15 +33,15 @@ queued, so the desk ends with exactly the text the phone shows.
   accident; everything else the person wrote is text they can edit.
 - No new write kinds and no change to `crates/thock-sync-core`: the contract already has what this
   needs (§6).
-- Non-goals: the capture, clip, inbox-edit and Ask editors (they keep `RichTextEditor`); tables
-  laid out as grids; numbered-list renumbering; editing front matter on the phone.
+- Non-goals: the capture, clip, inbox-edit and Ask editors (they keep `RichTextEditor`, sharing
+  only the keyboard bar's definition); editing tables as grids; numbered-list renumbering; editing front matter on the phone.
 
 ## 3. The screen
 
 ```
  TODAY · WEEK 52                                        ···
  Thursday, December 24  ⌄
- Inbox 2   Backlog 4   Reminders 1 overdue                  <- chips, fade at the edge
+ Inbox 2 ›   Backlog 4 ›   Reminders 1 overdue ›            <- chips, fade at the edge
 
  JOURNAL ─────────────────────────────────────────────
  Slept badly, but the morning walk fixed it 🌤️. …
@@ -62,9 +62,13 @@ queued, so the desk ends with exactly the text the phone shows.
   chips under the header (today only), each with its old destination. A chip is a name and one
   count (*Inbox 2*, *Backlog 4* for Soon, *Reminders 1 overdue*), plain text with no border, so
   the row is quieter than the note; VoiceOver hears the full wording. The row scrolls sideways and
-  fades at the trailing edge when it runs past it (council round 1).
-- The title stays on one line, a little smaller if it must; if it still wraps, the chevron stays on
-  its last line.
+  fades at the trailing edge when it runs past it (council round 1). Each chip ends in a small dim
+  chevron, the one cue that it goes somewhere. Its words sit low in the 44 pt target, which reaches
+  up into the title's spacing, so the first section's rule is as far under the chips as it is under
+  a past day's title (council round 2).
+- The title has one size (27) for every day, sized so the longest weekday and month fit on one line;
+  only a large text size makes it smaller (23), then it wraps, with the chevron on its last line
+  (council round 2).
 - The compose dock stays while the keyboard is down; while editing, the keyboard bar replaces it.
   It offers what the note doesn't: *Capture an idea, save a clip, or ask.* It names no journal,
   because the note is where the day is written (council round 1).
@@ -80,7 +84,7 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 | --- | --- |
 | `# x` / `## x` / `### x` | Petrona 22 / the card label (small caps, hairline above, the muted colour) / the group name in its palette colour (`Calendar` blue). `#`s are syntax: shown dim on the active line |
 | `- [ ] x`, `- [x] x` | checkbox in the gutter; `- [ ] ` is a marker; done is muted and its words struck |
-| `- [ ] ~~x~~` (every word struck, not ticked) | a dash in the box and muted text: set aside, not a done line missing its tick |
+| `- [ ] ~~x~~` (every word struck, not ticked) | a dash in the box and muted text: set aside, not a done line missing its tick. VoiceOver says *Skipped*, and it counts in neither side of "n of m" |
 | time after a checkbox | `Theme.mono(13)` amber, calendar blue under `### Calendar`, muted and not struck when done |
 | `- x`, `* x`, `1. x` | bullet or number in the gutter, nested by indent |
 | `> x` | the 2 pt rule in the gutter, muted text |
@@ -94,17 +98,19 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 | a desk-kept copy in the day's Reminders | its ` · due · [[note]]` tail hidden, *from Tue* drawn when it was carried |
 | `---`, `___`, `***` | a hairline; nothing when next to an H2, which draws its own (round 8) |
 | blank line | a short gap, full height while the cursor is on it |
-| table, fenced code | monospace in one sunken rounded block with 12 pt of padding inside and space around it, editable as source |
-| an agent level-1 section | the amber block with its left rule and "written by Thock" |
+| table, cursor elsewhere | aligned columns over the untouched source: pipes and the spaces around them take no room, each inner pipe is a tab to its column's stop, the header row muted and semibold, the delimiter row a hairline under it (council round 2). A table wider than the screen stays as source |
+| table with the cursor in it, fenced code | monospace in one sunken rounded block with 12 pt of padding inside and space around it, editable as source |
+| an agent level-1 section | its amber left rule and "written by Thock", no ground of its own, so it reads as a quoted part of the file (council round 2) |
 
 **D1. The active line shows its source** (council round 1, replacing "markers stay hidden"). The
-paragraph holding the cursor sits on a raised band (the surface colour, past the margins) and
-shows every kind of syntax dim: headings' `#`s, inline marks, a range's spaces, a reminder's
-token, and the block markers too: `- [ ] `, `- `, `1. `, `> ` in small monospace, and a journal
-stamp's `**` and ` · `. A list marker is drawn where the checkbox or bullet was (which is not drawn
-on that line), its first line's indent pulled back by the marker's width, so the words move only
-by what the gutter can't hold (about 9 pt for a task, nothing for a bullet). A tap on the shown
-`[ ]` still ticks. The caret still never rests inside a marker; backspace after it removes it.
+paragraph holding the cursor sits on a raised band (the surface colour, inside the text column,
+council round 2) and shows every kind of syntax dim: headings' `#`s, inline marks, a range's
+spaces, a reminder's token, and the block markers too: `- [ ] `, `- `, `1. `, `> ` in small
+monospace in the section labels' muted colour, and a journal stamp's `**` and ` · `. A list
+marker is drawn where the checkbox or bullet was (which is not drawn on that line) and fills
+exactly that column, its characters kerned narrower when they would not fit with a gap before the
+words, and a nested item's indent spaces fill the nesting. The words and the line height never
+move on focus or blur (council round 2). A tap on the shown `[ ]` still ticks. The caret still never rests inside a marker; backspace after it removes it.
 The desk's trailing comments stay hidden.
 
 ## 5. Touch
@@ -257,20 +263,30 @@ paragraphs, the cursor stays on the same line by content, and `base` becomes the
 
 ## 9. The keyboard bar
 
-44 pt icon buttons in rounded groups (council round 1), each with an accessibility label:
+44 pt icon buttons in rounded groups (council round 1), each with an accessibility label. One
+definition (`BarStyle`, council round 2) serves both editors, which leave out only what can't
+apply:
 
-`☐ • #` (task / done / plain; bullet; plain → `##` → `###`) · `🕘 [[` (time on a planner task or
-the task's line actions, a stamp in the Journal; link, and the bar shows note names while one is
-open) · `⇥` (one control whose menu has *Indent* and *Outdent* by two spaces, shown only on a
-list line); set apart on the right: `↶` undo, `⌄` hide the keyboard.
+`☐ • Aa` (task / done / plain; bullet; the text style menu) · `🕘 [[` (time on a planner task, a
+stamp in the Journal; on a task with line actions the glyph is `…` and it opens them; link, and
+the bar shows note names while one is open) · `⇥` (one control whose menu has *Indent* and
+*Outdent* by two spaces, shown only on a list line that can change depth: Indent only under an
+item at least as deep, Outdent only when nested) · pictures; set apart on the right: `↶` undo,
+`⌄` hide the keyboard.
 
-The capture editor's bar (`RichTextEditor`) has the same look, glyphs and order: `☐ •` ·
-`B I [[`; its heading and quote stay behind a long press.
+On the note, the text style menu has *Heading* (`##`), *Subheading* (`###`), *Body*, and *Bold* and
+*Italic* for a selection. In the capture editor (`RichTextEditor`) it has *Heading*, *Quote*,
+*Bold* and *Italic*; the capture has no time or depth, and adds *Photo* and *Camera* (the camera
+only on a device with one), which replace the capture sheet's picture tiles (council round 2).
 
 ## 10. The rest of the review
 
 - *idea* in the dock opens the capture with Inbox chosen.
-- The planner's "n of m tasks" counts its own tasks, not the calendar's.
+- The planner's "n of m tasks" counts its own tasks, not the calendar's. The week's goals read
+  "n of m": they are not tasks (council round 2).
+- The Inbox sheet is titled *Inbox*: a *Waiting* group, each row openable, above a quieter *Filed*
+  group of what the desk has dealt with. No status dots (council round 2).
+- Reminders hides its *Done* row when nothing is done; the calendar sheet is as tall as its month.
 - The Backlog draws the same rounded-square checkbox as the day.
 - The capture editor's heading no longer makes the next line bold.
 - Follow-up, not in V64: writing on a future day (*plan tomorrow tonight*). The editor already
@@ -280,8 +296,7 @@ The capture editor's bar (`RichTextEditor`) has the same look, glyphs and order:
 - Follow-up, not in V64: the capture editor (`RichTextEditor`) still escapes Markdown typed as
   characters (`**x**` is saved as `\**x**`). It needs its own change to that serialiser.
 - Not taken: the emoji gap (`Idea 💡 :`) is the emoji glyph's own side bearing and shows in one
-  attributed run too; inbox swipe hints, per-day cursor memory and drawing tables as grids wait for
-  a later round.
+  attributed run too; inbox swipe hints and per-day cursor memory wait for a later round.
 
 ## 11. Tests
 
@@ -301,7 +316,8 @@ The capture editor's bar (`RichTextEditor`) has the same look, glyphs and order:
 
 ## 12. Decisions
 
-- **D1** the active line shows all its source, block markers included, on a raised band (§4).
+- **D1** the active line shows all its source, block markers included, on a raised band inside
+  the text column; the markers fill the gutter so the words never move (§4).
 - **D2** no new write kinds; every write is checked against the shared applier (§8).
 - **D3** the ten-minute "continue the last entry" rule goes: continuing an entry is a tap on its end.
 - **D4** the template's hint stays in the file and renders dim; typing never replaces it.
