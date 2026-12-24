@@ -181,6 +181,17 @@ public struct NoteReading: Equatable, Sendable {
     /// meetings or the desk's reminder copies.
     public var plannerDone = 0
     public var plannerTotal = 0
+    /// Tasks set aside (`- [ ] ~~Gym~~`): counted apart, so a past day's
+    /// "3 of 3" over four rows says why.
+    public var plannerSkipped = 0
+
+    /// The planner's (or the goals') count as the heading shows it: "n of m",
+    /// with the set-aside ones named when there are any.
+    public var plannerCount: String? {
+        guard plannerTotal + plannerSkipped > 0 else { return nil }
+        let count = "\(plannerDone) of \(plannerTotal)"
+        return plannerSkipped > 0 ? count + " · \(plannerSkipped) skipped" : count
+    }
     /// The file line of the planner's (or the goals') heading.
     public var plannerHeading: Int?
 
@@ -266,9 +277,13 @@ public enum NoteSyntax {
                 Self.readReminder(&syntax, day: kind == .daily ? day : nil, today: today)
             }
             // A task set aside (`- [ ] ~~Gym~~`) is neither open nor done.
-            if case .task(let done) = syntax.kind, role == .planner || role == .goals, !syntax.isDropped {
-                reading.plannerTotal += 1
-                if done { reading.plannerDone += 1 }
+            if case .task(let done) = syntax.kind, role == .planner || role == .goals {
+                if syntax.isDropped {
+                    reading.plannerSkipped += 1
+                } else {
+                    reading.plannerTotal += 1
+                    if done { reading.plannerDone += 1 }
+                }
             }
             lines.append(syntax)
         }

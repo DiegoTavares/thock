@@ -46,7 +46,7 @@ struct CalendarSheet: View {
                     ForEach(Array(Self.dayLetters.enumerated()), id: \.offset) { _, letter in
                         Text(letter)
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.dim)
+                            .foregroundStyle(Theme.muted)
                             .frame(maxWidth: .infinity)
                     }
                 }
@@ -68,7 +68,7 @@ struct CalendarSheet: View {
                 Spacer()
                 Text("a dot is a day with a note")
                     .font(.system(size: 12))
-                    .foregroundStyle(Theme.dim)
+                    .foregroundStyle(Theme.muted)
                 Spacer()
                 Button("This week") { model.go(to: .current()) }
             }
@@ -109,7 +109,7 @@ struct CalendarSheet: View {
         } label: {
             Text("\(week.week)")
                 .font(Theme.mono(11, weight: isCurrent ? .medium : .regular))
-                .foregroundStyle(isCurrent ? Theme.amber : (hasNote ? Theme.ink : Theme.dim))
+                .foregroundStyle(isCurrent ? Theme.amber : (hasNote ? Theme.ink : Theme.muted))
                 .frame(width: 28, height: 34)
                 .background(isSelected ? Theme.amberSoft : .clear, in: RoundedRectangle(cornerRadius: 7))
                 .overlay(alignment: .trailing) {

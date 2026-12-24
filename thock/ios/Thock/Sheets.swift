@@ -48,7 +48,7 @@ struct ReceiptsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editing: InboxEdit?
 
-    private static let rowInsets = EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
+    private static let rowInsets = EdgeInsets(top: 0, leading: 22, bottom: 0, trailing: 22)
 
     var body: some View {
         let _ = model.revision
@@ -58,14 +58,10 @@ struct ReceiptsScreen: View {
         let mine = Set(receipts.compactMap(\.record.inboxPath))
         let others = (model.store?.waitingInboxNotes() ?? []).filter { !mine.contains($0.path) && !model.isBeingTriaged($0.path) }
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(leading: "", title: "", trailing: "Done", onLeading: {}, onTrailing: { dismiss() })
-                .padding(.horizontal, 20)
+            // The sheets' one header, as the capture's (council round 3).
+            SheetHeader(leading: "", title: "Inbox", trailing: "Done", onLeading: {}, onTrailing: { dismiss() })
+                .padding(.horizontal, 22)
                 .padding(.bottom, 4)
-            Text("Inbox")
-                .font(Theme.serif(28, style: .title1))
-                .foregroundStyle(Theme.ink)
-                .padding(.horizontal, 20)
-                .padding(.bottom, 14)
             List {
                 if receipts.isEmpty, others.isEmpty {
                     Text("Nothing in the inbox. The field at the bottom of today is the fastest way in.")
@@ -207,9 +203,11 @@ struct ReceiptRow: View {
                         .font(.system(size: quiet ? 16 : 17))
                         .foregroundStyle(quiet ? Theme.muted : Theme.ink)
                         .lineLimit(2)
+                    // A waiting row's source and time read at the labels'
+                    // contrast; a filed row stays quieter.
                     detail
                         .font(.system(size: 13))
-                        .foregroundStyle(Theme.dim)
+                        .foregroundStyle(quiet ? Theme.dim : Theme.muted)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if onEdit != nil {
@@ -321,7 +319,7 @@ struct InboxEditSheet: View {
                 .foregroundStyle(Theme.dim)
                 .padding(.bottom, 10)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .onAppear { blocks = Blocks.parse(edit.text) }
         .onDisappear(perform: save)
     }
@@ -500,7 +498,7 @@ struct YouSheet: View {
             }
             .disabled(busy)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .confirmationDialog(model.isPractice ? "Close the practice notebook?" : "Disconnect this phone?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
             Button(model.isPractice ? "Close it" : "Disconnect", role: .destructive) {
                 Task { await model.disconnect() }
@@ -684,7 +682,7 @@ struct ReportProblemSheet: View {
             }
             .disabled(sending)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .onAppear { focused = true }
         .onChange(of: picks) { _, items in
             guard !items.isEmpty else { return }
@@ -791,7 +789,7 @@ struct SetTimeSheet: View {
         }
         .font(.system(size: 17))
         .foregroundStyle(Theme.ink)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .environment(\.locale, Locale(identifier: "en_GB"))
         .onAppear {
             if let time = item.time {
@@ -909,7 +907,7 @@ struct RemindMeSheet: View {
         }
         .font(.system(size: 17))
         .foregroundStyle(Theme.ink)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         // 24-hour time, as the vault writes it.
         .environment(\.locale, Locale(identifier: "en_GB"))
         .task { await model.askToRing() }

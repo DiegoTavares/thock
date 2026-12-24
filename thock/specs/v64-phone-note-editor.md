@@ -47,7 +47,7 @@ queued, so the desk ends with exactly the text the phone shows.
  Slept badly, but the morning walk fixed it 🌤️. …
  13:02  Noticed I keep saying yes to things on Thursdays.
 
- DAY PLANNER ───────────────────────── 1 of 5 tasks ──
+ DAY PLANNER ──────────────────────────── 1 of 5 ──
  ☑ 08:00–08:30  Morning walk 🚶
  ☐ Buy a birthday card for Dad 🎂
  Calendar
@@ -98,18 +98,21 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 | a desk-kept copy in the day's Reminders | its ` · due · [[note]]` tail hidden, *from Tue* drawn when it was carried |
 | `---`, `___`, `***` | a hairline; nothing when next to an H2, which draws its own (round 8) |
 | blank line | a short gap, full height while the cursor is on it |
-| table, cursor elsewhere | aligned columns over the untouched source: pipes and the spaces around them take no room, each inner pipe is a tab to its column's stop, the header row muted and semibold, the delimiter row a hairline under it (council round 2). A table wider than the screen stays as source |
+| table, cursor elsewhere | aligned columns over the untouched source: pipes and the spaces around them take no room, each inner pipe is a tab to its column's stop, the header row muted and semibold, the delimiter row a hairline under it that ends at the last
+column; body rows at the list's size and spacing, with as much room above the table as below
+(council rounds 2 and 3). A table wider than the screen stays as source |
 | table with the cursor in it, fenced code | monospace in one sunken rounded block with 12 pt of padding inside and space around it, editable as source |
-| an agent level-1 section | its amber left rule and "written by Thock", no ground of its own, so it reads as a quoted part of the file (council round 2) |
+| an agent level-1 section | its amber left rule and "written by Thock", no ground of its own, so it reads as a quoted part of the file (council round 2). Only the left is inset; the label and the words run to the column's right edge (council round 3) |
 
 **D1. The active line shows its source** (council round 1, replacing "markers stay hidden"). The
-paragraph holding the cursor sits on a raised band (the surface colour, inside the text column,
-council round 2) and shows every kind of syntax dim: headings' `#`s, inline marks, a range's
-spaces, a reminder's token, and the block markers too: `- [ ] `, `- `, `1. `, `> ` in small
-monospace in the section labels' muted colour, and a journal stamp's `**` and ` · `. A list
-marker is drawn where the checkbox or bullet was (which is not drawn on that line) and fills
-exactly that column, its characters kerned narrower when they would not fit with a gap before the
-words, and a nested item's indent spaces fill the nesting. The words and the line height never
+paragraph holding the cursor sits on a raised band (the surface colour in the dark, the sunken
+colour in the light, where the surface barely differs from the ground; it reaches 6 pt past the
+text on both sides, council round 3) and shows every kind of syntax dim: headings' `#`s, inline
+marks, a range's spaces, a reminder's token, and the block markers too: `- [ ] `, `- `, `1. `,
+`> ` in monospace at the planner times' size, in the section labels' muted colour, and a journal
+stamp's `**` and ` · `. A list marker is drawn where the checkbox or bullet was (which is not
+drawn on that line) and fills exactly that column, its characters kerned narrower when they would
+not fit with a gap before the words (the spaces inside `[ ]` give way first), and a nested item's indent spaces fill the nesting. The words and the line height never
 move on focus or blur (council round 2). A tap on the shown `[ ]` still ticks. The caret still never rests inside a marker; backspace after it removes it.
 The desk's trailing comments stay hidden.
 
@@ -267,9 +270,10 @@ paragraphs, the cursor stays on the same line by content, and `base` becomes the
 definition (`BarStyle`, council round 2) serves both editors, which leave out only what can't
 apply:
 
-`☐ • Aa` (task / done / plain; bullet; the text style menu) · `🕘 [[` (time on a planner task, a
-stamp in the Journal; on a task with line actions the glyph is `…` and it opens them; link, and
-the bar shows note names while one is open) · `⇥` (one control whose menu has *Indent* and
+`☐ • Aa` (task / done / plain; bullet; the text style menu, the `textformat` glyph) · `🕘 [[`
+(always a clock: a stamp in the Journal, and on a task a menu of *Set a time…* on a planner task
+and *Remind me…* or *Reschedule…*; *Move to Soon* and *Remove* are in the line's own long-press
+menu, council round 3; link, and the bar shows note names while one is open) · `⇥` (one control whose menu has *Indent* and
 *Outdent* by two spaces, shown only on a list line that can change depth: Indent only under an
 item at least as deep, Outdent only when nested) · pictures; set apart on the right: `↶` undo,
 `⌄` hide the keyboard.
@@ -282,12 +286,21 @@ only on a device with one), which replace the capture sheet's picture tiles (cou
 ## 10. The rest of the review
 
 - *idea* in the dock opens the capture with Inbox chosen.
-- The planner's "n of m tasks" counts its own tasks, not the calendar's. The week's goals read
-  "n of m": they are not tasks (council round 2).
+- The planner's "n of m" counts its own tasks, not the calendar's, and the week's goals read the
+  same. Set-aside tasks are counted apart and named: "3 of 3 · 1 skipped" (council round 3).
 - The Inbox sheet is titled *Inbox*: a *Waiting* group, each row openable, above a quieter *Filed*
-  group of what the desk has dealt with. No status dots (council round 2).
+  group of what the desk has dealt with. No status dots (council round 2). Its header is the
+  sheets' one header (`SheetHeader`: a centred title between the leading and trailing words), as
+  on the capture, and every sheet keeps the main 22 pt margin. A waiting row's source and time
+  use the section labels' muted colour (council round 3).
+- The capture sheet puts its destination chips and their hint right under the header, above the
+  words, so they are never an empty sheet away (council round 3).
 - Reminders hides its *Done* row when nothing is done; the calendar sheet is as tall as its month.
-- The Backlog draws the same rounded-square checkbox as the day.
+- The Backlog draws the same rounded-square checkbox as the day, at the day's 18 pt with the words
+  30 pt in, and the day's section header: the rule above the label. No subtitle repeats the
+  section counts; every count is amber; each section's *+* is a 44 pt target whose glyph sits on
+  the right margin (council round 3).
+- The calendar sheet's day letters, week numbers and legend use the section labels' muted colour.
 - The capture editor's heading no longer makes the next line bold.
 - Follow-up, not in V64: writing on a future day (*plan tomorrow tonight*). The editor already
   creates today's note from its template on the first keystroke. Doing the same for days ahead
@@ -316,8 +329,8 @@ only on a device with one), which replace the capture sheet's picture tiles (cou
 
 ## 12. Decisions
 
-- **D1** the active line shows all its source, block markers included, on a raised band inside
-  the text column; the markers fill the gutter so the words never move (§4).
+- **D1** the active line shows all its source, block markers included, on a raised band 6 pt
+  past the text column; the markers fill the gutter so the words never move (§4).
 - **D2** no new write kinds; every write is checked against the shared applier (§8).
 - **D3** the ten-minute "continue the last entry" rule goes: continuing an entry is a tap on its end.
 - **D4** the template's hint stays in the file and renders dim; typing never replaces it.

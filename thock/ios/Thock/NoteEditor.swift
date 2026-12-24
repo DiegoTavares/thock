@@ -74,6 +74,12 @@ final class NoteLinkBox: NSObject {
 
 enum NoteStyle {
     static let gutter: CGFloat = 30
+    /// The active paragraph's band: the raised surface in the dark, where it
+    /// reads; in the light the surface is too close to the ground to register,
+    /// so it takes the next token down (council round 3).
+    static let activeBand = UIColor { traits in
+        (traits.userInterfaceStyle == .light ? Theme.sunkenUI : Theme.surfaceUI).resolvedColor(with: traits)
+    }
     static let bulletIndent: CGFloat = 22
     static let nest: CGFloat = 16
 
@@ -180,7 +186,15 @@ enum NoteStyle {
         let gap: CGFloat = trailing > 0 ? 6 : 0
         let visibleWidth = min(CGFloat(visible) * advance, markerColumn - gap)
         if visible > 0 {
-            kerns.append((NSRange(location: leading, length: visible), visibleWidth / CGFloat(visible) - advance))
+            // When the marker must narrow, its inner spaces give way first,
+            // so `[ ]` stays legible at the planner times' size.
+            let spaces = units[leading..<(leading + visible)].filter(isSpace).count
+            let glyphs = visible - spaces
+            let spaceWidth = glyphs > 0 && spaces > 0 ? min(advance, max(visibleWidth - CGFloat(glyphs) * advance, CGFloat(spaces) * 2) / CGFloat(spaces)) : visibleWidth / CGFloat(visible)
+            let glyphWidth = glyphs > 0 ? (visibleWidth - spaceWidth * CGFloat(spaces)) / CGFloat(glyphs) : 0
+            for offset in leading..<(leading + visible) {
+                kerns.append((NSRange(location: offset, length: 1), (isSpace(units[offset]) ? spaceWidth : glyphWidth) - advance))
+            }
         }
         if trailing > 0 {
             kerns.append((NSRange(location: units.count - trailing, length: trailing), (markerColumn - max(visibleWidth, 0)) / CGFloat(trailing) - advance))
@@ -199,12 +213,11 @@ enum NoteStyle {
         let revealsLead = showsSyntax && line.contentStart > 0 && (line.kind.isListItem || line.kind == .quote || hasStamp)
         let leadAttributes: [NSAttributedString.Key: Any] = hasStamp
             ? [.foregroundColor: Theme.dimUI]
-            : [.font: mono(12), .foregroundColor: Theme.mutedUI]
+            : [.font: mono(14), .foregroundColor: Theme.mutedUI]
         var base: [NSAttributedString.Key: Any] = [.font: font(17), .foregroundColor: Theme.inkUI]
         var runs: [(NSRange, [NSAttributedString.Key: Any])] = []
         let length = line.text.utf16.count
         let agentInset: CGFloat = line.role == .agent ? 12 : 0
-        let tail: CGFloat = line.role == .agent ? -12 : 0
         var indent = agentInset
         var textColor = Theme.inkUI
         var size: CGFloat = 17
@@ -219,37 +232,37 @@ enum NoteStyle {
                     bodyFont = label()
                     textColor = Theme.mutedUI
                     base[.kern] = 1.1
-                    base[.paragraphStyle] = paragraph(indent: indent, before: 24, after: 4, tail: tail)
+                    base[.paragraphStyle] = paragraph(indent: indent, before: 24, after: 4)
                     base[.noteAside] = "written by Thock"
                 } else {
                     bodyFont = Theme.serifUI(22, weight: 600, style: .title2)
                     size = 22
                     weight = .semibold
-                    base[.paragraphStyle] = paragraph(indent: indent, before: 10, after: 4, tail: tail)
+                    base[.paragraphStyle] = paragraph(indent: indent, before: 10, after: 4)
                 }
             case 2:
                 bodyFont = label()
                 textColor = Theme.mutedUI
                 base[.kern] = 1.1
                 base[.noteRule] = true
-                base[.paragraphStyle] = paragraph(indent: indent, before: 16, after: 4, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent, before: 16, after: 4)
             case 3:
                 size = 13
                 weight = .semibold
                 bodyFont = font(13, weight: .semibold)
                 let name = String(line.text.drop { $0 == "#" || $0 == " " })
                 textColor = line.role == .calendar ? Theme.calUI : line.role == .reminders ? Theme.amberUI : groupColor(name)
-                base[.paragraphStyle] = paragraph(indent: indent, before: 6, after: 2, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent, before: 6, after: 2)
             default:
                 size = 15
                 weight = .semibold
                 bodyFont = font(15, weight: .semibold)
                 textColor = Theme.mutedUI
-                base[.paragraphStyle] = paragraph(indent: indent, before: 8, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent, before: 8)
             }
         case .task(let done):
             indent += gutter + CGFloat(line.depth) * nest
-            base[.paragraphStyle] = paragraph(indent: indent, before: 4, after: 4, tail: tail)
+            base[.paragraphStyle] = paragraph(indent: indent, before: 4, after: 4)
             base[.noteGutter] = NoteGutterBox(line.isDropped ? .dropped : .task(done: done))
             if line.isDropped {
                 textColor = Theme.mutedUI
@@ -267,54 +280,54 @@ enum NoteStyle {
             }
         case .bullet:
             indent += bulletIndent + CGFloat(line.depth) * nest
-            base[.paragraphStyle] = paragraph(indent: indent, before: 3, after: 3, tail: tail)
+            base[.paragraphStyle] = paragraph(indent: indent, before: 3, after: 3)
             base[.noteGutter] = NoteGutterBox(.bullet)
         case .numbered(let marker):
             indent += gutter + CGFloat(line.depth) * nest
-            base[.paragraphStyle] = paragraph(indent: indent, before: 2, after: 2, tail: tail)
+            base[.paragraphStyle] = paragraph(indent: indent, before: 2, after: 2)
             base[.noteGutter] = NoteGutterBox(.number(marker))
         case .quote:
             indent += 14 + CGFloat(line.depth) * nest
             textColor = Theme.mutedUI
-            base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+            base[.paragraphStyle] = paragraph(indent: indent)
             base[.noteGutter] = NoteGutterBox(.quote)
         case .hint:
             size = 15
             bodyFont = font(15, italic: true)
             textColor = Theme.mutedUI
-            base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+            base[.paragraphStyle] = paragraph(indent: indent)
         case .blank:
-            base[.paragraphStyle] = active ? paragraph(indent: indent, tail: tail) : paragraph(indent: indent, line: 9, tail: tail)
+            base[.paragraphStyle] = active ? paragraph(indent: indent) : paragraph(indent: indent, line: 9)
         case .rule:
             if active {
                 textColor = Theme.dimUI
-                base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent)
             } else if line.drawsRule {
                 // A rule of the person's draws as one; the section closer
                 // before a heading draws nothing, the heading has its line.
                 bodyFont = font(2)
-                base[.paragraphStyle] = paragraph(indent: indent, line: 17, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent, line: 17)
                 base[.noteHairline] = true
             } else {
                 bodyFont = font(2)
-                base[.paragraphStyle] = paragraph(indent: indent, line: 2, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent, line: 2)
             }
         case .comment:
             if active {
                 bodyFont = mono(13)
                 textColor = Theme.dimUI
-                base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent)
             } else {
                 bodyFont = font(2)
-                base[.paragraphStyle] = paragraph(indent: indent, line: 2, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent, line: 2)
             }
         case .code, .table:
             bodyFont = mono(14)
             textColor = Theme.mutedUI
             base[.noteBlock] = true
-            base[.paragraphStyle] = paragraph(indent: indent + 12, tail: tail - 12)
+            base[.paragraphStyle] = paragraph(indent: indent + 12, tail: -12)
         case .paragraph:
-            base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+            base[.paragraphStyle] = paragraph(indent: indent)
         }
         if line.role == .agent {
             base[.noteAgent] = true
@@ -380,7 +393,7 @@ enum NoteStyle {
             case .quote: column = 14
             default: column = gutter
             }
-            for (range, kern) in leadKerns(lead, column: column, total: style.headIndent - agentInset, font: mono(12)) {
+            for (range, kern) in leadKerns(lead, column: column, total: style.headIndent - agentInset, font: mono(14)) {
                 runs.append((range, [.kern: kern]))
             }
             copy.firstLineHeadIndent = agentInset
@@ -491,7 +504,7 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             return
         }
         drawAgentBlocks(in: storage, container: container, origin: origin)
-        drawBands(.noteActive, in: storage, container: container, origin: origin, color: Theme.surfaceUI, outset: 0, padding: 2)
+        drawBands(.noteActive, in: storage, container: container, origin: origin, color: NoteStyle.activeBand, outset: 6, padding: 2)
         drawBands(.noteBlock, in: storage, container: container, origin: origin, color: Theme.sunkenUI, outset: 0, padding: 6)
         super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
         let string = storage.string as NSString
@@ -512,9 +525,12 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             let used = self.lineFragmentUsedRect(forGlyphAt: anchor, effectiveRange: nil)
             let attributes = storage.attributes(at: enclosing.location, effectiveRange: nil)
             let style = attributes[.paragraphStyle] as? NSParagraphStyle
-            if attributes[.noteHairline] != nil {
+            if let hairline = attributes[.noteHairline] {
+                // A table's hairline ends at its last column; a rule spans the column.
+                let indent = style?.headIndent ?? 0
+                let width = (hairline as? NSNumber).map { CGFloat($0.doubleValue) } ?? container.size.width - indent
                 Theme.ruleUI.setFill()
-                UIBezierPath(rect: CGRect(x: origin.x + (style?.headIndent ?? 0), y: origin.y + first.midY, width: container.size.width - (style?.headIndent ?? 0), height: 1)).fill()
+                UIBezierPath(rect: CGRect(x: origin.x + indent, y: origin.y + first.midY, width: min(width, container.size.width - indent), height: 1)).fill()
             }
             if attributes[.noteRule] != nil {
                 Theme.ruleUI.setFill()
@@ -525,8 +541,9 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 let color = attributes[.noteAgent] != nil ? Theme.amberUI.withAlphaComponent(0.8) : Theme.amberUI
                 let text = NSAttributedString(string: aside, attributes: [.font: font, .foregroundColor: color])
                 let size = text.size()
-                let inset: CGFloat = attributes[.noteAgent] != nil ? 12 : 0
-                text.draw(at: CGPoint(x: origin.x + container.size.width - size.width - inset, y: origin.y + used.midY - size.height / 2))
+                // The agent's label ends on the column's edge, as the planner's
+                // count does; only the rule is inset (council round 3).
+                text.draw(at: CGPoint(x: origin.x + container.size.width - size.width, y: origin.y + used.midY - size.height / 2))
             }
             if let chip = attributes[.noteChip] as? NoteChipBox {
                 var last = NSMaxRange(enclosing) - 1
@@ -943,14 +960,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 PlannerPalette.uiColor(for: name)
             }
             var base = styled.base
-            if reading.bodyStart + index == reading.plannerHeading, reading.plannerTotal > 0 {
+            if reading.bodyStart + index == reading.plannerHeading, let count = reading.plannerCount {
                 // The planner's own tasks; the calendar's lines are not counted.
-                // The week's goals are not tasks, so their count names nothing.
-                if case .week = note {
-                    base[.noteAside] = "\(reading.plannerDone) of \(reading.plannerTotal)"
-                } else {
-                    base[.noteAside] = "\(reading.plannerDone) of \(reading.plannerTotal) tasks"
-                }
+                base[.noteAside] = count
             }
             // A table or code block keeps its padding clear of the lines around it.
             if line.kind == .table || line.kind == .code, let style = base[.paragraphStyle] as? NSParagraphStyle,
@@ -1010,7 +1022,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             guard cells.allSatisfy({ !$0.isEmpty }) else { continue }
             let delimiter = zip(rows, cells).map { index, row in row.allSatisfy { NoteStyle.isTableDelimiter(body[index].text, $0) } }
             let header = rows.count > 1 && delimiter[1] ? 0 : nil
-            func font(_ row: Int) -> UIFont { row == header ? NoteStyle.font(15, weight: .semibold) : NoteStyle.font(16) }
+            // Body rows at the list's size and rhythm, so a table sits in the
+            // note's line height (council round 3).
+            func font(_ row: Int) -> UIFont { row == header ? NoteStyle.font(15, weight: .semibold) : NoteStyle.font(17) }
             let columns = cells.map(\.count).max() ?? 0
             var widths = [CGFloat](repeating: 0, count: columns)
             for (row, line) in cells.enumerated() where !delimiter[row] {
@@ -1021,7 +1035,8 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 }
             }
             let gap: CGFloat = 20
-            guard widths.reduce(0, +) + gap * CGFloat(max(columns - 1, 0)) <= width else { continue }
+            let tableWidth = widths.reduce(0, +) + gap * CGFloat(max(columns - 1, 0))
+            guard tableWidth <= width else { continue }
             var stops: [NSTextTab] = []
             var x: CGFloat = 0
             for column in widths.dropLast() {
@@ -1031,7 +1046,11 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             for (row, index) in rows.enumerated() {
                 let range = ranges[index]
                 let paragraph = NSRange(location: range.location, length: min(range.length + 1, storage.length - range.location))
-                let style = NoteStyle.paragraph(before: row == 0 ? 8 : 0, after: row == rows.count - 1 ? 8 : 0, line: delimiter[row] ? 9 : nil)
+                // A task's 4 pt above and below each row, and the same 8 pt
+                // more above the first row as below the last.
+                let style = delimiter[row]
+                    ? NoteStyle.paragraph(line: 9)
+                    : NoteStyle.paragraph(before: row == 0 ? 12 : 4, after: row == rows.count - 1 ? 12 : 4)
                 let tabbed = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                 tabbed.tabStops = stops
                 tabbed.defaultTabInterval = 0
@@ -1044,7 +1063,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 let hidden: [NSAttributedString.Key: Any] = [.noteHidden: true, .kern: 0]
                 if delimiter[row] {
                     storage.addAttributes(hidden, range: range)
-                    storage.addAttribute(.noteHairline, value: true, range: paragraph)
+                    storage.addAttribute(.noteHairline, value: NSNumber(value: Double(tableWidth)), range: paragraph)
                     continue
                 }
                 // Everything that is not a cell's words is hidden; the pipe
@@ -1722,6 +1741,22 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             return [UIAction(title: "Open Reminders") { _ in model.openReminders() }]
         }
         guard !line.isProtected else { return [] }
+        var actions = timeActions(line: line, index: index)
+        actions.append(UIAction(title: "Move to Soon") { [weak self] _ in
+            guard let self, let item = self.item(at: index) else { return }
+            if model.perform({ try $0.moveToSoon(item, note: self.note) }) {
+                model.show("Moved to Backlog · Soon", action: "Show") { model.openBacklog() }
+            }
+        })
+        actions.append(UIAction(title: "Remove", attributes: .destructive) { [weak self] _ in
+            self?.removeLine(index)
+        })
+        return actions
+    }
+
+    /// What the bar's clock offers on a task: its time and its reminder.
+    func timeActions(line: SyntaxLine, index: Int) -> [UIMenuElement] {
+        guard let model, line.role != .reminders, !line.isProtected else { return [] }
         var actions: [UIMenuElement] = []
         if line.role == .planner, note.kind == .daily {
             actions.append(UIAction(title: "Set a time…") { [weak self] _ in
@@ -1734,15 +1769,6 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         actions.append(UIAction(title: hasReminder ? "Reschedule…" : "Remind me…") { [weak self] _ in
             guard let self, let item = self.item(at: index) else { return }
             model.lineSheet = LineSheet(kind: .remind, item: item, note: self.note)
-        })
-        actions.append(UIAction(title: "Move to Soon") { [weak self] _ in
-            guard let self, let item = self.item(at: index) else { return }
-            if model.perform({ try $0.moveToSoon(item, note: self.note) }) {
-                model.show("Moved to Backlog · Soon", action: "Show") { model.openBacklog() }
-            }
-        })
-        actions.append(UIAction(title: "Remove", attributes: .destructive) { [weak self] _ in
-            self?.removeLine(index)
         })
         return actions
     }
@@ -2154,7 +2180,7 @@ final class NoteBar: UIInputView {
     }
 
     /// While a `[[` is open the bar offers note names instead. On a task the
-    /// clock holds the line's actions, where they can be found (V64 §9).
+    /// clock holds the line's time and reminder (V64 §9).
     func refresh() {
         // Undo that would do nothing looks it.
         undo?.isEnabled = controller?.canUndo ?? false
@@ -2178,18 +2204,15 @@ final class NoteBar: UIInputView {
         } else {
             indentGroup?.isHidden = true
         }
+        // The clock only ever does something about time; a task's other
+        // actions (Move to Soon, Remove) are in the line's own menu.
         if let controller, let line = controller.currentSyntax, case .task = line.kind {
-            let actions = controller.rowActions(line: line, index: controller.currentLine)
+            let actions = controller.timeActions(line: line, index: controller.currentLine)
             clock?.menu = actions.isEmpty ? nil : UIMenu(children: actions)
             clock?.showsMenuAsPrimaryAction = !actions.isEmpty
-            clock?.accessibilityLabel = actions.isEmpty ? "Time" : "Line actions"
-            // A clock that opens a list of actions would say less than it does.
-            clock?.configuration?.image = BarStyle.image(actions.isEmpty ? BarAction.time.symbol : "ellipsis.circle")
         } else {
             clock?.menu = nil
             clock?.showsMenuAsPrimaryAction = false
-            clock?.accessibilityLabel = "Time"
-            clock?.configuration?.image = BarStyle.image(BarAction.time.symbol)
         }
         guard let suggestions = controller?.suggestions(), !suggestions.isEmpty else {
             scroll.isHidden = true

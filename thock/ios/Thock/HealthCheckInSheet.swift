@@ -74,7 +74,7 @@ struct HealthCheckInSheet: View {
                 Spacer()
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .onChange(of: error) { _, text in
             // Said each time it changes, not only when it first appears.
             if let text { UIAccessibility.post(notification: .announcement, argument: text) }
@@ -247,7 +247,7 @@ struct EnergySheet: View {
             .accessibilityHidden(true)
             Spacer()
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
     }
 }
 

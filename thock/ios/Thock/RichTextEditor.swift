@@ -658,11 +658,11 @@ enum BarAction: CaseIterable {
         switch self {
         case .task: "checkmark.square"
         case .list: "list.bullet"
-        case .style: "textformat.size"
+        case .style: "textformat"
         case .time: "clock"
         case .link: "link"
         case .indent: "increase.indent"
-        case .photo: "photo.on.rectangle"
+        case .photo: "photo"
         case .camera: "camera"
         case .undo: "arrow.uturn.backward"
         case .hide: "keyboard.chevron.compact.down"

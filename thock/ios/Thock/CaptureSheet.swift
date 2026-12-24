@@ -54,18 +54,8 @@ struct CaptureSheet: View {
                 save()
                 dismiss()
             }
-            RichTextEditor(initial: initial, handle: handle, placeholder: "What's on your mind?", fontSize: 19) { query in
-                model.session?.noteTitles(matching: query) ?? []
-            } onChange: { blocks = $0 } onPhoto: {
-                if images.count < AttachmentStrip.limit { choosingPhoto = true }
-            } onCamera: {
-                if images.count < AttachmentStrip.limit { takingPicture = true }
-            }
-            .id(initial.isEmpty ? 0 : 1)
-            .frame(maxHeight: .infinity)
-
-            AttachmentStrip(images: $images, choosingPhoto: $choosingPhoto, takingPicture: $takingPicture)
-
+            // Where it goes sits right above the words, not down an empty
+            // sheet away from them (council round 3).
             HStack(spacing: 8) {
                 ForEach(CaptureDestination.allCases, id: \.self) { option in
                     Button {
@@ -85,12 +75,22 @@ struct CaptureSheet: View {
             }
             Text(hint)
                 .font(.system(size: 13))
-                .foregroundStyle(Theme.dim)
+                .foregroundStyle(Theme.muted)
                 // Every hint gets two lines so switching chips never shifts them.
                 .lineLimit(2, reservesSpace: true)
-                .padding(.bottom, 10)
+            RichTextEditor(initial: initial, handle: handle, placeholder: "What's on your mind?", fontSize: 19) { query in
+                model.session?.noteTitles(matching: query) ?? []
+            } onChange: { blocks = $0 } onPhoto: {
+                if images.count < AttachmentStrip.limit { choosingPhoto = true }
+            } onCamera: {
+                if images.count < AttachmentStrip.limit { takingPicture = true }
+            }
+            .id(initial.isEmpty ? 0 : 1)
+            .frame(maxHeight: .infinity)
+
+            AttachmentStrip(images: $images, choosingPhoto: $choosingPhoto, takingPicture: $takingPicture)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .sheet(isPresented: $choosingTime, onDismiss: {
             // Closed without a time: the capture goes where it was going.
             if due == nil {

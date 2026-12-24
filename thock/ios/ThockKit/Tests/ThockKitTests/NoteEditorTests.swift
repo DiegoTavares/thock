@@ -103,6 +103,9 @@ final class NoteEditorTests: XCTestCase {
         let reading = NoteSyntax.read(note, config: config)
         XCTAssertEqual(reading.plannerTotal, 2, "set aside is neither open nor done")
         XCTAssertEqual(reading.plannerDone, 1)
+        XCTAssertEqual(reading.plannerSkipped, 1)
+        XCTAssertEqual(reading.plannerCount, "1 of 2 · 1 skipped")
+        XCTAssertEqual(NoteSyntax.read(Self.note, config: config).plannerCount, "1 of 3", "nothing skipped, nothing named")
     }
 
     func testInlineSyntaxIsHiddenNotRemoved() throws {
