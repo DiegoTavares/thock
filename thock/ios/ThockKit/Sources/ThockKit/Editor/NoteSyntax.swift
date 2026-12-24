@@ -94,6 +94,31 @@ public struct SyntaxLine: Equatable, Sendable {
     /// Where the words start: after a list marker, a quote's `>`, or the
     /// journal's stamp. Backspace there takes the marker away.
     public var contentStart = 0
+
+    /// The line as it reads off the cursor, with every hidden character
+    /// gone: what VoiceOver says.
+    public var visibleText: String {
+        let units = Array(text.utf16)
+        var hidden = [Bool](repeating: false, count: units.count)
+        for range in marker + syntax where range.start >= 0 && range.end <= units.count {
+            for index in range.start..<range.end { hidden[index] = true }
+        }
+        if kind == .rule || kind == .comment { return "" }
+        // A hidden run that held a space (the stamp's ` · `) still parts
+        // the words on either side.
+        var kept: [UInt16] = []
+        var gap = false
+        for index in units.indices {
+            if hidden[index] {
+                if units[index] == 32 { gap = true }
+                continue
+            }
+            if gap, let last = kept.last, last != 32, units[index] != 32 { kept.append(32) }
+            gap = false
+            kept.append(units[index])
+        }
+        return String(decoding: kept, as: UTF16.self).trimmingCharacters(in: .whitespaces)
+    }
 }
 
 /// A whole note read for the editor.
@@ -272,9 +297,19 @@ public enum NoteSyntax {
             }
             var start = contentStart
             if case .task = line.kind, let time = TimePrefix.parse(item.text) {
-                let length = time.raw.utf16.count
-                line.spans.append(StyleSpan(LineRange(contentStart, length), .time))
-                start = contentStart + length
+                let raw = Array(time.raw.utf16)
+                line.spans.append(StyleSpan(LineRange(contentStart, raw.count), .time))
+                // `09:30 - 11:00` draws as `09:30-11:00`: the spaces around a
+                // range's dash are syntax.
+                if time.endMinutes != nil, let dash = raw.firstIndex(where: { $0 == 0x2D || $0 == 0x2013 || $0 == 0x2014 }) {
+                    var left = dash
+                    while left > 0, raw[left - 1] == 32 { left -= 1 }
+                    var right = dash + 1
+                    while right < raw.count, raw[right] == 32 { right += 1 }
+                    if left < dash { line.syntax.append(LineRange(contentStart + left, dash - left)) }
+                    if right > dash + 1 { line.syntax.append(LineRange(contentStart + dash + 1, right - dash - 1)) }
+                }
+                start = contentStart + raw.count
             }
             line.spans += inline(units, from: start, syntax: &line.syntax)
             return line

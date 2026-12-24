@@ -83,6 +83,8 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(task.checkbox.map { Array(task.text.utf16)[$0] }, UInt16(UInt8(ascii: "x")))
         let time = try XCTUnwrap(task.spans.first { $0.style == .time })
         XCTAssertEqual(cut(task, time.range), "08:00 - 08:30")
+        XCTAssertEqual(task.syntax.prefix(2).map { cut(task, $0) }, [" ", " "], "the spaces around the range's dash are syntax")
+        XCTAssertEqual(task.visibleText, "08:00 - 08:30 Morning walk", "read aloud, the range keeps its spaces")
     }
 
     func testInlineSyntaxIsHiddenNotRemoved() throws {
@@ -91,6 +93,7 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(paragraph.syntax.map { cut(paragraph, $0) }, ["**", "**"])
         let bold = try XCTUnwrap(paragraph.spans.first { $0.style == .bold })
         XCTAssertEqual(cut(paragraph, bold.range), "Ana")
+        XCTAssertEqual(paragraph.visibleText, "Slept badly, but the morning walk fixed it. Coffee with Ana, who is")
 
         let linked = NoteSyntax.line("See [[Budget 2027|the budget]] and [the post](https://x.org) `code` ~~old~~ <!--c-->", role: .plain, isHeading: false)
         XCTAssertEqual(linked.spans.map { cut(linked, $0.range) }, ["the budget", "the post", "code", "old", "<!--c-->"])
@@ -108,6 +111,7 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(entry.marker.map { cut(entry, $0) }, ["**", "** · "])
         XCTAssertEqual(entry.spans.first.map { cut(entry, $0.range) }, "13:02")
         XCTAssertEqual(entry.contentStart, 12, "backspace after the stamp takes it away")
+        XCTAssertEqual(entry.visibleText, "13:02 Noticed I keep saying yes to things on Thursdays.")
     }
 
     func testHintHeadingRuleAndBlank() throws {
@@ -148,19 +152,62 @@ final class NoteEditorTests: XCTestCase {
 
     // MARK: Typing
 
+    let plain = NoteInput.Context(role: .plain, above: .paragraph)
+    let freshPlanner = NoteInput.Context(role: .planner, above: .heading(level: 2), blankAbove: true)
+
     func testReturnContinuesAndEndsLists() {
-        XCTAssertEqual(NoteInput.returnKey(line: "- [x] Milk", cursor: 10, role: .plain), .init(text: "- [x] Milk\n- [ ] ", cursor: 17))
-        XCTAssertEqual(NoteInput.returnKey(line: "  - eggs", cursor: 8, role: .plain), .init(text: "  - eggs\n  - ", cursor: 13))
-        XCTAssertEqual(NoteInput.returnKey(line: "3. three", cursor: 8, role: .plain), .init(text: "3. three\n4. ", cursor: 12))
-        XCTAssertEqual(NoteInput.returnKey(line: "> quoted", cursor: 8, role: .plain), .init(text: "> quoted\n> ", cursor: 11))
-        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] ", cursor: 6, role: .plain), .init(text: "", cursor: 0), "return on an empty item ends the list")
-        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] Buy milk", cursor: 9, role: .plain), .init(text: "- [ ] Buy\n- [ ]  milk", cursor: 16))
-        XCTAssertNil(NoteInput.returnKey(line: "Plain words", cursor: 11, role: .plain))
-        XCTAssertNil(NoteInput.returnKey(line: "## Errands", cursor: 10, role: .plain))
+        XCTAssertEqual(NoteInput.returnKey(line: "- [x] Milk", cursor: 10, context: plain), .init(text: "- [x] Milk\n- [ ] ", cursor: 17))
+        XCTAssertEqual(NoteInput.returnKey(line: "  - eggs", cursor: 8, context: plain), .init(text: "  - eggs\n  - ", cursor: 13))
+        XCTAssertEqual(NoteInput.returnKey(line: "3. three", cursor: 8, context: plain), .init(text: "3. three\n4. ", cursor: 12))
+        XCTAssertEqual(NoteInput.returnKey(line: "> quoted", cursor: 8, context: plain), .init(text: "> quoted\n> ", cursor: 11))
+        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] ", cursor: 6, context: plain), .init(text: "\n", cursor: 1), "return on an empty item ends the list and leaves a blank line")
+        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] Buy milk", cursor: 9, context: plain), .init(text: "- [ ] Buy\n- [ ]  milk", cursor: 16))
+        XCTAssertNil(NoteInput.returnKey(line: "## Errands", cursor: 10, context: plain))
+        XCTAssertNil(NoteInput.returnKey(line: "", cursor: 0, context: plain))
+    }
+
+    func testReturnInAParagraphStartsANewOne() {
+        XCTAssertEqual(NoteInput.returnKey(line: "Plain words", cursor: 11, context: plain), .init(text: "Plain words\n\n", cursor: 13))
+        XCTAssertEqual(NoteInput.returnKey(line: "Plain words", cursor: 5, context: plain), .init(text: "Plain\n\n words", cursor: 7))
+        XCTAssertEqual(NoteInput.returnKey(line: "_A hint._", cursor: 9, context: plain), .init(text: "_A hint._\n\n", cursor: 11))
+    }
+
+    func testReturnWithTheCaretInAHiddenMarkerAddsAnItemAbove() {
+        let expected = NoteInput.Edit(text: "- [ ] \n- [ ] Buy milk", cursor: 13)
+        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] Buy milk", cursor: 0, context: plain), expected, "never through the marker")
+        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] Buy milk", cursor: 3, context: plain), expected)
+        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] Buy milk", cursor: 6, context: plain), expected)
+    }
+
+    func testBlankLinesKeepTheFileReadingAsTheScreen() {
+        func leave(_ line: String, above: LineKind, blank: Bool = false, role: LineRole = .plain) -> String? {
+            NoteInput.leave(line: line, context: NoteInput.Context(role: role, above: above, blankAbove: blank))
+        }
+        XCTAssertEqual(leave("Plain words", above: .bullet), "\nPlain words", "a paragraph under a list would be its last item")
+        XCTAssertEqual(leave("Plain words", above: .task(done: false)), "\nPlain words")
+        XCTAssertEqual(leave("Good week overall.", above: .hint), "\nGood week overall.", "a paragraph under the hint would be the hint's")
+        XCTAssertEqual(leave("## Evening", above: .quote), "\n## Evening", "a heading wants air above it")
+        XCTAssertEqual(leave("## Evening", above: .paragraph), "\n## Evening")
+        XCTAssertEqual(leave("- milk", above: .paragraph), "\n- milk")
+        XCTAssertNil(leave("More words", above: .paragraph), "a soft break inside a paragraph stays")
+        XCTAssertNil(leave("- bread", above: .bullet))
+        XCTAssertNil(leave("Words", above: .heading(level: 2)), "text right under a heading is fine")
+        XCTAssertNil(leave("Plain words", above: .bullet, blank: true))
+        XCTAssertNil(leave("", above: .bullet))
+    }
+
+    func testPlannerAfterAnEndedListIsProse() {
+        let ended = NoteInput.Context(role: .planner, above: .task(done: false), blankAbove: true)
+        XCTAssertNil(NoteInput.leave(line: "A plain note under the plan.", context: ended), "the person ended the list")
+        let stripped = NoteInput.Context(role: .planner, above: .task(done: false))
+        XCTAssertEqual(NoteInput.leave(line: "Not a task", context: stripped), "\nNot a task", "a marker taken away stays away; the line is kept out of the list")
+        let underProse = NoteInput.Context(role: .planner, above: .paragraph, blankAbove: true)
+        XCTAssertNil(NoteInput.leave(line: "More notes", context: underProse))
+        XCTAssertEqual(NoteInput.leave(line: "- [ ] 6pm gym", context: ended), "- [ ] 18:00 gym", "a task's loose time is still written the desk's way")
     }
 
     func testPlannerLinesBecomeTasks() {
-        XCTAssertEqual(NoteInput.returnKey(line: "Gym", cursor: 3, role: .planner), .init(text: "- [ ] Gym\n- [ ] ", cursor: 16))
+        XCTAssertEqual(NoteInput.returnKey(line: "Gym", cursor: 3, context: freshPlanner), .init(text: "- [ ] Gym\n- [ ] ", cursor: 16))
         XCTAssertEqual(NoteInput.planned("18 gym", role: .planner), "- [ ] 18:00 gym")
         XCTAssertEqual(NoteInput.planned("18:00 Gym", role: .planner), "- [ ] 18:00 Gym")
         XCTAssertEqual(NoteInput.planned("18.30 Gym", role: .planner), "- [ ] 18:30 Gym")
@@ -175,9 +222,9 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertNil(NoteInput.planned("_a hint_", role: .planner))
         XCTAssertNil(NoteInput.planned("", role: .planner))
         XCTAssertEqual(NoteInput.planned("18 friends over", role: .goals), "- [ ] 18 friends over", "goals take no time")
-        XCTAssertEqual(NoteInput.leave(line: "18 gym", role: .planner), "- [ ] 18:00 gym")
-        XCTAssertEqual(NoteInput.leave(line: "[] milk", role: .plain), "- [ ] milk")
-        XCTAssertNil(NoteInput.leave(line: "milk", role: .plain))
+        XCTAssertEqual(NoteInput.leave(line: "18 gym", context: freshPlanner), "- [ ] 18:00 gym")
+        XCTAssertEqual(NoteInput.leave(line: "[] milk", context: NoteInput.Context(role: .plain, above: .bullet)), "- [ ] milk")
+        XCTAssertNil(NoteInput.leave(line: "milk", context: plain))
     }
 
     func testJournalEntriesAndBackspace() throws {

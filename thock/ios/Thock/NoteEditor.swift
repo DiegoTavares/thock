@@ -119,27 +119,27 @@ enum NoteStyle {
                     bodyFont = label()
                     textColor = Theme.dimUI
                     base[.kern] = 1.1
-                    base[.paragraphStyle] = paragraph(indent: indent, before: 34, after: 4, tail: tail)
+                    base[.paragraphStyle] = paragraph(indent: indent, before: 24, after: 4, tail: tail)
                     base[.noteAside] = "written by Thock"
                 } else {
                     bodyFont = Theme.serifUI(22, weight: 600, style: .title2)
                     size = 22
                     weight = .semibold
-                    base[.paragraphStyle] = paragraph(indent: indent, before: 18, after: 4, tail: tail)
+                    base[.paragraphStyle] = paragraph(indent: indent, before: 10, after: 4, tail: tail)
                 }
             case 2:
                 bodyFont = label()
                 textColor = Theme.dimUI
                 base[.kern] = 1.1
                 base[.noteRule] = true
-                base[.paragraphStyle] = paragraph(indent: indent, before: 30, after: 6, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent, before: 16, after: 4, tail: tail)
             case 3:
                 size = 13
                 weight = .semibold
                 bodyFont = font(13, weight: .semibold)
                 let name = String(line.text.drop { $0 == "#" || $0 == " " })
                 textColor = line.role == .calendar ? Theme.calUI : line.role == .reminders ? Theme.amberUI : groupColor(name)
-                base[.paragraphStyle] = paragraph(indent: indent, before: 12, after: 2, tail: tail)
+                base[.paragraphStyle] = paragraph(indent: indent, before: 6, after: 2, tail: tail)
             default:
                 size = 15
                 weight = .semibold
@@ -157,7 +157,7 @@ enum NoteStyle {
             }
         case .bullet:
             indent += bulletIndent + CGFloat(line.depth) * nest
-            base[.paragraphStyle] = paragraph(indent: indent, before: 2, after: 2, tail: tail)
+            base[.paragraphStyle] = paragraph(indent: indent, before: 3, after: 3, tail: tail)
             base[.noteGutter] = NoteGutterBox(.bullet)
         case .numbered(let marker):
             indent += gutter + CGFloat(line.depth) * nest
@@ -202,6 +202,10 @@ enum NoteStyle {
         }
         if line.role == .agent {
             base[.noteAgent] = true
+            if line.kind != .blank, let style = base[.paragraphStyle] as? NSParagraphStyle, let copy = style.mutableCopy() as? NSMutableParagraphStyle {
+                copy.paragraphSpacing = max(copy.paragraphSpacing, 10)
+                base[.paragraphStyle] = copy
+            }
             if case .heading = line.kind {} else {
                 size = 16
                 bodyFont = font(16)
@@ -219,7 +223,11 @@ enum NoteStyle {
                 runs.append((range, [.font: font(size, weight: weight, italic: true)]))
             case .code:
                 // In a hint the example reads as part of the hint.
-                runs.append((range, line.kind == .hint ? [.font: mono(size - 2)] : [.font: mono(size - 2), .backgroundColor: Theme.sunkenUI]))
+                // In the hint the example is part of the sentence: the hint's
+                // own italic, so its dashes don't read as a code block's.
+                if line.kind != .hint {
+                    runs.append((range, [.font: mono(size - 2), .backgroundColor: Theme.sunkenUI]))
+                }
             case .strike:
                 runs.append((range, [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: Theme.dimUI]))
             case .link(let target):
@@ -238,18 +246,20 @@ enum NoteStyle {
                 runs.append((range, [.font: mono(12), .foregroundColor: Theme.dimUI]))
             }
         }
+        // A hidden character takes no room, kerning included.
+        let hidden: [NSAttributedString.Key: Any] = [.noteHidden: true, .kern: 0]
         for range in line.marker {
-            runs.append((NSRange(location: range.start, length: range.length), [.noteHidden: true]))
+            runs.append((NSRange(location: range.start, length: range.length), hidden))
         }
         if line.kind == .rule || line.kind == .comment, !active {
-            runs.append((NSRange(location: 0, length: length), [.noteHidden: true]))
+            runs.append((NSRange(location: 0, length: length), hidden))
         }
         for range in line.syntax {
             let nsRange = NSRange(location: range.start, length: range.length)
             if showsSyntax {
                 runs.append((nsRange, [.foregroundColor: Theme.dimUI]))
             } else {
-                runs.append((nsRange, [.noteHidden: true]))
+                runs.append((nsRange, hidden))
             }
         }
         return (base, runs)
@@ -272,6 +282,12 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     func layoutManager(_ layoutManager: NSLayoutManager, shouldUse action: NSLayoutManager.ControlCharacterAction, forControlCharacterAt charIndex: Int) -> NSLayoutManager.ControlCharacterAction {
         if textStorage?.attribute(.noteSoftBreak, at: charIndex, effectiveRange: nil) != nil {
             return .whitespace
+        }
+        // Hidden characters keep their place on their own line, with no
+        // width. As null glyphs, TextKit hung those starting a line on the
+        // line above, and the words lost their paragraph's spacing.
+        if textStorage?.attribute(.noteHidden, at: charIndex, effectiveRange: nil) != nil {
+            return .zeroAdvancement
         }
         return action
     }
@@ -300,7 +316,7 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             changed[index] = properties[index]
             let character = characterIndexes[index]
             if storage.attribute(.noteHidden, at: character, effectiveRange: nil) != nil {
-                changed[index] = .null
+                changed[index] = .controlCharacter
             }
         }
         changed.withUnsafeBufferPointer { buffer in
@@ -336,7 +352,7 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             let style = attributes[.paragraphStyle] as? NSParagraphStyle
             if attributes[.noteRule] != nil {
                 Theme.ruleUI.setFill()
-                UIBezierPath(rect: CGRect(x: origin.x, y: origin.y + used.minY - 14, width: container.size.width, height: 1)).fill()
+                UIBezierPath(rect: CGRect(x: origin.x, y: origin.y + used.minY - 11, width: container.size.width, height: 1)).fill()
             }
             if let aside = attributes[.noteAside] as? String {
                 let font = UIFont.systemFont(ofSize: 13, weight: .medium)
@@ -399,16 +415,23 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         var blocks: [CGRect] = []
         storage.enumerateAttribute(.noteAgent, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
             guard value != nil else { return }
-            let glyphs = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            // The heading's hidden `# ` can sit on the line above; the block
+            // starts at its first drawn character.
+            var start = range.location
+            while start < NSMaxRange(range) - 1, storage.attribute(.noteHidden, at: start, effectiveRange: nil) != nil { start += 1 }
+            let glyphs = self.glyphRange(forCharacterRange: NSRange(location: start, length: NSMaxRange(range) - start), actualCharacterRange: nil)
             var area: CGRect?
             self.enumerateLineFragments(forGlyphRange: glyphs) { rect, used, _, _, _ in
-                let line = CGRect(x: 0, y: used.minY, width: container.size.width, height: rect.maxY - used.minY)
+                guard used.height > 0 else { return }
+                // From above the first words to the paragraph spacing below the
+                // last: both inside the line fragments, so nothing is clipped.
+                let line = CGRect(x: 0, y: used.minY - 10, width: container.size.width, height: rect.maxY - used.minY + 10)
                 area = area.map { $0.union(line) } ?? line
             }
             if let area { blocks.append(area) }
         }
         for block in blocks {
-            let rect = block.insetBy(dx: 0, dy: -6).offsetBy(dx: origin.x, dy: origin.y)
+            let rect = block.offsetBy(dx: origin.x, dy: origin.y)
             Theme.amberSoftUI.setFill()
             UIBezierPath(roundedRect: rect, byRoundingCorners: [.topRight, .bottomRight], cornerRadii: CGSize(width: 10, height: 10)).fill()
             Theme.amberUI.setFill()
@@ -422,6 +445,15 @@ final class NoteTextView: UITextView {
     let tap = UITapGestureRecognizer()
     var header: UIView?
     var hitTest: ((CGPoint) -> NoteHit?)?
+    /// Where and when the last touch came down, for caret placement.
+    var lastTouch: (point: CGPoint, at: Date)?
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if event?.type == .touches, self.point(inside: point, with: event) {
+            lastTouch = (point, Date())
+        }
+        return super.hitTest(point, with: event)
+    }
 
     init() {
         let storage = NSTextStorage()
@@ -459,6 +491,28 @@ final class NoteTextView: UITextView {
             return false
         }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    /// While the note is being read, not written, VoiceOver gets its lines
+    /// as drawn; while writing, the text view's own reading of the source.
+    var readingElements: (() -> [Any])?
+
+    override var isAccessibilityElement: Bool {
+        get { isFirstResponder ? super.isAccessibilityElement : false }
+        set { super.isAccessibilityElement = newValue }
+    }
+
+    /// Built once per change of the text: VoiceOver walks them by index
+    /// and must see the same elements on every call.
+    var cachedElements: [Any]?
+
+    override var accessibilityElements: [Any]? {
+        get {
+            guard !isFirstResponder else { return super.accessibilityElements }
+            if cachedElements == nil { cachedElements = readingElements?() }
+            return cachedElements
+        }
+        set { super.accessibilityElements = newValue }
     }
 
     override func layoutSubviews() {
@@ -524,6 +578,8 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     private var warnedProtected = false
     /// A journal line whose first letter was just typed, to stamp.
     private var stampLine: Int?
+    /// Where the caret was before this change of selection.
+    private var lastCaret: Int?
     private var warnedRefused = false
     private var bar: NoteBar?
 
@@ -533,6 +589,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         super.init()
         textView.delegate = self
         textView.hitTest = { [weak self] point in self?.hit(at: point) }
+        textView.readingElements = { [weak self] in self?.accessibilityLines() ?? [] }
         textView.tap.addTarget(self, action: #selector(tapped(_:)))
         let bar = NoteBar(controller: self)
         textView.inputAccessoryView = bar
@@ -650,6 +707,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         textView.layout.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
         textView.layout.invalidateLayout(forCharacterRange: all, actualCharacterRange: nil)
         textView.setNeedsDisplay()
+        textView.cachedElements = nil
         textView.typingAttributes = typingAttributes()
     }
 
@@ -702,18 +760,15 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
         if text == "\n", range.length == 0, textView.markedTextRange == nil, let line, !line.isProtected {
             let cursor = range.location - lineRange.location
-            if let edit = NoteInput.returnKey(line: line.text, cursor: cursor, role: line.role) {
+            if let edit = NoteInput.returnKey(line: line.text, cursor: cursor, context: context(index)) {
                 enteredText = nil
                 replace(lineRange, with: edit.text, cursor: lineRange.location + edit.cursor)
                 self.textView.scrollRangeToVisible(self.textView.selectedRange)
                 return false
             }
         }
-        if text.isEmpty, range.length == 1, textView.selectedRange.length == 0, let line, !line.isProtected,
-           let stripped = NoteInput.backspace(line: line, cursor: textView.selectedRange.location - lineRange.location)
-        {
-            replace(lineRange, with: stripped, cursor: lineRange.location)
-            return false
+        if text.isEmpty, textView.selectedRange.length == 0, textView.markedTextRange == nil {
+            return backspace(range)
         }
         if isToday, range.length == 0, textView.markedTextRange == nil, let line, line.role == .journal, line.text.isEmpty,
            text.count == 1, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -731,6 +786,57 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             return false
         }
         return true
+    }
+
+    /// Backspace with nothing selected, decided here rather than by UIKit:
+    /// around hidden glyphs its range can land on the wrong side of the
+    /// caret (V64 §5). Right after a marker the marker goes; at a line's
+    /// start the line joins the one above; otherwise the character before
+    /// the caret goes. Nothing after the caret is ever removed.
+    private func backspace(_ proposed: NSRange) -> Bool {
+        let caret = textView.selectedRange.location
+        guard caret > 0 else { return false }
+        let ranges = textView.lineRanges
+        let index = textView.line(at: caret, in: ranges)
+        let lineRange = ranges[index]
+        let offset = caret - lineRange.location
+        let string = textView.textStorage.string as NSString
+        var target: NSRange
+        var replacement = ""
+        if let line = syntax(index), line.contentStart > 0, offset > 0, offset <= line.contentStart {
+            if line.isProtected {
+                refuseProtected(line)
+                return false
+            }
+            target = lineRange
+            replacement = NoteInput.backspace(line: line, cursor: line.contentStart) ?? ""
+        } else if offset == 0 {
+            target = NSRange(location: caret - 1, length: 1)
+        } else if proposed.length > 1, NSMaxRange(proposed) == caret, proposed.location >= lineRange.location {
+            // A word or a line at once (option- or command-backspace).
+            target = proposed
+        } else {
+            target = string.rangeOfComposedCharacterSequence(at: caret - 1)
+        }
+        let after = string.replacingCharacters(in: target, with: replacement)
+        guard NoteProtection.allows(before: text, after: prefix + after, kind: kind, config: config) else {
+            refuseProtected(syntax(textView.line(at: target.location, in: ranges)))
+            return false
+        }
+        replace(target, with: replacement, cursor: target.location)
+        return false
+    }
+
+    /// What the typing rules know about where a body line sits.
+    private func context(_ index: Int) -> NoteInput.Context {
+        let lines = bodyLines
+        let role = lines.indices.contains(index) ? lines[index].role : .plain
+        var above = index - 1
+        let blankAbove = lines.indices.contains(above) && lines[above].kind == .blank
+        while above >= 0, lines.indices.contains(above), lines[above].kind == .blank { above -= 1 }
+        // Above the body is the title, a heading of its own.
+        let kind: LineKind? = above >= 0 && lines.indices.contains(above) ? lines[above].kind : (reading.bodyStart > 0 ? .heading(level: 1) : nil)
+        return NoteInput.Context(role: role, above: kind, blankAbove: blankAbove)
     }
 
     private func refuseProtected(_ line: SyntaxLine?) {
@@ -769,11 +875,22 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         guard !applying else { return }
         let ranges = self.textView.lineRanges
         let index = self.textView.line(at: textView.selectedRange.location, in: ranges)
-        // A caret inside a hidden marker goes to where the words start.
+        // A caret inside a hidden marker, its start included, is moved out
+        // of it (V64 §5): back to the end of the line above when that is
+        // where the finger was or the caret came from, otherwise to where the
+        // words start.
         if textView.selectedRange.length == 0, let line = syntax(index) {
-            let offset = textView.selectedRange.location - ranges[index].location
-            if offset > 0, offset < line.contentStart {
-                textView.selectedRange = NSRange(location: ranges[index].location + line.contentStart, length: 0)
+            let caret = textView.selectedRange.location
+            let offset = caret - ranges[index].location
+            if offset < line.contentStart, line.contentStart > 0 {
+                let wordsStart = ranges[index].location + line.contentStart
+                let cameFromWords = lastCaret == wordsStart
+                if index > 0, cameFromWords || touchIsAbove(line: index) {
+                    let previous = ranges[index - 1]
+                    textView.selectedRange = NSRange(location: previous.location + previous.length, length: 0)
+                } else {
+                    textView.selectedRange = NSRange(location: wordsStart, length: 0)
+                }
                 return
             }
             if line.role == .agent, let edge = lastWritableEnd(before: index, ranges: ranges) {
@@ -781,6 +898,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 return
             }
         }
+        lastCaret = textView.selectedRange.location
         guard textView.isFirstResponder else { return }
         if index != activeLine {
             let left = activeLine
@@ -792,6 +910,19 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             if left != nil { save() }
         }
         bar?.refresh()
+    }
+
+    /// Whether the last touch was higher than the line's first drawn glyph:
+    /// a tap to the right of the line above lands on this line's hidden
+    /// marker, but it was meant for the end of that line.
+    private func touchIsAbove(line index: Int) -> Bool {
+        guard let touch = textView.lastTouch, Date().timeIntervalSince(touch.at) < 1 else { return false }
+        let ranges = textView.lineRanges
+        guard let line = syntax(index) else { return false }
+        let visible = min(ranges[index].location + line.contentStart, max(textView.textStorage.length - 1, 0))
+        let glyph = textView.layout.glyphIndexForCharacter(at: visible)
+        let used = textView.layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        return touch.point.y - textView.textContainerInset.top < used.minY
     }
 
     /// The end of the last line above the agent's section, where the
@@ -807,7 +938,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     /// is (V64 §6) once the person moves on.
     private func leave(_ index: Int?) {
         guard let index, let line = syntax(index), !line.isProtected, line.text != enteredText else { return }
-        guard let rewritten = NoteInput.leave(line: line.text, role: line.role) else { return }
+        guard let rewritten = NoteInput.leave(line: line.text, context: context(index)) else { return }
         let ranges = textView.lineRanges
         guard ranges.indices.contains(index) else { return }
         let range = ranges[index]
@@ -963,6 +1094,11 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         if range.length > 0 {
             actions.append(UIAction(title: "Bold") { [weak self] _ in self?.wrap(range, with: "**") })
             actions.append(UIAction(title: "Italic") { [weak self] _ in self?.wrap(range, with: "_") })
+        } else if model?.isReadOnly == false, syntax(self.textView.line(at: range.location, in: self.textView.lineRanges))?.kind == .paragraph {
+            // Return starts a new paragraph; a soft break is a choice.
+            actions.append(UIAction(title: "Line break") { [weak self] _ in
+                self?.replace(range, with: "\n", cursor: range.location + 1)
+            })
         }
         let index = self.textView.line(at: range.location, in: self.textView.lineRanges)
         if let line = syntax(index), case .task = line.kind, model?.isReadOnly == false {
@@ -972,7 +1108,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         return UIMenu(children: actions + suggestedActions)
     }
 
-    private func rowActions(line: SyntaxLine, index: Int) -> [UIMenuElement] {
+    func rowActions(line: SyntaxLine, index: Int) -> [UIMenuElement] {
         guard let model else { return [] }
         if line.role == .reminders {
             return [UIAction(title: "Open Reminders") { _ in model.openReminders() }]
@@ -1145,27 +1281,55 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     }
 
     #if DEBUG
+    /// A tap 30 points to the right of a line's last word, placed the way
+    /// UIKit places a tap's caret (its closest position to the point).
+    func tap(rightOfLineStartingWith prefix: String) {
+        let ranges = textView.lineRanges
+        let string = textView.textStorage.string as NSString
+        guard let index = ranges.firstIndex(where: { string.substring(with: $0).hasPrefix(prefix) }), ranges[index].length > 0 else { return }
+        textView.becomeFirstResponder()
+        textView.layoutIfNeeded()
+        let last = NSRange(location: NSMaxRange(ranges[index]) - 1, length: 1)
+        let glyphs = textView.layout.glyphRange(forCharacterRange: last, actualCharacterRange: nil)
+        let rect = textView.layout.boundingRect(forGlyphRange: glyphs, in: textView.textContainer)
+        let point = CGPoint(x: min(rect.maxX + 30 + textView.textContainerInset.left, textView.bounds.width - 8), y: rect.midY + textView.textContainerInset.top)
+        textView.lastTouch = (point, Date())
+        if let position = textView.closestPosition(to: point) {
+            textView.selectedTextRange = textView.textRange(from: position, to: position)
+        }
+    }
+
     /// `-thock-type "<keys>"` types through the same delegate path as the
     /// keyboard (`\n` return, `\b` backspace), then saves and leaves the
     /// note's file in the app's `tmp/editor-dump.md`.
     func type(_ script: String) {
         let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}")
-        for character in keys {
-            let range = textView.selectedRange
-            if character == "\u{8}" {
-                let back = NSRange(location: max(range.location - 1, 0), length: range.location > 0 ? 1 : 0)
-                if back.length > 0, textView(textView, shouldChangeTextIn: back, replacementText: "") {
-                    textView.deleteBackward()
-                }
-                continue
-            }
-            if textView(textView, shouldChangeTextIn: range, replacementText: String(character)) {
-                textView.insertText(String(character))
-            }
+        press(Array(keys)[...])
+    }
+
+    /// One key per turn of the run loop, as a keyboard sends them: UIKit
+    /// settles the selection between keys, and a backspace sent in the same
+    /// turn as the edit before it is decided against a stale one.
+    private func press(_ keys: ArraySlice<Character>) {
+        guard let character = keys.first else {
+            textView.resignFirstResponder()
+            save()
+            try? (model?.session?.noteText(note) ?? text).write(toFile: NSTemporaryDirectory() + "editor-dump.md", atomically: true, encoding: .utf8)
+            return
         }
-        textView.resignFirstResponder()
-        save()
-        try? (model?.session?.noteText(note) ?? text).write(toFile: NSTemporaryDirectory() + "editor-dump.md", atomically: true, encoding: .utf8)
+        if character == "\u{8}" {
+            // As the keyboard does: ask the delegate about the character
+            // before the caret, then delete. A bare `deleteBackward()` from
+            // code skips the delegate.
+            let caret = textView.selectedRange.location
+            let proposed = textView.selectedRange.length > 0 ? textView.selectedRange : NSRange(location: max(caret - 1, 0), length: caret > 0 ? 1 : 0)
+            if proposed.length > 0, textView(textView, shouldChangeTextIn: proposed, replacementText: "") {
+                textView.deleteBackward()
+            }
+        } else if textView(textView, shouldChangeTextIn: textView.selectedRange, replacementText: String(character)) {
+            textView.insertText(String(character))
+        }
+        DispatchQueue.main.async { [weak self] in self?.press(keys.dropFirst()) }
     }
     #endif
 }
@@ -1176,6 +1340,7 @@ final class NoteBar: UIInputView {
     private let stack = UIStackView()
     private let scroll = UIScrollView()
     private let chips = UIStackView()
+    private var clock: UIButton?
 
     init(controller: NoteEditorController) {
         self.controller = controller
@@ -1246,7 +1411,9 @@ final class NoteBar: UIInputView {
         stack.addArrangedSubview(button("checkmark.square", label: "Task") { $0.cycleTask() })
         stack.addArrangedSubview(button("list.bullet", label: "List") { $0.cycleBullet() })
         stack.addArrangedSubview(button("textformat.size", label: "Heading") { $0.cycleHeading() })
-        stack.addArrangedSubview(button("clock", label: "Time") { $0.clock() })
+        let clock = button("clock", label: "Time") { $0.clock() }
+        self.clock = clock
+        stack.addArrangedSubview(clock)
         stack.addArrangedSubview(button("link", label: "Link to a note") { controller in
             controller.replace(controller.textView.selectedRange, with: "[[", cursor: controller.textView.selectedRange.location + 2)
         })
@@ -1256,8 +1423,19 @@ final class NoteBar: UIInputView {
         stack.addArrangedSubview(button("keyboard.chevron.compact.down", label: "Done") { $0.textView.resignFirstResponder() })
     }
 
-    /// While a `[[` is open the bar offers note names instead.
+    /// While a `[[` is open the bar offers note names instead. On a task the
+    /// clock holds the line's actions, where they can be found (V64 §9).
     func refresh() {
+        if let controller, let line = controller.currentSyntax, case .task = line.kind {
+            let actions = controller.rowActions(line: line, index: controller.currentLine)
+            clock?.menu = actions.isEmpty ? nil : UIMenu(children: actions)
+            clock?.showsMenuAsPrimaryAction = !actions.isEmpty
+            clock?.accessibilityLabel = actions.isEmpty ? "Time" : "Line actions"
+        } else {
+            clock?.menu = nil
+            clock?.showsMenuAsPrimaryAction = false
+            clock?.accessibilityLabel = "Time"
+        }
         guard let suggestions = controller?.suggestions(), !suggestions.isEmpty else {
             scroll.isHidden = true
             stack.isHidden = false
@@ -1278,6 +1456,97 @@ final class NoteBar: UIInputView {
         }
         scroll.isHidden = false
         stack.isHidden = true
+    }
+}
+
+/// Where an editor was: kept while the lock replaces the canvas, so coming
+/// back from the background puts the person where they were (V64 §5).
+struct EditorMemory {
+    var selection: NSRange
+    var offset: CGPoint
+    var editing: Bool
+}
+
+extension NoteEditorController {
+    var memory: EditorMemory {
+        EditorMemory(selection: textView.selectedRange, offset: textView.contentOffset, editing: textView.isFirstResponder)
+    }
+
+    func restore(_ memory: EditorMemory) {
+        let length = textView.textStorage.length
+        textView.layoutIfNeeded()
+        let maxOffset = max(textView.contentSize.height + textView.adjustedContentInset.bottom - textView.bounds.height, -textView.adjustedContentInset.top)
+        textView.setContentOffset(CGPoint(x: 0, y: min(memory.offset.y, maxOffset)), animated: false)
+        textView.selectedRange = NSRange(location: min(memory.selection.location, length), length: 0)
+        if memory.editing {
+            textView.becomeFirstResponder()
+            textView.setContentOffset(CGPoint(x: 0, y: min(memory.offset.y, maxOffset)), animated: false)
+        }
+    }
+}
+
+/// One line as VoiceOver reads it: the words as drawn, not the Markdown.
+final class NoteLineElement: UIAccessibilityElement {
+    var activate: (() -> Bool)?
+
+    override func accessibilityActivate() -> Bool {
+        activate?() ?? false
+    }
+}
+
+extension NoteEditorController {
+    /// The header, then one element per line with something to read. A task
+    /// is a button whose value is done or not done and whose activation
+    /// ticks it; a heading is a header; any other line puts the caret there.
+    func accessibilityLines() -> [Any] {
+        var elements: [Any] = []
+        if let header = textView.header { elements.append(header) }
+        textView.layoutIfNeeded()
+        let ranges = textView.lineRanges
+        let lines = Array(reading.lines.dropFirst(reading.bodyStart))
+        let layout = textView.layout
+        for (index, range) in ranges.enumerated() where index < lines.count {
+            let line = lines[index]
+            let words = line.visibleText
+            guard !words.isEmpty, range.length > 0 else { continue }
+            let element = NoteLineElement(accessibilityContainer: textView)
+            let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            var rect = layout.boundingRect(forGlyphRange: glyphs, in: textView.textContainer)
+            rect.origin.x += textView.textContainerInset.left
+            rect.origin.y += textView.textContainerInset.top
+            element.accessibilityFrameInContainerSpace = rect.insetBy(dx: -4, dy: -2)
+            element.accessibilityLabel = line.role == .agent ? "Written by Thock: \(words)" : words
+            switch line.kind {
+            case .heading:
+                element.accessibilityTraits = .header
+            case .task(let done):
+                element.accessibilityTraits = .button
+                element.accessibilityValue = done ? "Done" : "Not done"
+                if line.role == .calendar || line.text.contains("<!--gcal:") {
+                    element.accessibilityHint = "From your calendar"
+                }
+                element.activate = { [weak self] in
+                    self?.toggle(line: index)
+                    return true
+                }
+            case .hint:
+                element.accessibilityTraits = .staticText
+                element.accessibilityHint = "The template's prompt"
+            default:
+                element.accessibilityTraits = .staticText
+            }
+            if element.activate == nil, line.role != .agent, model?.isReadOnly == false {
+                element.accessibilityHint = element.accessibilityHint ?? "Double-tap to write here"
+                element.activate = { [weak self] in
+                    guard let self else { return false }
+                    self.textView.becomeFirstResponder()
+                    self.textView.selectedRange = NSRange(location: range.location + range.length, length: 0)
+                    return true
+                }
+            }
+            elements.append(element)
+        }
+        return elements
     }
 }
 
@@ -1312,6 +1581,10 @@ struct NoteEditorView<Header: View>: UIViewRepresentable {
         context.coordinator.headerHost = host
         view.isEditable = !model.isReadOnly
         model.register(controller)
+        if let memory = model.takeEditorMemory(note) {
+            // The lock tore the canvas down; put the caret and the scroll back.
+            DispatchQueue.main.async { controller.restore(memory) }
+        }
         return view
     }
 
@@ -1325,6 +1598,7 @@ struct NoteEditorView<Header: View>: UIViewRepresentable {
 
     static func dismantleUIView(_ view: NoteTextView, coordinator: NoteEditorController) {
         coordinator.save()
+        coordinator.model?.keepEditorMemory(coordinator.memory, for: coordinator.note)
         coordinator.model?.unregister(coordinator)
     }
 }

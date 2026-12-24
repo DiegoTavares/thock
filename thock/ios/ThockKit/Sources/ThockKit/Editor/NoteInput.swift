@@ -16,21 +16,59 @@ public enum NoteInput {
         }
     }
 
+    /// What the rules need to know about where a line sits.
+    public struct Context: Equatable, Sendable {
+        public var role: LineRole
+        /// The nearest line above with something on it, or `nil` at the top.
+        public var above: LineKind?
+        /// The line right above is blank.
+        public var blankAbove: Bool
+
+        public init(role: LineRole, above: LineKind? = nil, blankAbove: Bool = false) {
+            self.role = role
+            self.above = above
+            self.blankAbove = blankAbove
+        }
+
+        /// A line in the planner (or the goals) becomes a task only when it
+        /// starts the list: right under the heading, a group's heading or
+        /// the hint. Anywhere else the person chose prose: they ended the
+        /// list, wrote under a paragraph, or took the marker away.
+        var startsTask: Bool {
+            guard role == .planner || role == .goals else { return false }
+            switch above {
+            case .heading?, .hint?, nil: return true
+            default: return false
+            }
+        }
+    }
+
     /// Return pressed at `cursor` (UTF-16, within the line). The edit
     /// replaces the whole line; `nil` lets the newline go in as typed.
-    public static func returnKey(line: String, cursor: Int, role: LineRole) -> Edit? {
+    public static func returnKey(line: String, cursor: Int, context: Context) -> Edit? {
         let units = Array(line.utf16)
         guard cursor <= units.count else { return nil }
+        // A caret inside a hidden marker is at the start of the words: the
+        // new item goes above, never through the marker.
+        let markerEnd = (Blocks.listItem(line) ?? quote(line)).map { units.count - $0.text.utf16.count } ?? 0
+        let cursor = max(cursor, markerEnd)
         let before = String(decoding: units[0..<cursor], as: UTF16.self)
         let after = String(decoding: units[cursor...], as: UTF16.self)
-        let shaped = role == .planner || role == .goals ? (planned(before, role: role) ?? before) : before
+        let shaped = context.startsTask ? (planned(before, role: context.role) ?? before) : before
         guard let item = Blocks.listItem(shaped) ?? quote(shaped) else {
-            guard shaped != before else { return nil }
-            return Edit(text: shaped + "\n" + after, cursor: shaped.utf16.count + 1)
+            if TextFile.heading(in: shaped) != nil || shaped.trimmingCharacters(in: .whitespaces).isEmpty {
+                guard shaped != before else { return nil }
+                return Edit(text: shaped + "\n" + after, cursor: shaped.utf16.count + 1)
+            }
+            // Return in a paragraph starts a new one, as in Notes: a blank
+            // line between, so the file reads as the screen does. A soft
+            // break is the edit menu's *Line break*.
+            return Edit(text: shaped + "\n\n" + after, cursor: shaped.utf16.count + 2)
         }
         if item.text.trimmingCharacters(in: .whitespaces).isEmpty, after.trimmingCharacters(in: .whitespaces).isEmpty {
-            // Return on an empty item ends the list, as in Notes.
-            return Edit(text: "", cursor: 0)
+            // Return on an empty item ends the list, as in Notes, and leaves
+            // the blank line that keeps what comes next out of the list.
+            return Edit(text: "\n", cursor: 1)
         }
         let next = continuation(of: shaped, item: item)
         return Edit(text: shaped + "\n" + next + after, cursor: shaped.utf16.count + 1 + next.utf16.count)
@@ -58,18 +96,49 @@ public enum NoteInput {
     }
 
     /// The line as it should stand once the person leaves it, or `nil` when
-    /// it reads as it is.
-    public static func leave(line: String, role: LineRole) -> String? {
+    /// it reads as it is. A leading newline puts a blank line above it.
+    public static func leave(line: String, context: Context) -> String? {
         var line = line
         var changed = false
         if let shortcut = checkboxShortcut(line) {
             line = shortcut
             changed = true
         }
-        if role == .planner || role == .goals, let task = planned(line, role: role) {
-            return task
+        if context.startsTask, let task = planned(line, role: context.role) {
+            line = task
+            changed = true
+        } else if context.role == .planner, Blocks.listItem(line) != nil, let task = planned(line, role: context.role) {
+            // A task's loose time is written the desk's way wherever it is.
+            line = task
+            changed = true
+        }
+        if !context.blankAbove, let above = context.above, needsBlankLine(NoteSyntax.line(line, role: context.role, isHeading: TextFile.heading(in: line) != nil).kind, below: above) {
+            return "\n" + line
         }
         return changed ? line : nil
+    }
+
+    /// Whether a line of this kind right under a line of that kind would
+    /// read differently at the desk than on the phone: a paragraph under a
+    /// list is part of its last item, a paragraph under the hint is the
+    /// hint's, a heading wants air above it.
+    public static func needsBlankLine(_ kind: LineKind, below above: LineKind) -> Bool {
+        func family(_ kind: LineKind) -> Int? {
+            switch kind {
+            case .paragraph: return 0
+            case .hint: return 1
+            case .task, .bullet, .numbered: return 2
+            case .quote: return 3
+            case .heading: return 4
+            case .code, .table: return 5
+            case .blank, .rule, .comment: return nil
+            }
+        }
+        guard let line = family(kind), let upper = family(above) else { return false }
+        if case .heading = above { return false }
+        if case .heading = kind { return true }
+        if line == 5 || upper == 5 { return false }
+        return line != upper || line == 1
     }
 
     /// `[] x` and `[x] x` at the start of a line, as Notes' checklist

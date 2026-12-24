@@ -1043,6 +1043,21 @@ final class AppModel {
         }
     }
 
+    @ObservationIgnored private var editorMemory: [NoteID: EditorMemory] = [:]
+
+    /// The background keeps where an editor was before the lock removes it;
+    /// by then the keyboard is gone, so being in the middle of writing is
+    /// taken from whichever was kept first.
+    func keepEditorMemory(_ memory: EditorMemory, for note: NoteID) {
+        var memory = memory
+        memory.editing = memory.editing || (editorMemory[note]?.editing ?? false)
+        editorMemory[note] = memory
+    }
+
+    func takeEditorMemory(_ note: NoteID) -> EditorMemory? {
+        editorMemory.removeValue(forKey: note)
+    }
+
     func unregister(_ controller: NoteEditorController) {
         editors.removeAll { $0.controller == nil || $0.controller === controller }
     }
@@ -1054,7 +1069,9 @@ final class AppModel {
     /// Writes what every open editor holds, on the way out.
     func saveEditors() {
         for editor in editors {
-            editor.controller?.save()
+            guard let controller = editor.controller else { continue }
+            controller.save()
+            editorMemory[controller.note] = controller.memory
         }
     }
 
@@ -1070,7 +1087,8 @@ final class AppModel {
     #if DEBUG
     /// `-thock-type "<keys>"` without `-thock-open` (or with `journal`)
     /// types into today's note; `-thock-at "<line prefix>"` puts the cursor
-    /// at the end of that line first.
+    /// at the end of that line first, and `-thock-tap-end "<line prefix>"`
+    /// taps to the right of it as a finger would.
     private func typeLaunchScript() {
         let arguments = ProcessInfo.processInfo.arguments
         guard !typedLaunchScript, let index = arguments.firstIndex(of: "-thock-type"), index + 1 < arguments.count else { return }
@@ -1080,8 +1098,14 @@ final class AppModel {
         if opens == "journal", !editor.textView.isFirstResponder { return }
         typedLaunchScript = true
         if opens == nil {
-            let at = arguments.firstIndex(of: "-thock-at").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
-            editor.focus(atLineStartingWith: at)
+            func value(_ flag: String) -> String? {
+                arguments.firstIndex(of: flag).flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+            }
+            if let line = value("-thock-tap-end") {
+                editor.tap(rightOfLineStartingWith: line)
+            } else {
+                editor.focus(atLineStartingWith: value("-thock-at"))
+            }
         }
         editor.type(arguments[index + 1])
     }

@@ -94,9 +94,25 @@ Headings reveal their `#`s, because the level is otherwise invisible. Inline syn
 - A tap on text puts the cursor there. A tap on a checkbox (the 44 pt gutter of a task line) ticks
   without moving the cursor or raising the keyboard. A tap on a time chip opens *Set a time*. A tap
   on a link in a line that is not active follows it.
-- A long press on a task line adds the row actions to the edit menu: *Set a time…*, *Remind me…* /
-  *Reschedule…*, *Move to Soon*, *Remove* (with the undo toast). A selection adds *Bold* and
-  *Italic*, which wrap it in `**` / `_`.
+- A task's row actions, *Set a time…*, *Remind me…* / *Reschedule…*, *Move to Soon* and *Remove*
+  (with the undo toast), are in the keyboard bar's clock button whenever the caret is on a task,
+  and also in the edit menu. A selection adds *Bold* and *Italic*, which wrap it in `**` / `_`.
+  With the caret in a paragraph, the edit menu has *Line break* (a soft break, see rule 2).
+- **The edges of a hidden marker** (round 2). A caret never rests inside a marker, its first
+  character included. A tap to the right of a line resolves to the start of the next line, before
+  its hidden marker. When the tap was above that line's first drawn glyph, or the caret came left
+  from the words, the caret goes back to the end of the line above. Otherwise it goes to where the
+  words start.
+- **Backspace is decided by the editor, not by UIKit**, whose range around zero-width glyphs can
+  land after the caret. Right after a marker, the marker goes and the words stay. At a line's
+  start, the line joins the one above. Otherwise the character (grapheme) before the caret goes,
+  or the word or line for option- or command-backspace. Nothing after the caret is ever removed.
+- **VoiceOver**: while the note is read (no keyboard), each line is one element with its words as
+  drawn (`SyntaxLine.visibleText`). A task is a button whose value is *Done* or *Not done* and
+  whose activation ticks it, and a heading has the header trait. Any other line puts the caret
+  there. While writing, the text view's own reading of the source applies.
+- Coming back from the background (the lock removes the canvas) puts the caret, the scroll and
+  the keyboard back as they were.
 - Protected lines (§7) take a tick and nothing else; typing there is refused with a toast, once.
 
 ## 6. Interpreting what is typed (`NoteInput`, pure)
@@ -107,10 +123,14 @@ rewrites the line being left.
 1. **Markdown is already the shortcut.** `# `, `- `, `- [ ] `, `> `, `1. ` typed at the start of a
    line render as soon as they are complete. `[] ` and `[x] ` become `- [ ] ` / `- [x] `.
 2. **Return continues a list**: `- [ ] ` (also after a done task), `- `, `* `, the next number,
-   `> `, with the same indent. Return on an empty item removes its marker. Backspace at the start
-   of an item's words removes the marker and keeps the words.
-3. **Planner lines.** A line with no marker under the planner heading, or one of its groups other
-   than Calendar and Reminders, becomes a task: `Gym` → `- [ ] Gym`. A leading time is written the
+   `> `, with the same indent. With the caret inside a hidden marker, the new item goes above.
+   Return on an empty item ends the list and leaves a blank line. **Return in a paragraph starts a
+   new one** (`\n\n`), as in Notes; in the Journal that is a new, stamped entry. Return on a
+   heading or an empty line is a plain newline.
+3. **Planner lines.** A line with no marker that *starts* the list, right under the planner
+   heading, one of its groups (not Calendar or Reminders) or the hint, becomes a task:
+   `Gym` → `- [ ] Gym`. Anywhere else in the planner a line without a marker is prose, because
+   the person ended the list, wrote under a paragraph, or took the marker away. A leading time is written the
    way the desk writes it: `18:00 Gym`, `18.00 gym`, `18 gym`, `6pm gym`, `9-10:30 x` →
    `- [ ] 18:00 Gym` … `- [ ] 09:00 - 10:30 x`. A bare single digit (`3 calls`) is not a time.
    A typed `- [ ] 18:00 Gym` is left alone. The week's goals do the same without times.
@@ -118,7 +138,12 @@ rewrites the line being left.
    Journal (an empty line after a blank line, the heading or the hint) is preceded by
    `**HH:MM** · `. It is ordinary text: backspace right after it removes it. Past days get no
    stamp; continuation lines and edits get none.
-5. **Nothing moves between sections.** A line lands where it was typed; interpretation chooses its
+5. **Blank lines keep the file reading as the screen does.** When a changed line is left right
+   under a line of another block kind, a blank line goes above it. That covers a paragraph under
+   a list (otherwise the last item's lazy continuation), a paragraph under the hint (otherwise
+   the hint's paragraph), a list under a paragraph, and a heading under anything. A soft break
+   inside a paragraph, a list under a list and text right under a heading stay as typed.
+6. **Nothing moves between sections.** A line lands where it was typed; interpretation chooses its
    form, never its place.
 
 ## 7. What can't be typed into
@@ -183,6 +208,8 @@ one is open) · `⇥` `⇤` indent by two spaces · `↶` undo · `⌄` dismiss.
 - The planner's "n of m" counts its own tasks, not the calendar's.
 - The Backlog draws the same rounded-square checkbox as the day.
 - The capture editor's heading no longer makes the next line bold.
+- Follow-up, not in V64: the capture editor (`RichTextEditor`) still escapes Markdown typed as
+  characters (`**x**` is saved as `\**x**`). It needs its own change to that serialiser.
 - Not taken: the emoji gap (`Idea 💡 :`) is the emoji glyph's own side bearing and shows in one
   attributed run too; inbox swipe hints, per-day cursor memory and drawing tables as grids wait for
   a later round.
@@ -198,7 +225,10 @@ one is open) · `⇥` `⇤` indent by two spaces · `↶` undo · `⌄` dismiss.
 - `LineMergeTests`: disjoint edits merge; the phone wins an overlap.
 - `script/smoke`: `-thock-type` against today's note types a heading then a task (no `**` in the
   file), `18 gym` under the planner (`- [ ] 18:00 gym`), and a line between two planner lines
-  (lands between them at the practice desk).
+  (lands between them at the practice desk). `-thock-tap-end` places the caret the way a tap
+  does (the closest position to a point right of the line), then: return and a new task between
+  two tasks; backspace through a task, its marker and into the line above; a list then prose after
+  return-return (a blank line between); prose under an ended planner list stays prose.
 
 ## 12. Decisions
 
@@ -208,6 +238,11 @@ one is open) · `⇥` `⇤` indent by two spaces · `↶` undo · `⌄` dismiss.
 - **D4** the template's hint stays in the file and renders dim; typing never replaces it.
 - **D5** a paragraph's soft line breaks stay in the file; off the active paragraph they are drawn
   as spaces, so the phone wraps for display only. The whole paragraph reveals together.
+- **D7** hidden characters are zero-advance control glyphs, not null glyphs. TextKit hung null
+  glyphs that start a line on the line above, which cost list rows their paragraph spacing and
+  put the caret on the wrong line at a marker's edge.
+- **D8** known limit: the whole note is restyled on every keystroke. That is fine for a day's
+  note; a long note would want only the changed lines restyled.
 - **D6** saving happens on leaving a line, dismissing the keyboard, going to the background and
   after 4 s idle, not on every pause: each save of the same line is another `replace_line`, and a
   rebase over a snapshot that already holds a later edit of it can show a kept-both copy until the

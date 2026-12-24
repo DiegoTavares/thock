@@ -361,6 +361,27 @@ step "note editor: a line between two planner lines"
 type_into_today -thock-at "- [ ] 15:00 - 15:30 Call the dentist" -thock-type "\\nCall Mum $token"
 wait_for "the line between the two at the practice desk" desk_lines "- [ ] 15:00 - 15:30 Call the dentist ☎️" "- [ ] Call Mum $token"
 
+step "note editor: a tap at the end of a middle task, return, type"
+# The watch's tick above has made the birthday card `[x]`.
+type_into_today -thock-tap-end "- [ ] Call Mum $token" -thock-type "\\nWrap $token"
+wait_for "the new task between the two at the practice desk" desk_lines "- [ ] Call Mum $token" "- [ ] Wrap $token" "- [x] Buy a birthday card for Dad 🎂"
+
+step "note editor: backspace through a task, its marker, and into the line above"
+wrapped="Wrap $token"
+backspaces="$(printf '\\b%.0s' $(seq 1 $((${#wrapped} + 2))))"
+type_into_today -thock-tap-end "- [ ] Wrap $token" -thock-type "$backspaces"
+wait_for "the task gone at the practice desk" desk_lines "- [ ] Call Mum $token" "- [x] Buy a birthday card for Dad 🎂"
+! file_has "daily/$today.md" "Wrap $token" || fail "the task's words are still in the note"
+
+step "note editor: a list, then prose after return return"
+type_into_today -thock-tap-end "- Grateful for" -thock-type "\\nmilk $token\\n\\nPlain $token"
+wait_for "the prose kept out of the list at the practice desk" desk_lines "- milk $token" "" "Plain $token"
+
+step "note editor: prose under an ended planner list stays prose"
+type_into_today -thock-tap-end "- [ ] Read 20 pages" -thock-type "\\n\\nA note $token"
+wait_for "the note under the plan at the practice desk" desk_lines "- [ ] Read 20 pages 📖" "" "A note $token"
+! file_has "daily/$today.md" "- [ ] A note $token" || fail "a line after an ended list became a task"
+
 step "note editor: a journal entry from the dock"
 type_into_today -thock-open journal -thock-type "$token resumed"
 wait_for "the stamped entry in today's note" file_has "daily/$today.md" "** · $token resumed"
