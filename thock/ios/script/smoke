@@ -406,6 +406,20 @@ step "note editor: backspace at a task's words takes the marker, then joins with
 type_into_today -thock-tap-end "- [ ] Read 20 pages" -thock-type "\\h\\b\\b"
 wait_for "the task joined onto the one above" file_has "daily/$today.md" "- [x] Buy a birthday card for Dad 🎂 Read 20 pages (@$tomorrow 09:00) $reminder_id"
 
+step "note editor: deleting a reminder task's words keeps it a task"
+xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
+xcrun simctl launch "$udid" "$bundle" -thock-script "remind-line:$tomorrow 09.00:Call Mum" >/dev/null
+wait_for "the reminder on Call Mum" file_has "daily/$today.md" "- [ ] Call Mum $token (@$tomorrow 09:00) <!--rem:"
+mum_id="$(sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" | grep -F -- "- [ ] Call Mum $token (@" | grep -oE '<!--rem:[0-9a-f]+-->')"
+type_into_today -thock-tap-end "- [ ] Call Mum $token" -thock-type "\\w\\bWrap it"
+wait_for "an emptied reminder task kept as a task, retyped" file_has "daily/$today.md" "- [ ] Wrap it (@$tomorrow 09:00) $mum_id"
+
+step "note editor: Undo puts the line back exactly"
+before_undo="$(sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" | grep -F -- "- [ ] Wrap it (@")"
+type_into_today -thock-tap-end "- [ ] Wrap it" -thock-type " and more\\u"
+file_has "daily/$today.md" "$before_undo" || fail "Undo did not put the line back"
+! file_has "daily/$today.md" "Wrap it and more" || fail "the undone words were saved"
+
 step "note editor: a journal entry from the dock"
 type_into_today -thock-open journal -thock-type "$token resumed"
 wait_for "the stamped entry in today's note" file_has "daily/$today.md" "** · $token resumed"

@@ -434,7 +434,8 @@ public enum NoteSyntax {
         let end = text.utf16.distance(from: text.utf16.startIndex, to: upper)
         // The space before the token goes with it, so the words end clean.
         let units = Array(text.utf16)
-        if start > 0, units[start - 1] == 32 { start -= 1 }
+        // Never the marker's own space: an emptied task keeps `- [ ] `.
+        if start > line.contentStart, units[start - 1] == 32 { start -= 1 }
         line.syntax.append(LineRange(start, end - start))
         // A token right before the trailing comments, or at the end, is not
         // where the words end; typing at the end goes before it.

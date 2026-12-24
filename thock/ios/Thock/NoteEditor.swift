@@ -513,6 +513,10 @@ final class NoteTextView: UITextView {
         autocorrectionType = .default
         smartQuotesType = .no
         smartDashesType = .no
+        // UIKit's smart delete removes a space it thinks is left over; in the
+        // Markdown source that space can be the one that makes `- [ ] ` a
+        // task (round 6).
+        smartInsertDeleteType = .no
         linkTextAttributes = [:]
         adjustsFontForContentSizeCategory = true
         addGestureRecognizer(tap)
@@ -638,9 +642,10 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     private var enteredText: String?
     private var applying = false
     private var saveTask: Task<Void, Never>?
-    private var warnedProtected = false
     /// A journal line whose first letter was just typed, to stamp.
     private var stampLine: Int?
+    /// Where a space goes after a letter typed against a reminder token.
+    private var spaceAt: Int?
     /// The caret came into the Journal from elsewhere since the last stamp:
     /// the next new paragraph there is a new moment (V64 §6 rule 4).
     private var arrivedInJournal = false
@@ -712,6 +717,12 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             applying = true
             storage.replaceCharacters(in: NSRange(location: start, length: oldEnd - start), with: new.substring(with: NSRange(location: start, length: newEnd - start)))
             applying = false
+            // The store changed the text outside the undo history; what it
+            // holds now names ranges that moved.
+            textView.undoManager?.removeAllActions()
+            // Going back past it would undo the desk's lines too.
+            history.removeAll()
+            burstStart = nil
             let delta = (newEnd - start) - (oldEnd - start)
             if selection.location >= oldEnd {
                 textView.selectedRange = NSRange(location: selection.location + delta, length: selection.length)
@@ -861,6 +872,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
               let end = textView.position(from: start, offset: range.length),
               let textRange = textView.textRange(from: start, to: end)
         else { return }
+        if !restoring { noteChange() }
         applying = true
         textView.replace(textRange, withText: text)
         applying = false
@@ -883,6 +895,26 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         let lineRange = ranges[index]
         let line = syntax(index)
 
+        if range.length > 0, let line, NSMaxRange(range) <= NSMaxRange(lineRange) {
+            let clamped = NoteInput.clamped(start: range.location - lineRange.location, end: NSMaxRange(range) - lineRange.location, in: line)
+            if clamped.start != range.location - lineRange.location {
+                let target = NSRange(location: lineRange.location + clamped.start, length: clamped.end - clamped.start)
+                let after = (self.textView.textStorage.string as NSString).replacingCharacters(in: target, with: text)
+                guard NoteProtection.allows(before: self.text, after: prefix + after, kind: kind, config: config) else {
+                    refuseProtected(line, many: true)
+                    return false
+                }
+                replace(target, with: text, cursor: target.location + text.utf16.count)
+                return false
+            }
+        }
+        if range.length == 0, textView.markedTextRange == nil, let line {
+            // The letter goes in as typed and the space after it, as with
+            // the journal's stamp: replacing a keystroke confuses autocorrect.
+            if NoteInput.typedAtWordsEnd(text, offset: range.location - lineRange.location, in: line) != text {
+                spaceAt = range.location + text.utf16.count
+            }
+        }
         if text == "\n", range.length == 0, textView.markedTextRange == nil, let line, !line.isProtected {
             let cursor = range.location - lineRange.location
             if let edit = NoteInput.returnKey(line: line.text, cursor: cursor, context: context(index)) {
@@ -925,6 +957,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             refuseProtected(line, many: self.textView.line(at: NSMaxRange(range), in: ranges) != index)
             return false
         }
+        noteChange()
         return true
     }
 
@@ -1027,8 +1060,8 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             model?.show("Some of this is kept by the desk; nothing was deleted.", action: "")
             return
         }
-        guard !warnedProtected else { return }
-        warnedProtected = true
+        // Every refusal says so: an edit that silently does nothing reads as
+        // a broken keyboard (round 6).
         switch line?.role {
         case .calendar?: model?.show("Meetings come from your calendar.", action: "")
         case .agent?: model?.show("This part is Thock's. Write above it.", action: "")
@@ -1038,6 +1071,12 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     }
 
     func textViewDidChange(_ textView: UITextView) {
+        if let location = spaceAt {
+            spaceAt = nil
+            let caret = textView.selectedRange.location
+            replace(NSRange(location: location, length: 0), with: " ", cursor: caret)
+            return
+        }
         if let index = stampLine {
             stampLine = nil
             let ranges = self.textView.lineRanges
@@ -1109,6 +1148,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         guard textView.isFirstResponder else { return }
         if index != activeLine {
             let left = activeLine
+            endBurst()
             let leftRole = left.flatMap { syntax($0)?.role }
             leave(left)
             let refreshed = self.textView.lineRanges
@@ -1169,6 +1209,53 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         reading = readNote(text)
     }
 
+    /// The body as it stood before each burst of editing, newest last: what
+    /// the bar's Undo goes back to. UIKit's own history goes when the
+    /// keyboard does and its undo of a deletion came back with a stray space;
+    /// in a document that saves as it goes, undo must restore exactly
+    /// (round 6).
+    private var history: [String] = []
+    /// The body before the current burst, until the burst ends.
+    private var burstStart: String?
+    private var burstTask: Task<Void, Never>?
+
+    /// Called before any change: the first one of a burst keeps the body.
+    private func noteChange() {
+        if burstStart == nil { burstStart = textView.textStorage.string }
+        burstTask?.cancel()
+        burstTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.endBurst()
+        }
+    }
+
+    /// A pause, a new line, a dismissal: the burst becomes one step back.
+    private func endBurst() {
+        burstTask?.cancel()
+        guard let start = burstStart else { return }
+        burstStart = nil
+        guard start != textView.textStorage.string else { return }
+        history.append(start)
+        if history.count > 100 { history.removeFirst() }
+    }
+
+    func undo() {
+        endBurst()
+        let body = textView.textStorage.string
+        while let last = history.last, last == body { history.removeLast() }
+        guard let previous = history.popLast() else { return }
+        let caret = min(textView.selectedRange.location, (previous as NSString).length)
+        restoring = true
+        replace(NSRange(location: 0, length: (body as NSString).length), with: previous, cursor: caret)
+        restoring = false
+        burstStart = nil
+        save()
+    }
+
+    /// Undo's own change, which is not a step to undo.
+    private var restoring = false
+
     func textViewDidBeginEditing(_ textView: UITextView) {
         model?.isEditingNote = true
         activeLine = self.textView.line(at: textView.selectedRange.location, in: self.textView.lineRanges)
@@ -1178,6 +1265,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
+        endBurst()
         leave(activeLine)
         activeLine = nil
         enteredText = nil
@@ -1549,10 +1637,11 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     }
 
     /// `-thock-type "<keys>"` types through the same delegate path as the
-    /// keyboard (`\n` return, `\b` backspace, `\h` Cmd-Left), then saves and leaves the
+    /// keyboard (`\n` return, `\b` backspace, `\h` Cmd-Left, `\w` select the
+    /// line's words from its start, `\u` the bar's Undo), then saves and leaves the
     /// note's file in the app's `tmp/editor-dump.md`.
     func type(_ script: String) {
-        let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}").replacingOccurrences(of: "\\h", with: "\u{1}")
+        let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}").replacingOccurrences(of: "\\h", with: "\u{1}").replacingOccurrences(of: "\\w", with: "\u{2}").replacingOccurrences(of: "\\u", with: "\u{3}")
         press(Array(keys)[...])
     }
 
@@ -1571,7 +1660,22 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             try? (model?.session?.noteText(note) ?? text).write(toFile: NSTemporaryDirectory() + "editor-dump.md", atomically: true, encoding: .utf8)
             return
         }
-        if character == "\u{1}" {
+        if character == "\u{3}" {
+            undo()
+        } else if character == "\u{2}" {
+            // A selection from the line's start through its words and the
+            // space after them, as Cmd-Left then Shift-Cmd-Right can make.
+            let ranges = textView.lineRanges
+            let index = textView.line(at: textView.selectedRange.location, in: ranges)
+            if let line = syntax(index) {
+                let end = min((line.wordsEnd ?? ranges[index].length) + 1, ranges[index].length)
+                if let start = textView.position(from: textView.beginningOfDocument, offset: ranges[index].location),
+                   let stop = textView.position(from: start, offset: end)
+                {
+                    textView.selectedTextRange = textView.textRange(from: start, to: stop)
+                }
+            }
+        } else if character == "\u{1}" {
             // Cmd-Left: the start of the line, as the selection rules see it.
             let ranges = textView.lineRanges
             let start = ranges[textView.line(at: textView.selectedRange.location, in: ranges)].location
@@ -1697,7 +1801,7 @@ final class NoteBar: UIInputView {
         })
         stack.addArrangedSubview(button("increase.indent", label: "Indent") { $0.indent(true) })
         stack.addArrangedSubview(button("decrease.indent", label: "Outdent") { $0.indent(false) })
-        stack.addArrangedSubview(button("arrow.uturn.backward", label: "Undo") { $0.textView.undoManager?.undo() })
+        stack.addArrangedSubview(button("arrow.uturn.backward", label: "Undo") { $0.undo() })
         stack.addArrangedSubview(button("keyboard.chevron.compact.down", label: "Done") { $0.textView.resignFirstResponder() })
     }
 
@@ -1881,4 +1985,5 @@ struct NoteEditorView<Header: View>: UIViewRepresentable {
         coordinator.model?.unregister(coordinator)
     }
 }
+
 

@@ -653,6 +653,18 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   nothing, and a day with no reading is unknown, never average. Spec
   `specs/v63-energy-check-in.md`. _(shipped 2026-12-24: merged as #233, TestFlight build 31, by-hand checks passed)_
 
+- [ ] **The day as one document on the phone:** the day and the week are the note's Markdown in
+  one editor, Apple Notes-like: tap anywhere and type, checkboxes tick from the gutter, syntax
+  hides off the line being edited, and what is typed is read for where it is (a planner line
+  becomes a task, a journal paragraph takes the time). Saving turns the difference into the
+  phone's ordinary writes, each checked against the shared applier; the agent's sections,
+  calendar lines and reminder ids can't be typed into. Spec `specs/v64-phone-note-editor.md`.
+  _(in progress on `ios-improve`)_
+
+- [ ] **Plan tomorrow on the phone:** write on a future day's note, created from its template on
+  the first keystroke as today's is. Needs a line in the phone's write contract (V33 §14), which
+  lists template creation for today only. Follow-up from V64 §10. _(planned)_
+
 ---
 
 _This is a starting point, not a spec. It exists to give designers and engineers a shared picture of the destination so we can argue productively about the route._

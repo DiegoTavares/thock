@@ -114,6 +114,15 @@ Headings reveal their `#`s, because the level is otherwise invisible. Inline syn
   its hidden marker. When the tap was above that line's first drawn glyph, or the caret came left
   from the words, the caret goes back to the end of the line above. Otherwise it goes to where the
   words start.
+- **A change inside a line never reaches into its hidden marker** (round 6): a selection that
+  starts in the marker and runs into the words starts where the words do, so `- [ ] ` survives a
+  selection of all the words. UIKit's smart insert and delete are off: the space it removes as
+  "left over" can be the one that makes a line a task. Typing at the end of the words when a
+  reminder token follows with no space between puts the space back.
+- **Undo** (round 6): the bar's Undo goes back to the note as it stood before each burst of editing
+  (a burst ends at a pause, a change of line or a dismissal), exactly, with or without the keyboard
+  having gone away in between. A sync that changes the text under the editor clears the history,
+  so Undo never takes back the desk's lines.
 - **Backspace is decided by the editor, not by UIKit**, whose range around zero-width glyphs can
   land after the caret. Right after a marker, the marker goes and the words stay. At a line's
   start, the line joins the one above. Otherwise the character (grapheme) before the caret goes,
@@ -140,7 +149,7 @@ rewrites the line being left.
 2. **Return continues a list**: `- [ ] ` (also after a done task), `- `, `* `, the next number,
    `> `, with the same indent. With the caret inside a hidden marker, the new item goes above.
    Return on an empty item ends the list and leaves a blank line. **Return in a paragraph starts a
-   new one** (`\n\n`), as in Notes; in the Journal that is a new, stamped entry. Return on a
+   new one** (`\n\n`), as in Notes, and a split between two words drops the space at the break; in the Journal that is a new, stamped entry. Return on a
    heading or an empty line is a plain newline.
 3. **Planner lines.** A line with no marker that *starts* the list, right under the planner
    heading, one of its groups (not Calendar or Reminders) or the hint, becomes a task:
@@ -160,7 +169,8 @@ rewrites the line being left.
    a list (otherwise the last item's lazy continuation), a paragraph under the hint (otherwise
    the hint's paragraph), a list under a paragraph, and a heading under anything. A soft break
    inside a paragraph, a list under a list and text right under a heading stay as typed.
-6. **A paste** keeps at most one blank line where it meets the note.
+6. **A paste** keeps at most one blank line where it meets the note. Spaces left before a line's
+   trailing comments (a deleted token leaves two) collapse to one when the line is left.
 7. **Nothing moves between sections.** A line lands where it was typed; interpretation chooses its
    form, never its place.
 

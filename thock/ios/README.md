@@ -72,7 +72,7 @@ tapping:
 | `-thock-day <offset>` | show another day (`-1` is yesterday) |
 | `-thock-looks <dark\|light\|system>` | set the appearance |
 | `-thock-gate` | ask for Face ID in the practice notebook too |
-| `-thock-type "<keys>"` | with `-thock-open idea` (or another capture sheet): type into the capture editor (`\n` return, `\b` backspace, `{B}` `{I}` `{List}` `{Task}` `{Pick}`) and write the Markdown it would save to the app's `tmp/editor-dump.md`. Without `-thock-open`, or with `-thock-open journal`: type into today's note (V64) through the editor's own key handling (`\h` is Cmd-Left; keys go nowhere while the editor has no keyboard), save, and write the note's file to `tmp/editor-dump.md` |
+| `-thock-type "<keys>"` | with `-thock-open idea` (or another capture sheet): type into the capture editor (`\n` return, `\b` backspace, `{B}` `{I}` `{List}` `{Task}` `{Pick}`) and write the Markdown it would save to the app's `tmp/editor-dump.md`. Without `-thock-open`, or with `-thock-open journal`: type into today's note (V64) through the editor's own key handling (`\h` is Cmd-Left, `\w` selects the line's words from its start, `\u` is the bar's Undo; keys go nowhere while the editor has no keyboard), save, and write the note's file to `tmp/editor-dump.md` |
 | `-thock-tap-end "<line prefix>"` | with `-thock-type` on today's note: place the caret as a tap 30 pt right of that line would (UIKit's closest position to the point) |
 | `-thock-tap-chip "<line prefix>"` | tap that line's reminder chip through the editor's hit test (opens *Reschedule*) |
 | `-thock-at "<line prefix>"` | with `-thock-type` on today's note: put the cursor at the end of the first line starting with the prefix first (otherwise at the end of the person's own text) |

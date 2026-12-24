@@ -135,6 +135,33 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(NoteSyntax.read("- [ ] Plain <!--thock:also-->\n", config: config).lines.first?.chip, nil, "a comment that is not an id is not a reminder")
     }
 
+    func testDeletingAReminderTasksWordsKeepsItATask() throws {
+        let today = VaultDay(year: 2026, month: 12, day: 24)
+        let text = "- [ ] Buy a card (@2026-12-25 09:00) <!--rem:d5c8c0bc3b38-->"
+        let note = "# Day\n\n## Day planner\n\n" + text + "\n"
+        let line = try XCTUnwrap(NoteSyntax.read(note, config: config, day: today, today: today).lines.first { $0.text == text })
+        func delete(_ start: Int, _ end: Int) -> String {
+            let range = NoteInput.clamped(start: start, end: end, in: line)
+            let units = Array(text.utf16)
+            return String(decoding: Array(units[0..<range.start]) + Array(units[range.end...]), as: UTF16.self)
+        }
+        let tokenStart = "- [ ] Buy a card ".utf16.count
+        // A selection whose anchor sat inside the hidden marker, through the
+        // space before the token.
+        XCTAssertEqual(delete(5, tokenStart), "- [ ] (@2026-12-25 09:00) <!--rem:d5c8c0bc3b38-->")
+        XCTAssertEqual(delete(6, tokenStart), "- [ ] (@2026-12-25 09:00) <!--rem:d5c8c0bc3b38-->")
+        XCTAssertNotNil(Blocks.listItem(delete(0, tokenStart)), "from the line's start too: still a task")
+        XCTAssertEqual(NoteInput.clamped(start: 2, end: 4, in: line).start, 2, "a change inside the marker alone is not a words change")
+
+        let emptied = "- [ ] (@2026-12-25 09:00) <!--rem:d5c8c0bc3b38-->"
+        let read = try XCTUnwrap(NoteSyntax.read("# Day\n\n## Day planner\n\n" + emptied + "\n", config: config, day: today, today: today).lines.first { $0.text == emptied })
+        XCTAssertEqual(read.kind, .task(done: false))
+        XCTAssertEqual(read.wordsEnd, 6, "the words end where they start; the token can't take the marker's space")
+        XCTAssertEqual(read.marker.first.map { cut(read, $0) }, "- [ ] ")
+        XCTAssertEqual(NoteInput.typedAtWordsEnd("W", offset: 6, in: read), "W ", "typing into the emptied task keeps a space before the token")
+        XCTAssertEqual(NoteInput.typedAtWordsEnd("W", offset: 6, in: line), "W", "a line whose token already has its space")
+    }
+
     func testTrailingCommentsEndTheWords() throws {
         let calendar = try XCTUnwrap(line("- [x] 10:00"))
         XCTAssertEqual(calendar.wordsEnd, "- [x] 10:00 - 10:30 Standup".utf16.count)
@@ -209,14 +236,14 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(NoteInput.returnKey(line: "3. three", cursor: 8, context: plain), .init(text: "3. three\n4. ", cursor: 12))
         XCTAssertEqual(NoteInput.returnKey(line: "> quoted", cursor: 8, context: plain), .init(text: "> quoted\n> ", cursor: 11))
         XCTAssertEqual(NoteInput.returnKey(line: "- [ ] ", cursor: 6, context: plain), .init(text: "\n", cursor: 1), "return on an empty item ends the list and leaves a blank line")
-        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] Buy milk", cursor: 9, context: plain), .init(text: "- [ ] Buy\n- [ ]  milk", cursor: 16))
+        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] Buy milk", cursor: 9, context: plain), .init(text: "- [ ] Buy\n- [ ] milk", cursor: 16), "the space at the break goes")
         XCTAssertNil(NoteInput.returnKey(line: "## Errands", cursor: 10, context: plain))
         XCTAssertNil(NoteInput.returnKey(line: "", cursor: 0, context: plain))
     }
 
     func testReturnInAParagraphStartsANewOne() {
         XCTAssertEqual(NoteInput.returnKey(line: "Plain words", cursor: 11, context: plain), .init(text: "Plain words\n\n", cursor: 13))
-        XCTAssertEqual(NoteInput.returnKey(line: "Plain words", cursor: 5, context: plain), .init(text: "Plain\n\n words", cursor: 7))
+        XCTAssertEqual(NoteInput.returnKey(line: "Plain words", cursor: 5, context: plain), .init(text: "Plain\n\nwords", cursor: 7))
         XCTAssertEqual(NoteInput.returnKey(line: "_A hint._", cursor: 9, context: plain), .init(text: "_A hint._\n\n", cursor: 11))
     }
 
@@ -242,6 +269,12 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertNil(leave("Words", above: .heading(level: 2)), "text right under a heading is fine")
         XCTAssertNil(leave("Plain words", above: .bullet, blank: true))
         XCTAssertNil(leave("", above: .bullet))
+    }
+
+    func testADeletedTokenLeavesOneSpaceBeforeTheId() {
+        let context = NoteInput.Context(role: .planner, above: .task(done: false))
+        XCTAssertEqual(NoteInput.leave(line: "- [ ] Buy a card  <!--rem:d5c8c0bc3b38-->", context: context), "- [ ] Buy a card <!--rem:d5c8c0bc3b38-->")
+        XCTAssertNil(NoteInput.leave(line: "- [ ] Buy a card <!--rem:d5c8c0bc3b38-->", context: context))
     }
 
     func testPlannerAfterAnEndedListIsProse() {

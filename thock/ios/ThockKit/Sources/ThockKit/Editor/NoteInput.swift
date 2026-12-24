@@ -53,7 +53,12 @@ public enum NoteInput {
         let markerEnd = (Blocks.listItem(line) ?? quote(line)).map { units.count - $0.text.utf16.count } ?? 0
         let cursor = max(cursor, markerEnd)
         let before = String(decoding: units[0..<cursor], as: UTF16.self)
-        let after = String(decoding: units[cursor...], as: UTF16.self)
+        var after = String(decoding: units[cursor...], as: UTF16.self)
+        // A split between two words: the space at the break goes, so the new
+        // line starts with its word.
+        if after.first == " ", let last = before.last, !last.isWhitespace {
+            after.removeFirst()
+        }
         let shaped = context.startsTask ? (planned(before, role: context.role) ?? before) : before
         guard let item = Blocks.listItem(shaped) ?? quote(shaped) else {
             if TextFile.heading(in: shaped) != nil || shaped.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -112,10 +117,27 @@ public enum NoteInput {
             line = task
             changed = true
         }
+        if let tidied = collapsingSpaceBeforeTail(line) {
+            line = tidied
+            changed = true
+        }
         if !context.blankAbove, let above = context.above, needsBlankLine(NoteSyntax.line(line, role: context.role, isHeading: TextFile.heading(in: line) != nil).kind, below: above) {
             return "\n" + line
         }
         return changed ? line : nil
+    }
+
+    /// Spaces left in front of the trailing comments (a deleted reminder
+    /// token leaves two) collapse to one, so the file stays tidy for the
+    /// desk. The comments themselves are untouched.
+    static func collapsingSpaceBeforeTail(_ line: String) -> String? {
+        guard line.hasSuffix("-->"), let open = line.range(of: " <!--", options: .backwards) else { return nil }
+        var start = open.lowerBound
+        while start > line.startIndex, line[line.index(before: start)] == " " {
+            start = line.index(before: start)
+        }
+        guard start < open.lowerBound else { return nil }
+        return String(line[..<start]) + String(line[open.lowerBound...])
     }
 
     /// Whether a line of this kind right under a line of that kind would
@@ -296,6 +318,26 @@ public enum NoteInput {
     public static func joinGap(above: SyntaxLine, words: String, joined: String) -> String {
         guard above.kind.isListItem, let last = words.last, !last.isWhitespace, let first = joined.first, !first.isWhitespace else { return "" }
         return " "
+    }
+
+    /// A change inside one line, kept out of the line's hidden marker: one
+    /// that starts in the marker and runs into the words starts where the
+    /// words do. The marker's own space can't go with a selection of words,
+    /// so a task stays a task (round 6).
+    public static func clamped(start: Int, end: Int, in line: SyntaxLine) -> (start: Int, end: Int) {
+        guard start < line.contentStart, end > line.contentStart else { return (start, end) }
+        return (line.contentStart, end)
+    }
+
+    /// Text typed at the end of a line's words when the reminder token
+    /// follows with no space between (the words were deleted): the space goes
+    /// in with it, so the words never glue to the token.
+    public static func typedAtWordsEnd(_ text: String, offset: Int, in line: SyntaxLine) -> String {
+        guard let wordsEnd = line.wordsEnd, offset == wordsEnd, !text.isEmpty, !text.contains("\n"),
+              !(text.first?.isWhitespace ?? true), line.syntax.contains(where: { $0.start == wordsEnd }),
+              Array(line.text.utf16).indices.contains(wordsEnd), Array(line.text.utf16)[wordsEnd] != 32
+        else { return text }
+        return text + " "
     }
 
     /// Backspace pressed right after a line's marker: the marker goes and the
