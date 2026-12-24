@@ -154,7 +154,9 @@ struct NoticeBar: View {
 }
 
 /// The compose dock is one sentence whose nouns open their capture (V33 §5).
-/// Tapping anywhere else on it opens the plain capture sheet.
+/// Tapping anywhere else on it opens the plain capture sheet. It offers what
+/// the note above does not: the note is where the day is written, so the
+/// dock names no journal (council round 1).
 struct ComposeDock: View {
     @Environment(AppModel.self) private var model
 
@@ -172,11 +174,9 @@ struct ComposeDock: View {
         VStack(spacing: 0) {
             Hairline()
             WordFlow(spacing: 4.5, lineSpacing: 2) {
-                glue("Write an")
+                glue("Capture an")
                 word("idea", then: ",") { model.open(.idea) }
-                glue("a")
-                word("journal") { model.open(.journal) }
-                glue("line, a")
+                glue("save a")
                 word("clip", then: ",", size: 15) { model.open(.clip) }
                 glue("or")
                 word("ask", then: ".", size: 20, accent: true) { model.open(.ask) }
@@ -348,7 +348,7 @@ struct DayHeader: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 4) {
             NoteHeader(eyebrow: eyebrow, title: day.formatted("dddd, MMMM D"))
                 .padding(.horizontal, 22)
             if day == .today() {
@@ -379,13 +379,13 @@ struct NoteHeader: View {
                     .font(Theme.label())
                     .tracking(0.9)
                     .foregroundStyle(Theme.dim)
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(title)
-                        .font(Theme.serif(30, style: .title1))
-                        .foregroundStyle(Theme.ink)
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.dim)
+                // One line when it fits, a little smaller if need be. The
+                // chevron is part of the text, held to the last word by a
+                // no-break space, so a title that still wraps carries it.
+                ViewThatFits(in: .horizontal) {
+                    titleText(size: 30).lineLimit(1)
+                    titleText(size: 26).lineLimit(1)
+                    titleText(size: 30)
                 }
             }
             .contentShape(Rectangle())
@@ -395,6 +395,14 @@ struct NoteHeader: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
         .accessibilityHint("Opens the calendar")
+    }
+
+    private func titleText(size: CGFloat) -> Text {
+        let chevron = Text(Image(systemName: "chevron.down"))
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Theme.dim)
+        return Text("\(Text(title).foregroundStyle(Theme.ink))\u{00A0}\u{00A0}\(chevron)")
+            .font(Theme.serif(size, style: .title1))
     }
 }
 
@@ -497,16 +505,18 @@ struct DayStrip: View {
 }
 
 /// The places that are not the note, in one row under today's title
-/// (V64 §3): each keeps its old words and where it leads.
+/// (V64 §3): a name and one count each, quiet beside the note. The row fades
+/// at the edge when it runs past it.
 struct TodayChips: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let _ = model.revision
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 if let offer = model.session?.checkInOffer() {
-                    Chip(title: "Check-in", value: offer.kind == .tonight ? "How was today?" : "Yesterday?", tone: Theme.amber) {
+                    let value = offer.kind == .tonight ? "tonight" : "yesterday"
+                    Chip(title: "Check-in", value: value, tone: Theme.amber, spoken: offer.kind == .tonight ? "How was today?" : "Yesterday?") {
                         if offer.kind == .missed {
                             model.session?.dismissMissedCheckIn(offer.day)
                         }
@@ -515,22 +525,40 @@ struct TodayChips: View {
                 }
                 EnergyChip()
                 let waiting = model.store?.waitingInboxNotes().count ?? 0
-                Chip(title: "Inbox", value: waiting == 0 ? nil : "\(waiting) waiting", tone: Theme.amber) {
+                Chip(title: "Inbox", value: waiting == 0 ? nil : "\(waiting)", tone: Theme.amber, spoken: waiting == 0 ? nil : "\(waiting) waiting") {
                     model.sheet = .receipts
                 }
-                let backlog = model.session.map { BacklogScreen.counts($0.backlog()) }
-                Chip(title: "Backlog", value: backlog == "empty" ? nil : backlog, tone: Theme.dim) {
+                let backlog = model.session?.backlog()
+                let soon = backlog.map { $0.soon.exists ? $0.soon.openCount : 0 } ?? 0
+                Chip(title: "Backlog", value: soon == 0 ? nil : "\(soon)", tone: Theme.muted,
+                     spoken: backlog.map { BacklogScreen.counts($0) }) {
                     model.openBacklog()
                 }
                 let reminders = model.session.map { session in
-                    RemindersScreen.counts(session.reminderIndex(), today: .today(), dateOnlyAt: session.config.reminders.dateOnlyAt)
+                    let index = session.reminderIndex()
+                    let dateOnlyAt = session.config.reminders.dateOnlyAt
+                    return (
+                        overdue: index.reminders(in: .overdue, today: .today(), dateOnlyAt: dateOnlyAt).count,
+                        due: index.reminders(in: .today, today: .today(), dateOnlyAt: dateOnlyAt).count
+                    )
                 }
-                Chip(title: "Reminders", value: reminders,
-                     tone: reminders?.contains("overdue") == true ? Theme.warn : (reminders == "nothing due" ? Theme.dim : Theme.amber)) {
+                let overdue = reminders?.overdue ?? 0
+                let due = reminders?.due ?? 0
+                Chip(title: "Reminders",
+                     value: overdue > 0 ? "\(overdue) overdue" : (due > 0 ? "\(due)" : nil),
+                     tone: overdue > 0 ? Theme.warn : Theme.amber,
+                     spoken: overdue > 0 || due > 0 ? [overdue > 0 ? "\(overdue) overdue" : nil, due > 0 ? "\(due) today" : nil].compactMap { $0 }.joined(separator: ", ") : "nothing due") {
                     model.openReminders()
                 }
             }
-            .padding(.horizontal, 22)
+            .padding(.horizontal, 16)
+        }
+        .mask {
+            HStack(spacing: 0) {
+                Rectangle()
+                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 28)
+            }
         }
     }
 }
@@ -544,7 +572,7 @@ struct EnergyChip: View {
             TimelineView(.everyMinute) { context in
                 let _ = model.revision
                 if model.session?.openEnergySlot(now: context.date) != nil {
-                    Chip(title: "Energy", value: "How is it?", tone: Theme.amber) {
+                    Chip(title: "Energy", value: "now", tone: Theme.amber, spoken: "How is it?") {
                         model.sheet = .energy
                     }
                 }
@@ -557,28 +585,27 @@ struct Chip: View {
     var title: String
     var value: String?
     var tone: Color
+    /// What VoiceOver says after the title, when the count alone is terse.
+    var spoken: String?
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Text(title.uppercased())
-                    .font(Theme.label(11))
-                    .tracking(0.9)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text(title)
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Theme.muted)
                 if let value {
                     Text(value)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 14, weight: .semibold).monospacedDigit())
                         .foregroundStyle(tone)
                 }
             }
-            .padding(.horizontal, 12)
-            .frame(height: 32)
-            .background(Theme.surface, in: Capsule())
-            .overlay(Capsule().stroke(Theme.rule, lineWidth: 1))
-            .contentShape(Capsule())
+            .padding(.horizontal, 6)
+            .frame(height: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(value.map { "\(title), \($0)" } ?? title)
+        .accessibilityLabel((spoken ?? value).map { "\(title), \($0)" } ?? title)
     }
 }

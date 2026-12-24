@@ -645,8 +645,62 @@ extension EditorInline {
     }
 }
 
-/// The bar above the keyboard: bold, italic, list, task, link. Heading and
-/// quote hide behind a long press, because a capture rarely needs them.
+/// The look both keyboard bars share, the note's and the capture's: 44 pt
+/// icon buttons in rounded groups, with the same glyph for the same action.
+enum BarStyle {
+    static let height: CGFloat = 56
+
+    static func button(_ symbol: String, label: String, action: @escaping () -> Void) -> MenuButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+        configuration.contentInsets = .zero
+        configuration.background.cornerRadius = 10
+        configuration.baseForegroundColor = Theme.mutedUI
+        let button = MenuButton(configuration: configuration, primaryAction: UIAction { _ in action() })
+        button.accessibilityLabel = label
+        button.translatesAutoresizingMaskIntoConstraints = false
+        let width = button.widthAnchor.constraint(equalToConstant: 44)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            width,
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            button.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        return button
+    }
+
+    static func group(_ buttons: [UIView]) -> UIStackView {
+        let group = UIStackView(arrangedSubviews: buttons)
+        group.axis = .horizontal
+        group.spacing = 0
+        group.backgroundColor = Theme.sunkenUI
+        group.layer.cornerRadius = 10
+        group.setContentHuggingPriority(.required, for: .horizontal)
+        return group
+    }
+
+    /// What lights a button that describes the text at the cursor.
+    static func setOn(_ button: UIButton, _ on: Bool) {
+        button.configuration?.background.backgroundColor = on ? Theme.amberSoftUI : .clear
+        button.configuration?.baseForegroundColor = on ? Theme.amberUI : Theme.mutedUI
+        button.accessibilityTraits = on ? [.button, .selected] : .button
+    }
+
+    /// The groups from the leading edge, then the trailing ones pushed right.
+    static func fill(_ stack: UIStackView, leading: [UIView], trailing: [UIView]) {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        leading.forEach { stack.addArrangedSubview($0) }
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        stack.addArrangedSubview(spacer)
+        trailing.forEach { stack.addArrangedSubview($0) }
+    }
+}
+
+/// The bar above the keyboard: task, list, bold, italic, link, in the
+/// note bar's order and glyphs. Heading and quote hide behind a long press,
+/// because a capture rarely needs them.
 final class FormatBar: UIInputView {
     private weak var textView: EditorTextView?
     private weak var coordinator: RichTextEditor.Coordinator?
@@ -659,7 +713,7 @@ final class FormatBar: UIInputView {
     init(textView: EditorTextView, coordinator: RichTextEditor.Coordinator) {
         self.textView = textView
         self.coordinator = coordinator
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 50), inputViewStyle: .keyboard)
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: BarStyle.height), inputViewStyle: .keyboard)
         allowsSelfSizing = false
         backgroundColor = Theme.surfaceUI
 
@@ -669,8 +723,8 @@ final class FormatBar: UIInputView {
         addSubview(rule)
 
         stack.axis = .horizontal
-        stack.distribution = .fillEqually
-        stack.spacing = 6
+        stack.alignment = .center
+        stack.spacing = 10
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
@@ -688,10 +742,9 @@ final class FormatBar: UIInputView {
             rule.leadingAnchor.constraint(equalTo: leadingAnchor),
             rule.trailingAnchor.constraint(equalTo: trailingAnchor),
             rule.heightAnchor.constraint(equalToConstant: 1),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             scroll.topAnchor.constraint(equalTo: topAnchor, constant: 8),
@@ -711,39 +764,41 @@ final class FormatBar: UIInputView {
         fatalError("init(coder:) is not used")
     }
 
-    private func button(_ title: String, font: UIFont, label: String, action: @escaping () -> Void) -> UIButton {
-        var configuration = UIButton.Configuration.plain()
-        configuration.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: font]))
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
-        configuration.background.backgroundColor = Theme.sunkenUI
-        configuration.background.cornerRadius = 9
-        configuration.baseForegroundColor = Theme.mutedUI
-        let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
+    private func button(_ symbol: String, label: String, action: @escaping () -> Void) -> UIButton {
+        let button = BarStyle.button(symbol, label: label) { [weak self] in
             action()
             self?.refresh()
-        })
-        button.accessibilityLabel = label
+        }
         buttons[label] = button
         return button
     }
 
     private func rebuild() {
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
         buttons = [:]
-        let regular = UIFont.systemFont(ofSize: 15, weight: .medium)
         if showingMore {
-            stack.addArrangedSubview(button("Heading", font: Theme.serifUI(16, weight: 600), label: "Heading") { [weak self] in self?.toggleKind(.heading) })
-            stack.addArrangedSubview(button("Quote", font: regular, label: "Quote") { [weak self] in self?.toggleKind(.quote) })
-            stack.addArrangedSubview(button("Back", font: regular, label: "Back to formatting") { [weak self] in
-                self?.showingMore = false
-                self?.rebuild()
-            })
+            BarStyle.fill(stack, leading: [
+                BarStyle.group([
+                    button("number", label: "Heading") { [weak self] in self?.toggleKind(.heading) },
+                    button("text.quote", label: "Quote") { [weak self] in self?.toggleKind(.quote) },
+                ]),
+            ], trailing: [
+                BarStyle.group([button("chevron.backward", label: "Back to formatting") { [weak self] in
+                    self?.showingMore = false
+                    self?.rebuild()
+                }]),
+            ])
         } else {
-            stack.addArrangedSubview(button("B", font: .systemFont(ofSize: 16, weight: .bold), label: "Bold") { [weak self] in self?.textView?.toggle(\.bold) })
-            stack.addArrangedSubview(button("I", font: .italicSystemFont(ofSize: 16), label: "Italic") { [weak self] in self?.textView?.toggle(\.italic) })
-            stack.addArrangedSubview(button("• List", font: regular, label: "List") { [weak self] in self?.toggleKind(.bullet) })
-            stack.addArrangedSubview(button("☐ Task", font: regular, label: "Task") { [weak self] in self?.toggleKind(.task) })
-            stack.addArrangedSubview(button("[[ Link", font: regular, label: "Link to a note") { [weak self] in self?.startLink() })
+            BarStyle.fill(stack, leading: [
+                BarStyle.group([
+                    button("checkmark.square", label: "Task") { [weak self] in self?.toggleKind(.task) },
+                    button("list.bullet", label: "List") { [weak self] in self?.toggleKind(.bullet) },
+                ]),
+                BarStyle.group([
+                    button("bold", label: "Bold") { [weak self] in self?.textView?.toggle(\.bold) },
+                    button("italic", label: "Italic") { [weak self] in self?.textView?.toggle(\.italic) },
+                    button("link", label: "Link to a note") { [weak self] in self?.startLink() },
+                ]),
+            ], trailing: [])
         }
         refresh()
     }
@@ -778,10 +833,7 @@ final class FormatBar: UIInputView {
             "Task": kind == .task || kind == .taskDone, "Heading": kind == .heading, "Quote": kind == .quote,
         ]
         for (label, button) in buttons {
-            let on = active[label] ?? false
-            button.configuration?.background.backgroundColor = on ? Theme.amberSoftUI : Theme.sunkenUI
-            button.configuration?.baseForegroundColor = on ? Theme.amberUI : Theme.mutedUI
-            button.accessibilityTraits = on ? [.button, .selected] : .button
+            BarStyle.setOn(button, active[label] ?? false)
         }
     }
 

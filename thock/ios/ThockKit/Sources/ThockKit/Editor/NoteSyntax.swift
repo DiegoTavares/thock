@@ -114,6 +114,23 @@ public struct SyntaxLine: Equatable, Sendable {
     /// *Tomorrow 09:00*, *from Tue* (V45 §7.1, §10.4).
     public var chip: LineChip?
 
+    /// An open task whose words are all struck (`- [ ] ~~Gym~~`): set
+    /// aside, not done. Drawn apart from a done line, so it doesn't read as
+    /// one whose tick went missing.
+    public var isDropped: Bool {
+        guard kind == .task(done: false) else { return false }
+        let units = Array(text.utf16)
+        let end = min(wordsEnd ?? units.count, units.count)
+        guard contentStart < end else { return false }
+        var struck = false
+        for index in contentStart..<end where units[index] != 32 {
+            if syntax.contains(where: { index >= $0.start && index < $0.end }) { continue }
+            guard spans.contains(where: { $0.style == .strike && index >= $0.range.start && index < $0.range.end }) else { return false }
+            struck = true
+        }
+        return struck
+    }
+
     /// The line as it reads off the cursor, with every hidden character
     /// gone: what VoiceOver says.
     public var visibleText: String {

@@ -41,13 +41,13 @@ queued, so the desk ends with exactly the text the phone shows.
 ```
  TODAY · WEEK 52                                        ···
  Thursday, December 24  ⌄
- [ Inbox 2 ] [ Backlog · 4 ] [ Reminders ] [ Energy ]       <- chips, scroll sideways
+ Inbox 2   Backlog 4   Reminders 1 overdue                  <- chips, fade at the edge
 
  JOURNAL ─────────────────────────────────────────────
  Slept badly, but the morning walk fixed it 🌤️. …
  13:02  Noticed I keep saying yes to things on Thursdays.
 
- DAY PLANNER ─────────────────────────────── 1 of 5 ──
+ DAY PLANNER ───────────────────────── 1 of 5 tasks ──
  ☑ 08:00–08:30  Morning walk 🚶
  ☐ Buy a birthday card for Dad 🎂
  Calendar
@@ -59,8 +59,15 @@ queued, so the desk ends with exactly the text the phone shows.
   the note's lines (round 3).
   The note's title line and front matter are not in the editor and are never written.
 - Health, Energy, Inbox, Backlog and Reminders leave the middle of the note and become one row of
-  chips under the header (today only), each with its old wording and destination.
+  chips under the header (today only), each with its old destination. A chip is a name and one
+  count (*Inbox 2*, *Backlog 4* for Soon, *Reminders 1 overdue*), plain text with no border, so
+  the row is quieter than the note; VoiceOver hears the full wording. The row scrolls sideways and
+  fades at the trailing edge when it runs past it (council round 1).
+- The title stays on one line, a little smaller if it must; if it still wraps, the chevron stays on
+  its last line.
 - The compose dock stays while the keyboard is down; while editing, the keyboard bar replaces it.
+  It offers what the note doesn't: *Capture an idea, save a clip, or ask.* It names no journal,
+  because the note is where the day is written (council round 1).
 
 ## 4. Rendering (`NoteSyntax`, pure, in ThockKit)
 
@@ -71,28 +78,34 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 
 | Source | Rendered |
 | --- | --- |
-| `# x` / `## x` / `### x` | Petrona 22 / the card label (small caps, hairline above) / the group name in its palette colour (`Calendar` blue). `#`s are syntax: shown dim on the active line |
-| `- [ ] x`, `- [x] x` | checkbox in the gutter; `- [ ] ` is a marker; done is dim and struck |
-| time after a checkbox | `Theme.mono(13)` amber, calendar blue under `### Calendar`, dim when done |
+| `# x` / `## x` / `### x` | Petrona 22 / the card label (small caps, hairline above, the muted colour) / the group name in its palette colour (`Calendar` blue). `#`s are syntax: shown dim on the active line |
+| `- [ ] x`, `- [x] x` | checkbox in the gutter; `- [ ] ` is a marker; done is muted and its words struck |
+| `- [ ] ~~x~~` (every word struck, not ticked) | a dash in the box and muted text: set aside, not a done line missing its tick |
+| time after a checkbox | `Theme.mono(13)` amber, calendar blue under `### Calendar`, muted and not struck when done |
 | `- x`, `* x`, `1. x` | bullet or number in the gutter, nested by indent |
 | `> x` | the 2 pt rule in the gutter, muted text |
 | `**b**`, `_i_`, `*i*`, `` `c` ``, `~~s~~` | styled; the delimiters are syntax |
 | `[[note]]`, `[t](url)` | amber or blue link text; brackets and URL are syntax |
 | `**13:02** · ` at the start of a Journal line | dim 13 pt stamp; `**` and ` · ` are markers |
-| a line that is only `_italic_` (the template's hint) | dim italic 15 pt |
+| a line that is only `_italic_` (the template's hint) | muted italic 15 pt |
 | `<!--…-->` the person wrote, anywhere in a line | their text: drawn dim in monospace, never hidden, so what is typed after it stays after it (round 8) |
 | the desk's trailing comments (`<!--rem:…-->`, `<!--gcal:…-->`, `<!--thock:…-->`) | a marker: hidden even on the active line, with the one space before it; the line's words end before it |
 | a reminder's `(@date time)` | syntax, shown dim on the active line so a date can be typed; off it, drawn as its chip (*⏰ Tomorrow 09:00*, amber; overdue in the warning colour), after the last word when it fits on that line, otherwise on a line of its own under the words, measured against the text's final width (placed again whenever it changes). A line that kept its `rem:` id but lost its token shows *which day?*. A tap on the chip opens the reminder sheet, titled *Reschedule* |
 | a desk-kept copy in the day's Reminders | its ` · due · [[note]]` tail hidden, *from Tue* drawn when it was carried |
 | `---`, `___`, `***` | a hairline; nothing when next to an H2, which draws its own (round 8) |
 | blank line | a short gap, full height while the cursor is on it |
-| table, fenced code | monospace on the sunken colour, editable as source |
+| table, fenced code | monospace in one sunken rounded block with 12 pt of padding inside and space around it, editable as source |
 | an agent level-1 section | the amber block with its left rule and "written by Thock" |
 
-**D1. Block markers stay hidden on the active line**, unlike the desk, which reveals them. The
-checkbox, bullet and stamp are drawn in the gutter either way, so revealing `- [ ] ` would only
-push the words sideways under the cursor. A caret that lands inside a marker is moved to its end.
-Headings reveal their `#`s, because the level is otherwise invisible. Inline syntax reveals.
+**D1. The active line shows its source** (council round 1, replacing "markers stay hidden"). The
+paragraph holding the cursor sits on a raised band (the surface colour, past the margins) and
+shows every kind of syntax dim: headings' `#`s, inline marks, a range's spaces, a reminder's
+token, and the block markers too: `- [ ] `, `- `, `1. `, `> ` in small monospace, and a journal
+stamp's `**` and ` · `. A list marker is drawn where the checkbox or bullet was (which is not drawn
+on that line), its first line's indent pulled back by the marker's width, so the words move only
+by what the gutter can't hold (about 9 pt for a task, nothing for a bullet). A tap on the shown
+`[ ]` still ticks. The caret still never rests inside a marker; backspace after it removes it.
+The desk's trailing comments stay hidden.
 
 ## 5. Touch
 
@@ -244,14 +257,20 @@ paragraphs, the cursor stays on the same line by content, and `base` becomes the
 
 ## 9. The keyboard bar
 
-`☐` task / done / plain · `•` bullet (long press: numbered, quote) · `H` plain → `##` → `###` ·
-`🕘` time on a planner task, a stamp in the Journal · `[[` link (the bar shows note names while
-one is open) · `⇥` `⇤` indent by two spaces · `↶` undo · `⌄` dismiss.
+44 pt icon buttons in rounded groups (council round 1), each with an accessibility label:
+
+`☐ • #` (task / done / plain; bullet; plain → `##` → `###`) · `🕘 [[` (time on a planner task or
+the task's line actions, a stamp in the Journal; link, and the bar shows note names while one is
+open) · `⇥` (one control whose menu has *Indent* and *Outdent* by two spaces, shown only on a
+list line); set apart on the right: `↶` undo, `⌄` hide the keyboard.
+
+The capture editor's bar (`RichTextEditor`) has the same look, glyphs and order: `☐ •` ·
+`B I [[`; its heading and quote stay behind a long press.
 
 ## 10. The rest of the review
 
 - *idea* in the dock opens the capture with Inbox chosen.
-- The planner's "n of m" counts its own tasks, not the calendar's.
+- The planner's "n of m tasks" counts its own tasks, not the calendar's.
 - The Backlog draws the same rounded-square checkbox as the day.
 - The capture editor's heading no longer makes the next line bold.
 - Follow-up, not in V64: writing on a future day (*plan tomorrow tonight*). The editor already
@@ -282,7 +301,7 @@ one is open) · `⇥` `⇤` indent by two spaces · `↶` undo · `⌄` dismiss.
 
 ## 12. Decisions
 
-- **D1** block markers stay hidden on the active line (§4).
+- **D1** the active line shows all its source, block markers included, on a raised band (§4).
 - **D2** no new write kinds; every write is checked against the shared applier (§8).
 - **D3** the ten-minute "continue the last entry" rule goes: continuing an entry is a tap on its end.
 - **D4** the template's hint stays in the file and renders dim; typing never replaces it.

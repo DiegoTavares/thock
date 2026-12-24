@@ -87,6 +87,17 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(task.visibleText, "08:00 - 08:30 Morning walk", "read aloud, the range keeps its spaces")
     }
 
+    func testAnOpenTaskWithAllItsWordsStruckIsDropped() {
+        func read(_ text: String) -> SyntaxLine { NoteSyntax.line(text, role: .planner, isHeading: false) }
+        XCTAssertTrue(read("- [ ] ~~Gym~~").isDropped)
+        XCTAssertTrue(read("- [ ] ~~Gym~~ ~~run~~").isDropped)
+        XCTAssertFalse(read("- [x] ~~Gym~~").isDropped, "a done task is done, not dropped")
+        XCTAssertFalse(read("- [ ] ~~Gym~~ instead").isDropped)
+        XCTAssertFalse(read("- [ ] 18:00 ~~Gym~~").isDropped, "the time is not struck")
+        XCTAssertFalse(read("- [ ] ").isDropped)
+        XCTAssertFalse(read("- [ ] Gym").isDropped)
+    }
+
     func testInlineSyntaxIsHiddenNotRemoved() throws {
         let paragraph = try XCTUnwrap(line("Slept"))
         XCTAssertEqual(paragraph.kind, .paragraph)
