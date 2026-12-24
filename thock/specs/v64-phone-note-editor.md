@@ -1,0 +1,205 @@
+# Thock V64 - The day is one document on the phone
+
+**Status:** In progress on `ios-improve` (2026-12-24).
+**Owner:** Diego · **Date:** 2026-12-24
+**Companion docs:** `v33-iphone-companion.md` §5, §8, §9, §14 (the canvas, the editor, the journal,
+the write contract), `v34-vault-sync-api.md` §7, §8 (write kinds and how they apply),
+`v46-phone-edit-in-place.md` (what this replaces on the day and the week), `v10-markdown-conceal.md`
+and `v24-inline-markdown-conceal.md` (the desk's conceal mode, which this mirrors)
+
+---
+
+## 1. Summary
+
+Diego, on the phone app: *"I want it to work similarly to the desk, where the note edits as a file
+and lines get rendered when a line loses focus. Forget all the initial ideas that limit what can
+be edited and try to interpret what the user is typing to decide where it fits."*
+
+The day and the week stop being cards with doors into sheets. The canvas **is** the note file, in
+file order, in one text view whose storage holds the Markdown source character for character.
+Rendering is a styling pass over that source: syntax is hidden, never replaced. Tap anywhere and
+you are typing there, as in Apple Notes. Saving turns the difference between what the editor
+opened and what it holds into the phone's ordinary writes (`replace_line`, `append`,
+`remove_line`, `replace_section`), each one checked by running the shared applier before it is
+queued, so the desk ends with exactly the text the phone shows.
+
+## 2. Goals and non-goals
+
+- One editor for the day and the week: no cards, no "Add a line" rows, no section or journal
+  sheets, no *Edit this line* sheet.
+- Lines the person did not touch round-trip byte for byte. Nothing is reflowed, escaped or
+  re-serialised. What is saved is what was typed.
+- The agent's sections, calendar lines and the desk's reminder copies cannot be changed by
+  accident; everything else the person wrote is text they can edit.
+- No new write kinds and no change to `crates/thock-sync-core`: the contract already has what this
+  needs (§6).
+- Non-goals: the capture, clip, inbox-edit and Ask editors (they keep `RichTextEditor`); tables
+  laid out as grids; numbered-list renumbering; editing front matter on the phone.
+
+## 3. The screen
+
+```
+ TODAY · WEEK 52                                        ···
+ Thursday, December 24  ⌄
+ [ Inbox 2 ] [ Backlog · 4 ] [ Reminders ] [ Energy ]       <- chips, scroll sideways
+
+ JOURNAL ─────────────────────────────────────────────
+ Slept badly, but the morning walk fixed it 🌤️. …
+ 13:02  Noticed I keep saying yes to things on Thursdays.
+
+ DAY PLANNER ─────────────────────────────── 1 of 5 ──
+ ☑ 08:00–08:30  Morning walk 🚶
+ ☐ Buy a birthday card for Dad 🎂
+ Calendar
+ ☑ 10:00–10:30  Standup
+```
+
+- The header (eyebrow, title, chevron to the calendar, `…`) is unchanged and scrolls with the note.
+  The note's title line and front matter are not in the editor and are never written.
+- Health, Energy, Inbox, Backlog and Reminders leave the middle of the note and become one row of
+  chips under the header (today only), each with its old wording and destination.
+- The compose dock stays while the keyboard is down; while editing, the keyboard bar replaces it.
+
+## 4. Rendering (`NoteSyntax`, pure, in ThockKit)
+
+`NoteSyntax.lines(of:context:)` reads each line of the note into a `SyntaxLine`: its kind, the
+section it is in, whether it is protected, and two lists of UTF-16 ranges within the line:
+**syntax** (hidden when the line is not the active one) and **marker** (hidden always; the gutter
+stands for it). The app turns those into attributes; it never parses Markdown itself.
+
+| Source | Rendered |
+| --- | --- |
+| `# x` / `## x` / `### x` | Petrona 22 / the card label (small caps, hairline above) / the group name in its palette colour (`Calendar` blue). `#`s are syntax: shown dim on the active line |
+| `- [ ] x`, `- [x] x` | checkbox in the gutter; `- [ ] ` is a marker; done is dim and struck |
+| time after a checkbox | `Theme.mono(13)` amber, calendar blue under `### Calendar`, dim when done |
+| `- x`, `* x`, `1. x` | bullet or number in the gutter, nested by indent |
+| `> x` | the 2 pt rule in the gutter, muted text |
+| `**b**`, `_i_`, `*i*`, `` `c` ``, `~~s~~` | styled; the delimiters are syntax |
+| `[[note]]`, `[t](url)` | amber or blue link text; brackets and URL are syntax |
+| `**13:02** · ` at the start of a Journal line | dim 13 pt stamp; `**` and ` · ` are markers |
+| a line that is only `_italic_` (the template's hint) | dim italic 15 pt |
+| `<!--…-->` | syntax; on protected lines hidden even when active |
+| `---`, `___`, `***` | nothing (the H2 below draws the hairline) |
+| blank line | a short gap, full height while the cursor is on it |
+| table, fenced code | monospace on the sunken colour, editable as source |
+| an agent level-1 section | the amber block with its left rule and "written by Thock" |
+
+**D1. Block markers stay hidden on the active line**, unlike the desk, which reveals them. The
+checkbox, bullet and stamp are drawn in the gutter either way, so revealing `- [ ] ` would only
+push the words sideways under the cursor. A caret that lands inside a marker is moved to its end.
+Headings reveal their `#`s, because the level is otherwise invisible. Inline syntax reveals.
+
+## 5. Touch
+
+- A tap on text puts the cursor there. A tap on a checkbox (the 44 pt gutter of a task line) ticks
+  without moving the cursor or raising the keyboard. A tap on a time chip opens *Set a time*. A tap
+  on a link in a line that is not active follows it.
+- A long press on a task line adds the row actions to the edit menu: *Set a time…*, *Remind me…* /
+  *Reschedule…*, *Move to Soon*, *Remove* (with the undo toast). A selection adds *Bold* and
+  *Italic*, which wrap it in `**` / `_`.
+- Protected lines (§7) take a tick and nothing else; typing there is refused with a toast, once.
+
+## 6. Interpreting what is typed (`NoteInput`, pure)
+
+Interpretation happens on return, or when the cursor leaves a line the person changed. It only
+rewrites the line being left.
+
+1. **Markdown is already the shortcut.** `# `, `- `, `- [ ] `, `> `, `1. ` typed at the start of a
+   line render as soon as they are complete. `[] ` and `[x] ` become `- [ ] ` / `- [x] `.
+2. **Return continues a list**: `- [ ] ` (also after a done task), `- `, `* `, the next number,
+   `> `, with the same indent. Return on an empty item removes its marker. Backspace at the start
+   of an item's words removes the marker and keeps the words.
+3. **Planner lines.** A line with no marker under the planner heading, or one of its groups other
+   than Calendar and Reminders, becomes a task: `Gym` → `- [ ] Gym`. A leading time is written the
+   way the desk writes it: `18:00 Gym`, `18.00 gym`, `18 gym`, `6pm gym`, `9-10:30 x` →
+   `- [ ] 18:00 Gym` … `- [ ] 09:00 - 10:30 x`. A bare single digit (`3 calls`) is not a time.
+   A typed `- [ ] 18:00 Gym` is left alone. The week's goals do the same without times.
+4. **Journal stamps.** On today's note, the first character typed on a new paragraph of the
+   Journal (an empty line after a blank line, the heading or the hint) is preceded by
+   `**HH:MM** · `. It is ordinary text: backspace right after it removes it. Past days get no
+   stamp; continuation lines and edits get none.
+5. **Nothing moves between sections.** A line lands where it was typed; interpretation chooses its
+   form, never its place.
+
+## 7. What can't be typed into
+
+Computed from the text after every edit by `NoteProtection`, never stored:
+
+- an agent section (`config.isAgentHeading` after the title), from its heading to the next
+  level-1 heading;
+- a calendar line (`<!--gcal:` or under `### Calendar`) and a line of the day's Reminders section;
+- an edit is allowed when every protected run is still present, whole and in order, afterwards,
+  and nothing was added inside or after a protected run that ends the note. Ticks go through the
+  same path as typing, so a tick on a calendar line is allowed by an explicit exception for the
+  checkbox character.
+
+Read-only (Plus ended) makes the whole editor read-only; links still open.
+
+## 8. Saving (`NoteDiff`, pure)
+
+The editor keeps `base` (the file as last saved or merged) and the text it holds. A save happens
+when the cursor leaves a line, 1.5 s after the last keystroke, on keyboard dismissal and on the way
+to the background (the existing `setLeaving` hook). Same text, nothing sent.
+
+1. Diff `base` and the new text by line (`CollectionDifference`), into hunks, sliding a pure
+   insertion so it starts after a non-blank line.
+2. For each hunk, in order, try candidates from the narrowest to the widest:
+   - one line for one line → `replace_line` under the deepest enclosing heading;
+   - lines only inserted → `append` with `after:` the line above (V46's anchor), or plain
+     `append` at the end of a section's body or own lines;
+   - non-blank lines only removed → one `remove_line` each;
+   - otherwise `replace_section` of the deepest heading whose section holds the whole hunk and no
+     new heading at or above its own level, then its parents.
+3. **A candidate is taken only if `SyncCore.apply` on the running text gives exactly the expected
+   text, and `effectPresent` holds afterwards** (so a rebase or a desk re-apply never duplicates
+   it). The applier is the one both ends share through the fixtures, so the desk lands where the
+   phone shows. A hunk no candidate can express (an edit above the first heading of a note with no
+   title) is not saved and the editor says so.
+4. When the note was drawn from its template, `noteFromTemplate` goes first (unchanged).
+
+**D2. No new write kinds.** V33 §14 lets the phone "replace one section's line range after
+confirmation" on a daily note; on the phone the edit itself is the confirmation now, the same
+reading V46 already took for prose sections. `replace_section`'s conflict rule (`kept_both` with
+the marker) is what protects a desk edit made at the same time. Appends, the most common edit,
+never conflict.
+
+### 8.1 A sync while the editor is open
+
+The store's text changes under the editor (a desk edit, a rebase). The editor three-way merges by
+line (`LineMerge`: `base`, its own text, the store's): lines it did not touch take the store's
+text, its own changed lines stay, overlapping changes keep the phone's lines and leave the conflict
+to the write's own rule at the desk. The merged text replaces the storage only in the changed
+paragraphs, the cursor stays on the same line by content, and `base` becomes the store's text.
+
+## 9. The keyboard bar
+
+`☐` task / done / plain · `•` bullet (long press: numbered, quote) · `H` plain → `##` → `###` ·
+`🕘` time on a planner task, a stamp in the Journal · `[[` link (the bar shows note names while
+one is open) · `⇥` `⇤` indent by two spaces · `↶` undo · `⌄` dismiss.
+
+## 10. The rest of the review
+
+- *idea* in the dock opens the capture with Inbox chosen.
+- The planner's "n of m" counts its own tasks, not the calendar's.
+- The Backlog and Reminders draw the same rounded-square checkbox as the day.
+- The emoji gap came from mixing SwiftUI `Text` runs; one attributed run in the text view has none.
+
+## 11. Tests
+
+- `NoteSyntaxTests`: kinds, markers and syntax ranges per line kind; protected runs (agent,
+  calendar, reminders); the journal stamp; the hint.
+- `NoteInputTests`: every rule in §6, including `- [ ] 18:00 Gym` unchanged and `3 calls`.
+- `NoteDiffTests`: each hunk shape gives the expected kinds; applying the writes to `base` gives
+  the new text, byte for byte; a desk edit in another section still merges; a typed heading;
+  an edit in an untitled preamble is refused; `effectPresent` after each write.
+- `LineMergeTests`: disjoint edits merge; the phone wins an overlap.
+- `script/smoke`: `-thock-type` against today's note types a heading then a task (no `**` in the
+  file), `18 gym` under the planner (`- [ ] 18:00 gym`), and a line between two planner lines
+  (lands between them at the practice desk).
+
+## 12. Decisions
+
+- **D1** block markers stay hidden on the active line (§4).
+- **D2** no new write kinds; every write is checked against the shared applier (§8).
+- **D3** the ten-minute "continue the last entry" rule goes: continuing an entry is a tap on its end.
+- **D4** the template's hint stays in the file and renders dim; typing never replaces it.
