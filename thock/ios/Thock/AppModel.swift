@@ -31,17 +31,11 @@ enum Appearance: String, CaseIterable, Identifiable {
 
 enum AppSheet: Identifiable, Equatable {
     case capture(entry: String, preset: CaptureDestination?)
-    /// A day's journal, with the entry at `entry` open, or a new entry when
-    /// it is `nil` (V46 §4.1).
-    case journal(day: VaultDay, entry: Int?)
     case clip
     case ask
     case receipts
     case you
     case calendar
-    /// A run of prose open for editing (V37 §6, V46 §4.5): the line being
-    /// edited, or `nil` for a new paragraph.
-    case section(note: NoteID, section: SectionKey, editing: Int?)
     /// The bedtime check-in for a day (V59 §11.2), on its second step after
     /// the notification's *Nothing unusual*.
     case healthCheckIn(day: VaultDay, stepTwo: Bool)
@@ -53,13 +47,11 @@ enum AppSheet: Identifiable, Equatable {
     var id: String {
         switch self {
         case .capture(let entry, _): return "capture-\(entry)"
-        case .journal: return "journal"
         case .clip: return "clip"
         case .ask: return "ask"
         case .receipts: return "receipts"
         case .you: return "you"
         case .calendar: return "calendar"
-        case .section: return "section"
         case .healthCheckIn: return "health"
         case .energy: return "energy"
         }
@@ -113,6 +105,11 @@ final class AppModel {
         didSet { updateCover() }
     }
     var toast: Toast?
+    /// The day or week editor has the keyboard: the dock steps aside for
+    /// its bar (V64 §3).
+    var isEditingNote = false
+    /// *Set a time* or *Remind me* for a line of the open note.
+    var lineSheet: LineSheet?
     var isUnlocked = false {
         didSet { updateCover() }
     }
@@ -159,7 +156,6 @@ final class AppModel {
     private let secrets = KeychainSecretStore()
     private var observers: [NSObjectProtocol] = []
     private var toastTask: Task<Void, Never>?
-    private var pendingRemoval: (item: PlannerItem, note: NoteID)?
     private var pendingBacklogRemoval: BacklogTask?
     private var pendingInboxGesture: (path: String, gesture: InboxGesture)?
     private var isAuthenticating = false
@@ -172,8 +168,7 @@ final class AppModel {
     /// so leaving the app loses nothing (V46 §5.3).
     @ObservationIgnored private var leaving: (() -> LiveEditor)?
     @ObservationIgnored private var leavingOwner: UUID?
-    /// What a restored editor starts from, taken once by the sheet.
-    @ObservationIgnored private var restoredCursor: Int?
+    /// What a restored capture starts from, taken once by the sheet.
     @ObservationIgnored private var restoredDraft: ResumePoint.Draft?
     /// The address iOS gave this launch for the service's silent push, kept
     /// so a connection made later carries it.
@@ -974,6 +969,7 @@ final class AppModel {
     }
 
     func wentToBackground() {
+        saveEditors()
         commitPendingRemoval()
         saveResumePoint(leaving?())
         isUnlocked = false
@@ -1016,7 +1012,101 @@ final class AppModel {
     /// few minutes ago (a thought typed in two bursts stays one thought),
     /// otherwise a new one.
     func openJournal() {
-        sheet = .journal(day: .today(), entry: session?.journalEntryToContinue()?.line)
+        sheet = nil
+        goToToday()
+        pendingJournal = true
+        DispatchQueue.main.async { [weak self] in self?.startPendingJournal() }
+    }
+
+    // MARK: The note editor (V64)
+
+    /// The day and week editors on screen, weakly: the pager makes and drops
+    /// them as pages come and go.
+    @ObservationIgnored private var editors: [WeakEditor] = []
+    @ObservationIgnored private var pendingJournal = false
+    #if DEBUG
+    @ObservationIgnored private var typedLaunchScript = false
+    #endif
+
+    struct WeakEditor {
+        weak var controller: NoteEditorController?
+    }
+
+    func register(_ controller: NoteEditorController) {
+        editors.removeAll { $0.controller == nil || $0.controller === controller }
+        editors.append(WeakEditor(controller: controller))
+        DispatchQueue.main.async { [weak self] in
+            self?.startPendingJournal()
+            #if DEBUG
+            self?.typeLaunchScript()
+            #endif
+        }
+    }
+
+    func unregister(_ controller: NoteEditorController) {
+        editors.removeAll { $0.controller == nil || $0.controller === controller }
+    }
+
+    private func editor(for note: NoteID) -> NoteEditorController? {
+        editors.last { $0.controller?.note == note }?.controller
+    }
+
+    /// Writes what every open editor holds, on the way out.
+    func saveEditors() {
+        for editor in editors {
+            editor.controller?.save()
+        }
+    }
+
+    private func startPendingJournal() {
+        guard pendingJournal, isUnlocked, let editor = editor(for: .day(.today())) else { return }
+        pendingJournal = false
+        editor.startJournalEntry()
+        #if DEBUG
+        typeLaunchScript()
+        #endif
+    }
+
+    #if DEBUG
+    /// `-thock-type "<keys>"` without `-thock-open` (or with `journal`)
+    /// types into today's note; `-thock-at "<line prefix>"` puts the cursor
+    /// at the end of that line first.
+    private func typeLaunchScript() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard !typedLaunchScript, let index = arguments.firstIndex(of: "-thock-type"), index + 1 < arguments.count else { return }
+        let opens = arguments.firstIndex(of: "-thock-open").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+        guard opens == nil || opens == "journal", !pendingJournal, isUnlocked, let editor = editor(for: .day(.today())) else { return }
+        // The journal's entry point puts the cursor first; typing waits for it.
+        if opens == "journal", !editor.textView.isFirstResponder { return }
+        typedLaunchScript = true
+        if opens == nil {
+            let at = arguments.firstIndex(of: "-thock-at").flatMap { arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil }
+            editor.focus(atLineStartingWith: at)
+        }
+        editor.type(arguments[index + 1])
+    }
+    #endif
+
+    /// A link tapped in a note: a day, a week or the backlog opens here, a
+    /// web page in Safari, anything else at the desk.
+    func follow(_ target: LinkTarget) {
+        switch target {
+        case .web(let address):
+            if let url = URL(string: address) { UIApplication.shared.open(url) }
+        case .note(let name):
+            guard let config = session?.config else { return }
+            let path = name.hasSuffix(".md") ? name : name + ".md"
+            let candidates = [path, config.daily.dir.isEmpty ? path : config.daily.dir + "/" + path, config.weekly.dir.isEmpty ? path : config.weekly.dir + "/" + path]
+            if let day = candidates.lazy.compactMap(config.day(ofDailyPath:)).first {
+                go(to: day)
+            } else if let week = candidates.lazy.compactMap(config.week(ofWeeklyPath:)).first {
+                go(to: week)
+            } else if path == config.backlogFile {
+                openBacklog()
+            } else {
+                show("[[\(name)]] opens at the desk.", action: "")
+            }
+        }
     }
 
     // MARK: Coming back (V46 §5)
@@ -1038,11 +1128,6 @@ final class AppModel {
         leavingOwner = nil
     }
 
-    func takeRestoredCursor() -> Int? {
-        defer { restoredCursor = nil }
-        return restoredCursor
-    }
-
     func takeRestoredDraft() -> ResumePoint.Draft? {
         defer { restoredDraft = nil }
         return restoredDraft
@@ -1062,14 +1147,6 @@ final class AppModel {
         }
         var point = ResumePoint(canvas: canvas, cursor: editor?.cursor, leftOn: .today())
         switch sheet {
-        case .journal(let day, _)?:
-            let heading = session?.view(day)?.journal.heading
-            let entry = editor?.line.flatMap { line in heading.flatMap { session?.lineKey(line: line, heading: $0, note: .day(day)) } }
-            point.sheet = .journal(day: day, entry: entry)
-        case .section(let note, let key, _)?:
-            let heading = session?.view(note)?.section(key)?.heading
-            let editing = editor?.line.flatMap { line in heading.flatMap { session?.lineKey(line: line, heading: $0, note: note) } }
-            point.sheet = .section(note: note, section: key, editing: editing)
         case .capture(let entry, let preset)?:
             point.sheet = .capture(entry: entry, preset: preset)
             point.draft = editor?.draft
@@ -1134,31 +1211,8 @@ final class AppModel {
         case .reminders:
             showingReminders = true
         }
-        var changed = false
         var target: AppSheet?
         switch point.sheet {
-        case .journal(let day, let key)?:
-            var line: Int?
-            if let key, let heading = session?.view(day)?.journal.heading {
-                line = session?.line(for: key, heading: heading, note: .day(day))
-                changed = line == nil
-            }
-            target = .journal(day: day, entry: line)
-        case .section(let note, let key, let editing)?:
-            guard let section = session?.view(note)?.section(key) else {
-                sheet = nil
-                show("That part of the note changed at the desk.")
-                return
-            }
-            var line: Int?
-            if let editing {
-                line = session?.line(for: editing, heading: section.heading, note: note)
-                if let found = line, !section.editable.contains(found) {
-                    line = nil
-                }
-                changed = line == nil
-            }
-            target = .section(note: note, section: key, editing: line)
         case .capture(let entry, let preset)?: target = .capture(entry: entry, preset: preset)
         case .clip?: target = .clip
         case .ask?: target = .ask
@@ -1171,14 +1225,9 @@ final class AppModel {
         // state; only one presented again starts from the saved one.
         let presentsAgain = target != nil && sheet?.id != target?.id
         switch target {
-        case .journal?, .section?:
-            restoredCursor = presentsAgain && !changed ? point.cursor : nil
-            restoredDraft = nil
         case .capture?, .clip?:
-            restoredCursor = nil
             restoredDraft = presentsAgain ? point.draft : nil
         default:
-            restoredCursor = nil
             restoredDraft = nil
         }
         if target != sheet {
@@ -1188,9 +1237,6 @@ final class AppModel {
         // What the smoke script checks came back (script/smoke).
         try? String(describing: target).write(toFile: NSTemporaryDirectory() + "resume-dump.txt", atomically: true, encoding: .utf8)
         #endif
-        if changed {
-            show("That line changed at the desk.")
-        }
     }
 
     /// The privacy cover (V46 §5.4): over everything, sheets included, while
@@ -1750,7 +1796,10 @@ final class AppModel {
     }
 
     func chip(for entry: String) -> CaptureDestination {
-        CaptureDestination.remembered(ThockEnvironment.defaults.string(forKey: "chip.\(entry)"))
+        let stored = ThockEnvironment.defaults.string(forKey: "chip.\(entry)")
+        // An idea goes where ideas wait until the person picks otherwise.
+        if stored == nil, entry == "idea" { return .inbox }
+        return CaptureDestination.remembered(stored)
     }
 
     /// A reminder capture keeps the previous chip, so the next capture opens
@@ -1786,28 +1835,7 @@ final class AppModel {
         }
     }
 
-    /// Removal is the one destructive move, so it waits a few seconds for an
-    /// undo before it is written.
-    func remove(_ item: PlannerItem, note: NoteID) {
-        commitPendingRemoval()
-        pendingRemoval = (item, note)
-        revision += 1
-        show("Line removed") { [weak self] in
-            self?.pendingRemoval = nil
-            self?.revision += 1
-            withAnimation(.snappy) { self?.toast = nil }
-        }
-    }
-
-    func isBeingRemoved(_ item: PlannerItem, note: NoteID) -> Bool {
-        pendingRemoval?.item == item && pendingRemoval?.note == note
-    }
-
     func commitPendingRemoval() {
-        if let removal = pendingRemoval {
-            pendingRemoval = nil
-            perform { try $0.remove(removal.item, note: removal.note) }
-        }
         if let task = pendingBacklogRemoval {
             pendingBacklogRemoval = nil
             perform { try $0.removeBacklog(task) }

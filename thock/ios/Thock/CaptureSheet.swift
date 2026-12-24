@@ -45,7 +45,7 @@ struct CaptureSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SheetHeader(leading: "Cancel", title: "New capture", trailing: "Done", trailingEnabled: !isEmpty) {
+            SheetHeader(leading: "Cancel", title: entry == "idea" ? "New idea" : "New capture", trailing: "Done", trailingEnabled: !isEmpty) {
                 finished = true
                 dismiss()
             } onTrailing: {

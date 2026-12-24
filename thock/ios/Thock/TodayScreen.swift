@@ -56,11 +56,27 @@ struct TodayScreen: View {
                         UIApplication.shared.open(url)
                     }
                 }
-            } else {
+            } else if !model.isEditingNote {
                 ComposeDock()
             }
         }
         .background(Theme.ground)
+        .sheet(item: $model.lineSheet) { sheet in
+            Group {
+                switch sheet.kind {
+                case .time:
+                    SetTimeSheet(item: sheet.item, note: sheet.note)
+                case .remind:
+                    RemindMeSheet(subject: Inline.plainText(sheet.item.label), initial: sheet.item.reminder?.due) { due in
+                        model.remindMe(sheet.item, note: sheet.note, due: due)
+                    }
+                }
+            }
+            .presentationDetents([.height(360)])
+            .presentationBackground(Theme.surface)
+            .presentationCornerRadius(26)
+            .preferredColorScheme(model.appearance.scheme)
+        }
     }
 }
 
@@ -278,12 +294,42 @@ struct WordFlow: Layout {
     }
 }
 
-/// One day: the header and a card per section.
+/// One day: its note as one document under the header (V64).
 struct DayCanvas: View {
     @Environment(AppModel.self) private var model
     var day: VaultDay
 
-    private var isToday: Bool { day == .today() }
+    /// A day before the oldest note the phone holds is one sync has not
+    /// brought down yet, not one that was never written (V37 §11 #7).
+    private var emptyText: String {
+        if let oldest = model.session?.oldestDay(), day < oldest { return "Not on this phone yet." }
+        return "No note for this day."
+    }
+
+    var body: some View {
+        let _ = model.revision
+        if model.session?.editorText(.day(day)) != nil {
+            NoteEditorView(note: .day(day), header: DayHeader(day: day))
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    DayHeader(day: day)
+                    Hairline()
+                    Text(emptyText)
+                        .font(.system(size: 16))
+                        .foregroundStyle(Theme.dim)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 28)
+            }
+        }
+    }
+}
+
+/// The day's eyebrow and title, and on today the chips to the places that
+/// are not the note (V64 §3).
+struct DayHeader: View {
+    var day: VaultDay
 
     private var eyebrow: String {
         let offset = VaultDay.today().days(until: day)
@@ -297,59 +343,16 @@ struct DayCanvas: View {
         return "\(name) · week \(day.isoWeek)"
     }
 
-    /// A day before the oldest note the phone holds is one sync has not
-    /// brought down yet, not one that was never written (V37 §11 #7).
-    private var emptyText: String {
-        if isToday { return "Nothing written today yet." }
-        if let oldest = model.session?.oldestDay(), day < oldest { return "Not on this phone yet." }
-        return "No note for this day."
-    }
-
     var body: some View {
-        let _ = model.revision
-        let view = model.session?.view(day)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                NoteHeader(eyebrow: eyebrow, title: day.formatted("dddd, MMMM D"))
-
-                if let view {
-                    let inboxAfter = view.cards.last { $0.kind == .planner || $0.kind == .journal }?.id
-                    ForEach(view.cards) { card in
-                        CardView(card: card, view: view, note: .day(day))
-                        if isToday, card.id == inboxAfter {
-                            HealthRowOnToday()
-                            EnergyRowOnToday()
-                            InboxRow()
-                            BacklogRowOnToday()
-                            RemindersRowOnToday()
-                        }
-                    }
-                    if isToday, inboxAfter == nil {
-                        HealthRowOnToday()
-                        EnergyRowOnToday()
-                        InboxRow()
-                        BacklogRowOnToday()
-                        RemindersRowOnToday()
-                    }
-                } else {
-                    Hairline()
-                    Text(emptyText)
-                        .font(.system(size: 16))
-                        .foregroundStyle(Theme.dim)
-                    if isToday {
-                        HealthRowOnToday()
-                        EnergyRowOnToday()
-                        InboxRow()
-                        BacklogRowOnToday()
-                        RemindersRowOnToday()
-                    }
-                }
+        VStack(alignment: .leading, spacing: 14) {
+            NoteHeader(eyebrow: eyebrow, title: day.formatted("dddd, MMMM D"))
+                .padding(.horizontal, 22)
+            if day == .today() {
+                TodayChips()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 22)
-            .padding(.bottom, 28)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -388,10 +391,33 @@ struct NoteHeader: View {
     }
 }
 
-/// One week: the header, the day strip, and a card per section of the
-/// weekly note (V37 §5).
+/// One week: the header, the day strip, and the weekly note as one
+/// document (V37 §5, V64).
 struct WeekCanvas: View {
     @Environment(AppModel.self) private var model
+    var week: VaultWeek
+
+    var body: some View {
+        let _ = model.revision
+        if model.session?.editorText(.week(week)) != nil {
+            NoteEditorView(note: .week(week), header: WeekHeader(week: week))
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    WeekHeader(week: week)
+                    Hairline().padding(.horizontal, 22)
+                    Text("No note for this week.")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Theme.dim)
+                        .padding(.horizontal, 22)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+}
+
+struct WeekHeader: View {
     var week: VaultWeek
 
     private var eyebrow: String {
@@ -412,28 +438,13 @@ struct WeekCanvas: View {
     }
 
     var body: some View {
-        let _ = model.revision
-        let view = model.session?.view(.week(week))
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                NoteHeader(eyebrow: eyebrow, title: "Week \(week.week)")
-                DayStrip(week: week)
-                if let view {
-                    ForEach(view.cards) { card in
-                        CardView(card: card, view: view, note: .week(week))
-                    }
-                } else {
-                    Hairline()
-                    Text("No note for this week.")
-                        .font(.system(size: 16))
-                        .foregroundStyle(Theme.dim)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 22)
-            .padding(.bottom, 28)
+        VStack(alignment: .leading, spacing: 14) {
+            NoteHeader(eyebrow: eyebrow, title: "Week \(week.week)")
+            DayStrip(week: week)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .padding(.horizontal, 22)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -475,38 +486,89 @@ struct DayStrip: View {
     }
 }
 
-/// The Inbox row: how many captures wait for the desk, and the way into the
-/// feed with their receipts.
-struct InboxRow: View {
+/// The places that are not the note, in one row under today's title
+/// (V64 §3): each keeps its old words and where it leads.
+struct TodayChips: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         let _ = model.revision
-        let waiting = model.store?.waitingInboxNotes().count ?? 0
-        Button {
-            model.sheet = .receipts
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Hairline()
-                HStack(alignment: .firstTextBaseline) {
-                    Text("INBOX")
-                        .font(Theme.label())
-                        .tracking(1.1)
-                        .foregroundStyle(Theme.dim)
-                    Spacer()
-                    Text(waiting == 0 ? "nothing waiting" : "\(waiting) waiting for the desk")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(waiting == 0 ? Theme.dim : Theme.amber)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.dim)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if let offer = model.session?.checkInOffer() {
+                    Chip(title: "Check-in", value: offer.kind == .tonight ? "How was today?" : "Yesterday?", tone: Theme.amber) {
+                        if offer.kind == .missed {
+                            model.session?.dismissMissedCheckIn(offer.day)
+                        }
+                        model.openCheckIn(day: offer.day)
+                    }
                 }
-                .padding(.top, 10)
-                .padding(.bottom, 2)
+                EnergyChip()
+                let waiting = model.store?.waitingInboxNotes().count ?? 0
+                Chip(title: "Inbox", value: waiting == 0 ? nil : "\(waiting) waiting", tone: Theme.amber) {
+                    model.sheet = .receipts
+                }
+                let backlog = model.session.map { BacklogScreen.counts($0.backlog()) }
+                Chip(title: "Backlog", value: backlog == "empty" ? nil : backlog, tone: Theme.dim) {
+                    model.openBacklog()
+                }
+                let reminders = model.session.map { session in
+                    RemindersScreen.counts(session.reminderIndex(), today: .today(), dateOnlyAt: session.config.reminders.dateOnlyAt)
+                }
+                Chip(title: "Reminders", value: reminders == "nothing due" ? nil : reminders,
+                     tone: reminders?.contains("overdue") == true ? Theme.warn : Theme.amber) {
+                    model.openReminders()
+                }
             }
-            .contentShape(Rectangle())
+            .padding(.horizontal, 22)
+        }
+    }
+}
+
+/// While an energy slot is open (V63 §10), the way to the five levels.
+struct EnergyChip: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        if model.session?.energyAlerts().isEmpty == false {
+            TimelineView(.everyMinute) { context in
+                let _ = model.revision
+                if model.session?.openEnergySlot(now: context.date) != nil {
+                    Chip(title: "Energy", value: "How is it?", tone: Theme.amber) {
+                        model.sheet = .energy
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Chip: View {
+    var title: String
+    var value: String?
+    var tone: Color
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title.uppercased())
+                    .font(Theme.label(11))
+                    .tracking(0.9)
+                    .foregroundStyle(Theme.muted)
+                if let value {
+                    Text(value)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(tone)
+                }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+            .background(Theme.surface, in: Capsule())
+            .overlay(Capsule().stroke(Theme.rule, lineWidth: 1))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(waiting == 0 ? "Inbox, nothing waiting" : "Inbox, \(waiting) waiting for the desk")
+        .accessibilityLabel(value.map { "\(title), \($0)" } ?? title)
     }
 }

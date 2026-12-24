@@ -919,38 +919,3 @@ struct RemindMeSheet: View {
         .accessibilityLabel("\(title), \(detail)")
     }
 }
-
-struct EditLineSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    var item: PlannerItem
-    var note: NoteID
-
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SheetHeader(leading: "Cancel", title: "Edit this line", trailing: "Done", trailingEnabled: !text.trimmingCharacters(in: .whitespaces).isEmpty) {
-                dismiss()
-            } onTrailing: {
-                model.perform { try $0.editText(item, text: text, note: note) }
-                dismiss()
-            }
-            TextField("The line", text: $text, axis: .vertical)
-                .font(.system(size: 19))
-                .foregroundStyle(Theme.ink)
-                .lineLimit(1...4)
-                .focused($focused)
-            Text("Its checkbox and time stay as they are.")
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.dim)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20)
-        .onAppear {
-            text = TaskLineParts(item.raw)?.text ?? item.label
-            focused = true
-        }
-    }
-}

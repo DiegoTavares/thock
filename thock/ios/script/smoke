@@ -13,8 +13,10 @@
 #      `reminders.md` and the backlog with a token and an id, and Done ticks
 #      the reminder;
 #   4. text typed into the capture editor is saved as the expected Markdown;
-#   5. a journal entry typed, then left for another app, is written on the
-#      way out and open again, on that entry, when the app comes back;
+#   5. text typed into today's note (a heading and a task, a loose time
+#      under the planner, a line between two planner lines, a journal entry
+#      from the dock) lands in the note's file as Markdown on the phone and
+#      at the practice desk;
 #   6. the watch's requests (captures to today, the inbox and a reminder, and
 #      a tick), fed through the link's decoder and each sent twice, land once
 #      on the phone and at the practice desk;
@@ -154,14 +156,6 @@ watch_requests_saved() {
 # no watch, so a DEBUG build writes it out when a watch script runs.
 watch_snapshot_has() {
     grep -qF -- "$1" "$(xcrun simctl get_app_container "$udid" "$bundle" data)/tmp/watch-snapshot.json"
-}
-
-resume_kept() {
-    grep -q '"journal"' "$(shared_container)/resume.json"
-}
-
-resume_restored() {
-    grep -q 'journal(day: .*entry: Optional(' "$(xcrun simctl get_app_container "$udid" "$bundle" data)/tmp/resume-dump.txt"
 }
 
 IFS=$'\t' read -r udid name < <(pick_simulator) || fail "could not pick a simulator"
@@ -323,18 +317,54 @@ dump="$(cat "$(xcrun simctl get_app_container "$udid" "$bundle" data)/tmp/editor
 expected=$'Plain **bold** end\n\n- [ ] a task'
 [[ "$dump" == "$expected" ]] || fail "the editor wrote:"$'\n'"$dump"$'\n'"expected:"$'\n'"$expected"
 
-step "coming back: the journal where it was left"
-xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
-rm -f "$(xcrun simctl get_app_container "$udid" "$bundle" data)/tmp/editor-dump.md"
-xcrun simctl launch "$udid" "$bundle" -thock-open journal -thock-type "$token resumed" >/dev/null
-wait_for "the journal editor typed into" dump_exists
-# Another app in front sends Thock to the background, as the home gesture does.
-xcrun simctl launch "$udid" com.apple.Preferences >/dev/null
-wait_for "the entry written on the way out" store_has "$token resumed"
-wait_for "where the app was left" resume_kept
-xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
-xcrun simctl launch "$udid" "$bundle" >/dev/null
-wait_for "the journal open again on that entry" resume_restored
+# The day as one document (V64): each run types into today's note through
+# the editor's own delegate path, then saves and dumps the note's file.
+type_into_today() {
+    xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
+    rm -f "$(xcrun simctl get_app_container "$udid" "$bundle" data)/tmp/editor-dump.md"
+    xcrun simctl launch "$udid" "$bundle" "$@" >/dev/null
+    wait_for "the note editor typed into" dump_exists
+}
+
+# Whether the practice desk's copy of today's note has these lines in a row.
+desk_lines() {
+    python3 - "$(shared_container)/practice-desk.json" "daily/$today.md" "$@" <<'PY'
+import json, sys
+desk, path, *wanted = sys.argv[1:]
+def find(value):
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            if key == path and isinstance(inner, str):
+                yield inner
+            yield from find(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from find(inner)
+lines = [text.split("\n") for text in find(json.load(open(desk)))]
+ok = any(any(text[i:i + len(wanted)] == wanted for i in range(len(text))) for text in lines)
+sys.exit(0 if ok else 1)
+PY
+}
+
+step "note editor: a heading then a task"
+type_into_today -thock-at '> "The days' -thock-type "\\n\\n## $token Errands\\n- [ ] Pay the rent"
+wait_for "the heading in today's note" file_has "daily/$today.md" "## $token Errands"
+file_has "daily/$today.md" "- [ ] Pay the rent" || fail "the task after the heading was not written"
+! file_has "daily/$today.md" "**Pay the rent" || fail "the heading's bold leaked into the task"
+wait_for "the heading and the task at the practice desk" desk_lines "## $token Errands" "- [ ] Pay the rent"
+
+step "note editor: a loose time under the planner"
+type_into_today -thock-at "- [ ] Read 20 pages" -thock-type "\\n18 gym $token"
+wait_for "the planner line in today's note" file_has "daily/$today.md" "- [ ] 18:00 gym $token"
+
+step "note editor: a line between two planner lines"
+type_into_today -thock-at "- [ ] 15:00 - 15:30 Call the dentist" -thock-type "\\nCall Mum $token"
+wait_for "the line between the two at the practice desk" desk_lines "- [ ] 15:00 - 15:30 Call the dentist ☎️" "- [ ] Call Mum $token"
+
+step "note editor: a journal entry from the dock"
+type_into_today -thock-open journal -thock-type "$token resumed"
+wait_for "the stamped entry in today's note" file_has "daily/$today.md" "** · $token resumed"
+wait_for "the entry at the practice desk" desk_has "$token resumed"
 
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 step "passed"

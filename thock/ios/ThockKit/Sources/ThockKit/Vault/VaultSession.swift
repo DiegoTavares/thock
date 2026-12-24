@@ -61,6 +61,26 @@ public struct VaultSession: Sendable {
         return NoteView(text: seed, config: config, kind: note.kind, day: note.day)
     }
 
+    /// The text the day or week editor opens (V64): the note as the phone
+    /// holds it, or today's (or any week's) template when there is none yet.
+    public func editorText(_ note: NoteID, now: Date = Date()) -> String? {
+        if let text = store.content(config.path(note)) { return text }
+        if case .day(let day) = note, day != today(now: now) { return nil }
+        return store.seedText(writes(now: now).seed(for: note))
+    }
+
+    /// Saves what the editor holds (V64 §8): the writes that turn `base`, the
+    /// text it opened with or last saved, into `text`. The note is created
+    /// from its template first when it was only drawn from it.
+    @discardableResult
+    public func saveNote(_ note: NoteID, base: String, text: String, now: Date = Date()) throws -> NoteDiff.Plan {
+        let builder = writes(now: now)
+        let path = config.path(note)
+        let plan = NoteDiff.plan(base: base, current: text) { builder.document($0, path: path) }
+        try record(plan.writes.map { PlannedWrite(document: $0) }, on: note, now: now)
+        return plan
+    }
+
     // MARK: The calendar
 
     /// The days of a month that have a note, read from the phone's copy.
@@ -190,8 +210,6 @@ public struct VaultSession: Sendable {
         return true
     }
 
-    static let journalKey = "journal.last"
-
     /// Appends a timestamped entry to today's Journal. Returns false when
     /// there was nothing to write.
     @discardableResult
@@ -199,30 +217,7 @@ public struct VaultSession: Sendable {
         let builder = writes(now: now)
         guard let view = view(builder.today, now: now), let write = builder.journalAppend(blocks: blocks, journal: view.journal) else { return false }
         try record([write])
-        store.setMeta(Self.journalKey, "\(now.timeIntervalSince1970)|\(builder.today.iso)|\(builder.clock)")
         return true
-    }
-
-    public func journalReplace(entry: JournalEntry, newText: String, day: VaultDay, now: Date = Date()) throws {
-        guard let note = noteText(day) else { return }
-        let view = NoteView(text: note, config: config)
-        guard let write = writes(now: now).journalReplace(entry: entry, newText: newText, day: day, note: note, journal: view.journal) else { return }
-        try record([write])
-        if let last = store.meta(Self.journalKey)?.split(separator: "|"), last.count == 3, String(last[2]) == entry.time {
-            store.setMeta(Self.journalKey, "\(now.timeIntervalSince1970)|\(day.iso)|\(last[2])")
-        }
-    }
-
-    /// The phone's own last entry, when it was written less than ten minutes
-    /// ago: opening the journal again continues that paragraph instead of
-    /// starting a new timestamp (V33 §9).
-    public func journalEntryToContinue(now: Date = Date()) -> JournalEntry? {
-        guard let parts = store.meta(Self.journalKey)?.split(separator: "|"), parts.count == 3,
-              let at = Double(parts[0]), now.timeIntervalSince1970 - at < 600, now.timeIntervalSince1970 >= at
-        else { return nil }
-        let today = today(now: now)
-        guard String(parts[1]) == today.iso, let view = view(today, now: now) else { return nil }
-        return view.journal.written.last { $0.time == String(parts[2]) }
     }
 
     private func planner(_ note: NoteID) -> Planner? {
@@ -255,33 +250,6 @@ public struct VaultSession: Sendable {
     public func addLine(_ text: String, group: PlannerGroup?, note: NoteID) throws {
         guard let planner = planner(note), let write = writes().addLine(text, group: group, planner: planner, note: note, noteText: noteText(note)) else { return }
         try record([write])
-    }
-
-    /// Replaces one block of a run of prose (V37 §6, §8; V46 §4.5) with the
-    /// editor's lines. Returns false when there was nothing to change.
-    @discardableResult
-    public func replaceParagraph(_ block: Block, in section: EditableSection, with newText: String, note: NoteID, now: Date = Date()) throws -> Bool {
-        guard let text = noteText(note) else { return false }
-        guard let write = writes(now: now).replaceParagraph(block, with: newText, heading: section.heading, note: note, text: text) else { return false }
-        try record([write])
-        return true
-    }
-
-    /// Adds a paragraph where the section takes new text, creating the note
-    /// from its template when the section was only drawn from it. Returns
-    /// false when there was nothing to write.
-    @discardableResult
-    public func appendParagraph(blocks: [Block], to section: EditableSection, note: NoteID, now: Date = Date()) throws -> Bool {
-        guard let write = writes(now: now).appendParagraph(blocks: blocks, heading: section.heading, placement: section.placement, note: note) else { return false }
-        try record([write])
-        return true
-    }
-
-    /// The last block a tap could replace in a section: where a paragraph
-    /// just appended to it is found again, so the editor can keep it open.
-    public func lastEditableLine(in key: SectionKey, note: NoteID) -> Int? {
-        guard let section = view(note)?.section(key) else { return nil }
-        return section.blocks.last { section.isEditable($0) }?.line
     }
 
     /// The next lines of today's plan that are still open, for the widgets.

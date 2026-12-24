@@ -1,18 +1,5 @@
 import Foundation
 
-/// A line found again by what it says, not where it sits (V46 §5.1): its
-/// hash, and which of the lines with that hash under its heading it is.
-/// The same identity a `replace_line` names its target by.
-public struct LineKey: Codable, Equatable, Sendable {
-    public var hash: String
-    public var ordinal: Int
-
-    public init(hash: String, ordinal: Int) {
-        self.hash = hash
-        self.ordinal = ordinal
-    }
-}
-
 /// Where the person was when they left the app (V46 §5): the canvas, the
 /// sheet over it, the line open in its editor, and what a capture held. It
 /// is restored on the way back unless it is home.
@@ -25,8 +12,6 @@ public struct ResumePoint: Codable, Equatable, Sendable {
     }
 
     public enum Sheet: Codable, Equatable, Sendable {
-        case journal(day: VaultDay, entry: LineKey?)
-        case section(note: NoteID, section: SectionKey, editing: LineKey?)
         case capture(entry: String, preset: CaptureDestination?)
         case clip
         case ask
@@ -87,28 +72,5 @@ public struct ResumePoint: Codable, Equatable, Sendable {
 
     public func save(to url: URL) throws {
         try JSONEncoder().encode(self).write(to: url, options: [.atomic, .completeFileProtection])
-    }
-}
-
-extension VaultSession {
-    /// The identity of the line at `line` under `heading` in a note.
-    public func lineKey(line: Int, heading: HeadingRef, note: NoteID) -> LineKey? {
-        guard let text = noteText(note) else { return nil }
-        let file = TextFile(text)
-        guard file.lines.indices.contains(line) else { return nil }
-        let hash = SyncCore.lineHash(file.lines[line].text)
-        return LineKey(hash: hash, ordinal: writes().ordinal(of: line, hash: hash, in: text, heading: heading))
-    }
-
-    /// Where a line named by its identity sits now, or `nil` when the desk
-    /// changed or removed it.
-    public func line(for key: LineKey, heading: HeadingRef, note: NoteID) -> Int? {
-        guard let text = noteText(note) else { return nil }
-        let file = TextFile(text)
-        guard let found = file.resolve(heading) else { return nil }
-        let section = file.section(of: found)
-        let mask = file.contentMask()
-        let matches = section.body.filter { mask[$0] && SyncCore.lineHash(file.lines[$0].text) == key.hash }
-        return matches.indices.contains(key.ordinal) ? matches[key.ordinal] : nil
     }
 }

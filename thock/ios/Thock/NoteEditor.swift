@@ -1,0 +1,1330 @@
+import SwiftUI
+import ThockKit
+import UIKit
+
+/// The day or the week as one document (V64): the note's Markdown in one
+/// text view, styled by `NoteSyntax`, saved by `NoteDiff`. Nothing here
+/// parses Markdown or decides what a write is; it draws and it listens.
+
+extension NSAttributedString.Key {
+    /// Characters drawn as nothing: a marker, or syntax off the active line.
+    static let noteHidden = NSAttributedString.Key("thock.note.hidden")
+    /// What the gutter draws for the paragraph (`NoteGutter`).
+    static let noteGutter = NSAttributedString.Key("thock.note.gutter")
+    /// A hairline above the paragraph: a level-2 heading.
+    static let noteRule = NSAttributedString.Key("thock.note.rule")
+    /// The agent's block: amber ground and its left rule.
+    static let noteAgent = NSAttributedString.Key("thock.note.agent")
+    /// Words drawn at the right end of the paragraph's first line.
+    static let noteAside = NSAttributedString.Key("thock.note.aside")
+    /// A tap target on a line that is not being edited: a time or a link.
+    static let noteTap = NSAttributedString.Key("thock.note.tap")
+    /// A newline inside a paragraph, drawn as a space: the file keeps its
+    /// line breaks, the phone wraps for display only.
+    static let noteSoftBreak = NSAttributedString.Key("thock.note.softBreak")
+}
+
+enum NoteGutter: Equatable {
+    case task(done: Bool)
+    case bullet
+    case number(String)
+    case quote
+}
+
+/// What a tap that is not for the cursor lands on.
+enum NoteHit: Equatable {
+    case checkbox(line: Int)
+    case time(line: Int)
+    case link(LinkTarget)
+    /// The agent's section, which takes no cursor.
+    case agent
+}
+
+final class NoteGutterBox: NSObject {
+    let gutter: NoteGutter
+    init(_ gutter: NoteGutter) { self.gutter = gutter }
+}
+
+final class NoteLinkBox: NSObject {
+    let target: LinkTarget
+    init(_ target: LinkTarget) { self.target = target }
+}
+
+enum NoteStyle {
+    static let gutter: CGFloat = 30
+    static let bulletIndent: CGFloat = 22
+    static let nest: CGFloat = 16
+
+    static func font(_ size: CGFloat, weight: UIFont.Weight = .regular, italic: Bool = false, style: UIFont.TextStyle = .body) -> UIFont {
+        var font = UIFont.systemFont(ofSize: size, weight: weight)
+        if italic, let descriptor = font.fontDescriptor.withSymbolicTraits(.traitItalic) {
+            font = UIFont(descriptor: descriptor, size: size)
+        }
+        return UIFontMetrics(forTextStyle: style).scaledFont(for: font)
+    }
+
+    static func mono(_ size: CGFloat, weight: UIFont.Weight = .regular) -> UIFont {
+        UIFontMetrics(forTextStyle: .body).scaledFont(for: .monospacedSystemFont(ofSize: size, weight: weight))
+    }
+
+    /// The card label, drawn from the person's own letters: small capitals
+    /// stand in for `uppercased()`, which would change the text.
+    static func label() -> UIFont {
+        let base = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
+        let descriptor = base.fontDescriptor.addingAttributes([
+            .featureSettings: [
+                [UIFontDescriptor.FeatureKey.type: kLowerCaseType, UIFontDescriptor.FeatureKey.selector: kLowerCaseSmallCapsSelector],
+                [UIFontDescriptor.FeatureKey.type: kUpperCaseType, UIFontDescriptor.FeatureKey.selector: kUpperCaseSmallCapsSelector],
+            ],
+        ])
+        return UIFontMetrics(forTextStyle: .footnote).scaledFont(for: UIFont(descriptor: descriptor, size: 15.5))
+    }
+
+    static func paragraph(indent: CGFloat = 0, before: CGFloat = 0, after: CGFloat = 0, line: CGFloat? = nil, tail: CGFloat = 0) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.firstLineHeadIndent = indent
+        style.headIndent = indent
+        style.paragraphSpacingBefore = before
+        style.paragraphSpacing = after
+        style.lineSpacing = 3
+        style.tailIndent = tail
+        if let line {
+            style.minimumLineHeight = line
+            style.maximumLineHeight = line
+            style.lineSpacing = 0
+        }
+        return style
+    }
+
+    /// The attributes of one line. `active` is the line the cursor is on,
+    /// which shows its syntax; a protected line never does.
+    static func attributes(for line: SyntaxLine, active: Bool, groupColor: (String) -> UIColor) -> (base: [NSAttributedString.Key: Any], runs: [(NSRange, [NSAttributedString.Key: Any])]) {
+        let showsSyntax = active && !line.isProtected
+        var base: [NSAttributedString.Key: Any] = [.font: font(17), .foregroundColor: Theme.inkUI]
+        var runs: [(NSRange, [NSAttributedString.Key: Any])] = []
+        let length = line.text.utf16.count
+        let agentInset: CGFloat = line.role == .agent ? 12 : 0
+        let tail: CGFloat = line.role == .agent ? -12 : 0
+        var indent = agentInset
+        var textColor = Theme.inkUI
+        var size: CGFloat = 17
+        var weight: UIFont.Weight = .regular
+        var bodyFont = font(17)
+
+        switch line.kind {
+        case .heading(let level):
+            switch level {
+            case 1:
+                if line.role == .agent {
+                    bodyFont = label()
+                    textColor = Theme.dimUI
+                    base[.kern] = 1.1
+                    base[.paragraphStyle] = paragraph(indent: indent, before: 34, after: 4, tail: tail)
+                    base[.noteAside] = "written by Thock"
+                } else {
+                    bodyFont = Theme.serifUI(22, weight: 600, style: .title2)
+                    size = 22
+                    weight = .semibold
+                    base[.paragraphStyle] = paragraph(indent: indent, before: 18, after: 4, tail: tail)
+                }
+            case 2:
+                bodyFont = label()
+                textColor = Theme.dimUI
+                base[.kern] = 1.1
+                base[.noteRule] = true
+                base[.paragraphStyle] = paragraph(indent: indent, before: 30, after: 6, tail: tail)
+            case 3:
+                size = 13
+                weight = .semibold
+                bodyFont = font(13, weight: .semibold)
+                let name = String(line.text.drop { $0 == "#" || $0 == " " })
+                textColor = line.role == .calendar ? Theme.calUI : line.role == .reminders ? Theme.amberUI : groupColor(name)
+                base[.paragraphStyle] = paragraph(indent: indent, before: 12, after: 2, tail: tail)
+            default:
+                size = 15
+                weight = .semibold
+                bodyFont = font(15, weight: .semibold)
+                textColor = Theme.mutedUI
+                base[.paragraphStyle] = paragraph(indent: indent, before: 8, tail: tail)
+            }
+        case .task(let done):
+            indent += gutter + CGFloat(line.depth) * nest
+            base[.paragraphStyle] = paragraph(indent: indent, before: 4, after: 4, tail: tail)
+            base[.noteGutter] = NoteGutterBox(.task(done: done))
+            if done {
+                textColor = Theme.dimUI
+                runs.append((NSRange(location: line.contentStart, length: max(length - line.contentStart, 0)), [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: Theme.dimUI]))
+            }
+        case .bullet:
+            indent += bulletIndent + CGFloat(line.depth) * nest
+            base[.paragraphStyle] = paragraph(indent: indent, before: 2, after: 2, tail: tail)
+            base[.noteGutter] = NoteGutterBox(.bullet)
+        case .numbered(let marker):
+            indent += gutter + CGFloat(line.depth) * nest
+            base[.paragraphStyle] = paragraph(indent: indent, before: 2, after: 2, tail: tail)
+            base[.noteGutter] = NoteGutterBox(.number(marker))
+        case .quote:
+            indent += 14 + CGFloat(line.depth) * nest
+            textColor = Theme.mutedUI
+            base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+            base[.noteGutter] = NoteGutterBox(.quote)
+        case .hint:
+            size = 15
+            bodyFont = font(15, italic: true)
+            textColor = Theme.dimUI
+            base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+        case .blank:
+            base[.paragraphStyle] = active ? paragraph(indent: indent, tail: tail) : paragraph(indent: indent, line: 9, tail: tail)
+        case .rule:
+            if active {
+                textColor = Theme.dimUI
+                base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+            } else {
+                bodyFont = font(2)
+                base[.paragraphStyle] = paragraph(indent: indent, line: 2, tail: tail)
+            }
+        case .comment:
+            if active {
+                bodyFont = mono(13)
+                textColor = Theme.dimUI
+                base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+            } else {
+                bodyFont = font(2)
+                base[.paragraphStyle] = paragraph(indent: indent, line: 2, tail: tail)
+            }
+        case .code, .table:
+            bodyFont = mono(14)
+            textColor = Theme.mutedUI
+            base[.backgroundColor] = Theme.sunkenUI
+            base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+        case .paragraph:
+            base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+        }
+        if line.role == .agent {
+            base[.noteAgent] = true
+            if case .heading = line.kind {} else {
+                size = 16
+                bodyFont = font(16)
+            }
+        }
+        base[.font] = bodyFont
+        base[.foregroundColor] = textColor
+
+        for span in line.spans {
+            let range = NSRange(location: span.range.start, length: span.range.length)
+            switch span.style {
+            case .bold:
+                runs.append((range, [.font: font(size, weight: .semibold)]))
+            case .italic:
+                runs.append((range, [.font: font(size, weight: weight, italic: true)]))
+            case .code:
+                // In a hint the example reads as part of the hint.
+                runs.append((range, line.kind == .hint ? [.font: mono(size - 2)] : [.font: mono(size - 2), .backgroundColor: Theme.sunkenUI]))
+            case .strike:
+                runs.append((range, [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: Theme.dimUI]))
+            case .link(let target):
+                let color: UIColor
+                if case .note = target { color = Theme.amberUI } else { color = Theme.calUI }
+                runs.append((range, [.foregroundColor: color, .noteTap: NoteLinkBox(target)]))
+            case .time:
+                let done = line.kind == .task(done: true)
+                let color = done ? Theme.dimUI : (line.role == .calendar || line.text.contains("<!--gcal:") ? Theme.calUI : Theme.amberUI)
+                runs.append((range, [.font: mono(14, weight: .medium), .foregroundColor: color, .noteTap: "time" as NSString]))
+            case .stamp:
+                runs.append((range, [.font: font(13, weight: .semibold), .foregroundColor: Theme.dimUI, .kern: 0.4]))
+                // The ` · ` after it is hidden; the gap is drawn as spacing.
+                runs.append((NSRange(location: range.location + range.length - 1, length: 1), [.kern: 9]))
+            case .comment:
+                runs.append((range, [.font: mono(12), .foregroundColor: Theme.dimUI]))
+            }
+        }
+        for range in line.marker {
+            runs.append((NSRange(location: range.start, length: range.length), [.noteHidden: true]))
+        }
+        if line.kind == .rule || line.kind == .comment, !active {
+            runs.append((NSRange(location: 0, length: length), [.noteHidden: true]))
+        }
+        for range in line.syntax {
+            let nsRange = NSRange(location: range.start, length: range.length)
+            if showsSyntax {
+                runs.append((nsRange, [.foregroundColor: Theme.dimUI]))
+            } else {
+                runs.append((nsRange, [.noteHidden: true]))
+            }
+        }
+        return (base, runs)
+    }
+}
+
+/// Draws what the text holds only as syntax: checkboxes, bullets, numbers,
+/// the quote's rule, the hairline over a section, the agent's block.
+final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
+    override init() {
+        super.init()
+        delegate = self
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldUse action: NSLayoutManager.ControlCharacterAction, forControlCharacterAt charIndex: Int) -> NSLayoutManager.ControlCharacterAction {
+        if textStorage?.attribute(.noteSoftBreak, at: charIndex, effectiveRange: nil) != nil {
+            return .whitespace
+        }
+        return action
+    }
+
+    func layoutManager(
+        _ layoutManager: NSLayoutManager,
+        shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
+        properties: UnsafePointer<NSLayoutManager.GlyphProperty>,
+        characterIndexes: UnsafePointer<Int>,
+        font: UIFont,
+        forGlyphRange glyphRange: NSRange
+    ) -> Int {
+        guard let storage = textStorage else { return 0 }
+        var hidden = false
+        let first = characterIndexes[0]
+        let last = characterIndexes[glyphRange.length - 1]
+        storage.enumerateAttribute(.noteHidden, in: NSRange(location: first, length: last - first + 1)) { value, _, stop in
+            if value != nil {
+                hidden = true
+                stop.pointee = true
+            }
+        }
+        guard hidden else { return 0 }
+        var changed = [NSLayoutManager.GlyphProperty](repeating: [], count: glyphRange.length)
+        for index in 0..<glyphRange.length {
+            changed[index] = properties[index]
+            let character = characterIndexes[index]
+            if storage.attribute(.noteHidden, at: character, effectiveRange: nil) != nil {
+                changed[index] = .null
+            }
+        }
+        changed.withUnsafeBufferPointer { buffer in
+            setGlyphs(glyphs, properties: buffer.baseAddress!, characterIndexes: characterIndexes, font: font, forGlyphRange: glyphRange)
+        }
+        return glyphRange.length
+    }
+
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        guard let storage = textStorage, let container = textContainers.first else {
+            super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+            return
+        }
+        drawAgentBlocks(in: storage, container: container, origin: origin)
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+        let string = storage.string as NSString
+        guard string.length > 0 else { return }
+        let characters = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        string.enumerateSubstrings(in: string.paragraphRange(for: characters), options: [.byParagraphs, .substringNotRequired]) { _, _, enclosing, _ in
+            guard enclosing.length > 0 else { return }
+            let glyphs = self.glyphRange(forCharacterRange: enclosing, actualCharacterRange: nil)
+            guard glyphs.length > 0 else { return }
+            // Hidden glyphs at a line's start can sit on the line before;
+            // the first drawn one is on the paragraph's own first line.
+            var visible = enclosing.location
+            while visible < enclosing.location + enclosing.length - 1, storage.attribute(.noteHidden, at: visible, effectiveRange: nil) != nil {
+                visible += 1
+            }
+            let anchor = self.glyphIndexForCharacter(at: visible)
+            let first = self.lineFragmentRect(forGlyphAt: anchor, effectiveRange: nil)
+            let used = self.lineFragmentUsedRect(forGlyphAt: anchor, effectiveRange: nil)
+            let attributes = storage.attributes(at: enclosing.location, effectiveRange: nil)
+            let style = attributes[.paragraphStyle] as? NSParagraphStyle
+            if attributes[.noteRule] != nil {
+                Theme.ruleUI.setFill()
+                UIBezierPath(rect: CGRect(x: origin.x, y: origin.y + used.minY - 14, width: container.size.width, height: 1)).fill()
+            }
+            if let aside = attributes[.noteAside] as? String {
+                let font = UIFont.systemFont(ofSize: 13, weight: .medium)
+                let color = attributes[.noteAgent] != nil ? Theme.amberUI.withAlphaComponent(0.8) : Theme.amberUI
+                let text = NSAttributedString(string: aside, attributes: [.font: font, .foregroundColor: color])
+                let size = text.size()
+                let inset: CGFloat = attributes[.noteAgent] != nil ? 12 : 0
+                text.draw(at: CGPoint(x: origin.x + container.size.width - size.width - inset, y: origin.y + used.midY - size.height / 2))
+            }
+            guard let box = attributes[.noteGutter] as? NoteGutterBox, let style else { return }
+            let font = (attributes[.font] as? UIFont) ?? NoteStyle.font(17)
+            let lineHeight = min(used.height, font.lineHeight + 2)
+            let centre = origin.y + used.minY + lineHeight / 2
+            let left = origin.x + style.firstLineHeadIndent
+            switch box.gutter {
+            case .task(let done):
+                let box = CGRect(x: left - NoteStyle.gutter + 1, y: centre - 9, width: 18, height: 18)
+                Self.drawCheckbox(in: box, done: done)
+            case .bullet:
+                Theme.mutedUI.setFill()
+                UIBezierPath(ovalIn: CGRect(x: left - NoteStyle.bulletIndent + 6, y: centre - 2.5, width: 5, height: 5)).fill()
+            case .number(let marker):
+                let text = NSAttributedString(string: marker, attributes: [.font: NoteStyle.font(16), .foregroundColor: Theme.mutedUI])
+                let size = text.size()
+                text.draw(at: CGPoint(x: left - size.width - 8, y: centre - size.height / 2))
+            case .quote:
+                var area = first
+                self.enumerateLineFragments(forGlyphRange: NSRange(location: anchor, length: max(NSMaxRange(glyphs) - anchor, 1))) { rect, _, _, _, _ in
+                    area = area.union(rect)
+                }
+                Theme.ruleUI.setFill()
+                UIBezierPath(rect: CGRect(x: left - 14, y: origin.y + area.minY + 3, width: 2, height: area.height - 6)).fill()
+            }
+        }
+    }
+
+    static func drawCheckbox(in box: CGRect, done: Bool) {
+        let path = UIBezierPath(roundedRect: box, cornerRadius: 5.5)
+        if done {
+            Theme.amberUI.setFill()
+            path.fill()
+            let check = UIBezierPath()
+            check.move(to: CGPoint(x: box.minX + 4.5, y: box.midY + 0.5))
+            check.addLine(to: CGPoint(x: box.minX + 7.8, y: box.maxY - 5))
+            check.addLine(to: CGPoint(x: box.maxX - 4.2, y: box.minY + 5.2))
+            check.lineWidth = 2
+            check.lineCapStyle = .round
+            check.lineJoinStyle = .round
+            Theme.amberInkUI.setStroke()
+            check.stroke()
+        } else {
+            Theme.mutedUI.setStroke()
+            path.lineWidth = 1.5
+            path.stroke()
+        }
+    }
+
+    /// The agent's sections as one amber block each, behind their text.
+    private func drawAgentBlocks(in storage: NSTextStorage, container: NSTextContainer, origin: CGPoint) {
+        var blocks: [CGRect] = []
+        storage.enumerateAttribute(.noteAgent, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            guard value != nil else { return }
+            let glyphs = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            var area: CGRect?
+            self.enumerateLineFragments(forGlyphRange: glyphs) { rect, used, _, _, _ in
+                let line = CGRect(x: 0, y: used.minY, width: container.size.width, height: rect.maxY - used.minY)
+                area = area.map { $0.union(line) } ?? line
+            }
+            if let area { blocks.append(area) }
+        }
+        for block in blocks {
+            let rect = block.insetBy(dx: 0, dy: -6).offsetBy(dx: origin.x, dy: origin.y)
+            Theme.amberSoftUI.setFill()
+            UIBezierPath(roundedRect: rect, byRoundingCorners: [.topRight, .bottomRight], cornerRadii: CGSize(width: 10, height: 10)).fill()
+            Theme.amberUI.setFill()
+            UIBezierPath(rect: CGRect(x: rect.minX, y: rect.minY, width: 2, height: rect.height)).fill()
+        }
+    }
+}
+
+final class NoteTextView: UITextView {
+    let layout = NoteLayoutManager()
+    let tap = UITapGestureRecognizer()
+    var header: UIView?
+    var hitTest: ((CGPoint) -> NoteHit?)?
+
+    init() {
+        let storage = NSTextStorage()
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        super.init(frame: .zero, textContainer: container)
+        backgroundColor = Theme.groundUI
+        tintColor = Theme.amberUI
+        textContainer.lineFragmentPadding = 0
+        textContainerInset = UIEdgeInsets(top: 0, left: 22, bottom: 120, right: 22)
+        keyboardDismissMode = .interactive
+        alwaysBounceVertical = true
+        autocorrectionType = .default
+        smartQuotesType = .no
+        smartDashesType = .no
+        linkTextAttributes = [:]
+        adjustsFontForContentSizeCategory = true
+        addGestureRecognizer(tap)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    /// Taps on a checkbox, a time, a link or the agent's block are ours: the
+    /// text view's own recognisers don't start, so the cursor stays put.
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let hit = hitTest?(gestureRecognizer.location(in: self))
+        if gestureRecognizer === tap { return hit != nil }
+        if hit != nil, gestureRecognizer is UITapGestureRecognizer || gestureRecognizer is UILongPressGestureRecognizer {
+            if case .agent = hit {} else if gestureRecognizer is UILongPressGestureRecognizer { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
+            return false
+        }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let header else { return }
+        let size = header.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
+        header.frame = CGRect(x: 0, y: 0, width: bounds.width, height: size.height)
+        if abs(textContainerInset.top - size.height) > 0.5 {
+            textContainerInset.top = size.height
+        }
+    }
+
+    /// The paragraph range of each line of the text, without its newline.
+    var lineRanges: [NSRange] {
+        let string = textStorage.string as NSString
+        var ranges: [NSRange] = []
+        var location = 0
+        while location <= string.length {
+            let rest = NSRange(location: location, length: string.length - location)
+            let newline = string.range(of: "\n", options: [], range: rest)
+            if newline.location == NSNotFound {
+                ranges.append(NSRange(location: location, length: string.length - location))
+                break
+            }
+            ranges.append(NSRange(location: location, length: newline.location - location))
+            location = newline.location + 1
+        }
+        return ranges
+    }
+
+    func line(at location: Int, in ranges: [NSRange]) -> Int {
+        ranges.lastIndex { $0.location <= location } ?? 0
+    }
+
+    func characterIndex(at point: CGPoint) -> Int? {
+        let inContainer = CGPoint(x: point.x - textContainerInset.left, y: point.y - textContainerInset.top)
+        guard textStorage.length > 0 else { return nil }
+        var fraction: CGFloat = 0
+        let glyph = layout.glyphIndex(for: inContainer, in: textContainer, fractionOfDistanceThroughGlyph: &fraction)
+        let rect = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        guard inContainer.y >= rect.minY, inContainer.y <= rect.maxY else { return nil }
+        return layout.characterIndexForGlyph(at: glyph)
+    }
+}
+
+/// Everything the editor does between the text view and the vault.
+@MainActor
+final class NoteEditorController: NSObject, UITextViewDelegate {
+    let note: NoteID
+    let textView = NoteTextView()
+    weak var model: AppModel?
+
+    /// The note as the store held it when the editor last opened, saved or
+    /// merged: what the next save is diffed against.
+    private(set) var base = ""
+    /// The title and front matter, above what the text view holds.
+    private var prefix = ""
+    private var reading = NoteReading(lines: [], bodyStart: 0, protectedRuns: [])
+    private var activeLine: Int?
+    private var enteredText: String?
+    private var applying = false
+    private var saveTask: Task<Void, Never>?
+    private var warnedProtected = false
+    /// A journal line whose first letter was just typed, to stamp.
+    private var stampLine: Int?
+    private var warnedRefused = false
+    private var bar: NoteBar?
+
+    init(note: NoteID, model: AppModel) {
+        self.note = note
+        self.model = model
+        super.init()
+        textView.delegate = self
+        textView.hitTest = { [weak self] point in self?.hit(at: point) }
+        textView.tap.addTarget(self, action: #selector(tapped(_:)))
+        let bar = NoteBar(controller: self)
+        textView.inputAccessoryView = bar
+        self.bar = bar
+        load()
+    }
+
+    var config: VaultConfig { model?.session?.config ?? VaultConfig(config: nil) }
+    var clockNow: String { model?.session?.writes().clock ?? "00:00" }
+    var headerHost: UIHostingController<AnyView>?
+    var kind: NoteKind { note.kind }
+    var isToday: Bool { note == .day(.today()) }
+
+    /// The whole note as the editor holds it.
+    var text: String { prefix + textView.textStorage.string }
+
+    private func load() {
+        guard let stored = model?.session?.editorText(note) else { return }
+        base = stored
+        show(stored)
+    }
+
+    /// Puts a whole note in the view, keeping what did not change, so the
+    /// cursor and the scroll stay where they were.
+    private func show(_ note: String) {
+        let next = NoteSyntax.read(note, kind: kind, config: config)
+        let lines = TextFile(note).lines
+        prefix = lines.prefix(next.bodyStart).map { $0.text + $0.terminator }.joined()
+        var body = lines.dropFirst(next.bodyStart).map(\.text).joined(separator: "\n")
+        if let last = lines.last, !last.terminator.isEmpty, lines.count > next.bodyStart {
+            body += "\n"
+        }
+        let storage = textView.textStorage
+        let old = storage.string as NSString
+        let new = body as NSString
+        if old as String != body {
+            var start = 0
+            while start < old.length, start < new.length, old.character(at: start) == new.character(at: start) { start += 1 }
+            var oldEnd = old.length
+            var newEnd = new.length
+            while oldEnd > start, newEnd > start, old.character(at: oldEnd - 1) == new.character(at: newEnd - 1) {
+                oldEnd -= 1
+                newEnd -= 1
+            }
+            let selection = textView.selectedRange
+            applying = true
+            storage.replaceCharacters(in: NSRange(location: start, length: oldEnd - start), with: new.substring(with: NSRange(location: start, length: newEnd - start)))
+            applying = false
+            let delta = (newEnd - start) - (oldEnd - start)
+            if selection.location >= oldEnd {
+                textView.selectedRange = NSRange(location: selection.location + delta, length: selection.length)
+            } else if selection.location > start {
+                textView.selectedRange = NSRange(location: min(selection.location, start + (newEnd - start)), length: 0)
+            }
+        }
+        reading = next
+        restyle()
+    }
+
+    // MARK: Styling
+
+    private func restyle(only lines: Set<Int>? = nil) {
+        let storage = textView.textStorage
+        let ranges = textView.lineRanges
+        let body = Array(reading.lines.dropFirst(reading.bodyStart))
+        let isEditing = textView.isFirstResponder
+        // A paragraph's lines reveal together: the cursor's line and the
+        // lines of the same paragraph around it.
+        var active = Set<Int>()
+        if isEditing, let line = activeLine, line < body.count {
+            active.insert(line)
+            // A stamped line starts a paragraph; only unmarked lines go on.
+            func paragraph(_ index: Int) -> Bool {
+                body.indices.contains(index) && body[index].kind == .paragraph && body[index].role == body[line].role
+            }
+            if body[line].kind == .paragraph {
+                var up = line - 1
+                while paragraph(up), body[up + 1].marker.isEmpty { active.insert(up); up -= 1 }
+                var down = line + 1
+                while paragraph(down), body[down].marker.isEmpty { active.insert(down); down += 1 }
+            }
+        }
+        storage.beginEditing()
+        for (index, range) in ranges.enumerated() where lines?.contains(index) ?? true {
+            guard index < body.count else {
+                storage.setAttributes([.font: NoteStyle.font(17), .foregroundColor: Theme.inkUI, .paragraphStyle: NoteStyle.paragraph()], range: range)
+                continue
+            }
+            let line = body[index]
+            let paragraph = NSRange(location: range.location, length: min(range.length + 1, storage.length - range.location))
+            let styled = NoteStyle.attributes(for: line, active: active.contains(index)) { name in
+                PlannerPalette.uiColor(for: name)
+            }
+            var base = styled.base
+            if reading.bodyStart + index == reading.plannerHeading, reading.plannerTotal > 0 {
+                base[.noteAside] = "\(reading.plannerDone) of \(reading.plannerTotal)"
+            }
+            storage.setAttributes(base, range: paragraph)
+            for (runRange, attributes) in styled.runs where runRange.location + runRange.length <= range.length {
+                storage.addAttributes(attributes, range: NSRange(location: range.location + runRange.location, length: runRange.length))
+            }
+            // Two lines of one paragraph, neither being edited, read as one.
+            if !active.contains(index), paragraph.length > range.length, range.length > 0, index + 1 < body.count,
+               line.kind == .paragraph, body[index + 1].kind == .paragraph, line.role == body[index + 1].role,
+               body[index + 1].marker.isEmpty
+            {
+                storage.addAttribute(.noteSoftBreak, value: true, range: NSRange(location: range.location + range.length, length: 1))
+                // The newline takes no room; the word before it makes the gap.
+                let space = (" " as NSString).size(withAttributes: [.font: NoteStyle.font(17)]).width
+                storage.addAttribute(.kern, value: space, range: NSRange(location: range.location + range.length - 1, length: 1))
+            }
+        }
+        storage.endEditing()
+        let all = NSRange(location: 0, length: storage.length)
+        textView.layout.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
+        textView.layout.invalidateLayout(forCharacterRange: all, actualCharacterRange: nil)
+        textView.setNeedsDisplay()
+        textView.typingAttributes = typingAttributes()
+    }
+
+    private func typingAttributes() -> [NSAttributedString.Key: Any] {
+        let ranges = textView.lineRanges
+        let index = textView.line(at: textView.selectedRange.location, in: ranges)
+        let body = Array(reading.lines.dropFirst(reading.bodyStart))
+        guard index < body.count else { return [.font: NoteStyle.font(17), .foregroundColor: Theme.inkUI] }
+        var attributes = NoteStyle.attributes(for: body[index], active: true) { PlannerPalette.uiColor(for: $0) }.base
+        attributes.removeValue(forKey: .noteAside)
+        attributes.removeValue(forKey: .noteRule)
+        return attributes
+    }
+
+    // MARK: Lines
+
+    private var bodyLines: [SyntaxLine] {
+        Array(reading.lines.dropFirst(reading.bodyStart))
+    }
+
+    private func syntax(_ index: Int) -> SyntaxLine? {
+        let lines = bodyLines
+        return lines.indices.contains(index) ? lines[index] : nil
+    }
+
+    /// Replaces a range as typing would, so it can be undone.
+    func replace(_ range: NSRange, with text: String, cursor: Int? = nil) {
+        guard let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
+              let end = textView.position(from: start, offset: range.length),
+              let textRange = textView.textRange(from: start, to: end)
+        else { return }
+        applying = true
+        textView.replace(textRange, withText: text)
+        applying = false
+        if let cursor {
+            textView.selectedRange = NSRange(location: cursor, length: 0)
+        }
+        textChanged()
+    }
+
+    // MARK: UITextViewDelegate
+
+    func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+        if applying { return true }
+        guard model?.isReadOnly == false else { return false }
+        let ranges = self.textView.lineRanges
+        let index = self.textView.line(at: range.location, in: ranges)
+        let lineRange = ranges[index]
+        let line = syntax(index)
+
+        if text == "\n", range.length == 0, textView.markedTextRange == nil, let line, !line.isProtected {
+            let cursor = range.location - lineRange.location
+            if let edit = NoteInput.returnKey(line: line.text, cursor: cursor, role: line.role) {
+                enteredText = nil
+                replace(lineRange, with: edit.text, cursor: lineRange.location + edit.cursor)
+                self.textView.scrollRangeToVisible(self.textView.selectedRange)
+                return false
+            }
+        }
+        if text.isEmpty, range.length == 1, textView.selectedRange.length == 0, let line, !line.isProtected,
+           let stripped = NoteInput.backspace(line: line, cursor: textView.selectedRange.location - lineRange.location)
+        {
+            replace(lineRange, with: stripped, cursor: lineRange.location)
+            return false
+        }
+        if isToday, range.length == 0, textView.markedTextRange == nil, let line, line.role == .journal, line.text.isEmpty,
+           text.count == 1, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           NoteInput.startsJournalEntry(previous: syntax(index - 1))
+        {
+            // The letter goes in as typed, then the stamp in front of it:
+            // replacing the keystroke itself confuses the keyboard's idea of
+            // the word being typed.
+            stampLine = index
+        }
+
+        let after = (self.textView.textStorage.string as NSString).replacingCharacters(in: range, with: text)
+        guard NoteProtection.allows(before: self.text, after: prefix + after, kind: kind, config: config) else {
+            refuseProtected(line)
+            return false
+        }
+        return true
+    }
+
+    private func refuseProtected(_ line: SyntaxLine?) {
+        guard !warnedProtected else { return }
+        warnedProtected = true
+        switch line?.role {
+        case .calendar?: model?.show("Meetings come from your calendar.", action: "")
+        case .agent?: model?.show("This part is Thock's. Write above it.", action: "")
+        case .reminders?: model?.show("Reminders are kept from their own notes.", action: "")
+        default: model?.show("That line is kept by the desk.", action: "")
+        }
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        if let index = stampLine {
+            stampLine = nil
+            let ranges = self.textView.lineRanges
+            if ranges.indices.contains(index) {
+                let stamp = NoteInput.stamp(clock: clockNow)
+                let caret = textView.selectedRange.location
+                replace(NSRange(location: ranges[index].location, length: 0), with: stamp, cursor: caret + stamp.utf16.count)
+                return
+            }
+        }
+        textChanged()
+    }
+
+    private func textChanged() {
+        reading = NoteSyntax.read(text, kind: kind, config: config)
+        restyle()
+        bar?.refresh()
+        scheduleSave()
+    }
+
+    func textViewDidChangeSelection(_ textView: UITextView) {
+        guard !applying else { return }
+        let ranges = self.textView.lineRanges
+        let index = self.textView.line(at: textView.selectedRange.location, in: ranges)
+        // A caret inside a hidden marker goes to where the words start.
+        if textView.selectedRange.length == 0, let line = syntax(index) {
+            let offset = textView.selectedRange.location - ranges[index].location
+            if offset > 0, offset < line.contentStart {
+                textView.selectedRange = NSRange(location: ranges[index].location + line.contentStart, length: 0)
+                return
+            }
+            if line.role == .agent, let edge = lastWritableEnd(before: index, ranges: ranges) {
+                textView.selectedRange = NSRange(location: edge, length: 0)
+                return
+            }
+        }
+        guard textView.isFirstResponder else { return }
+        if index != activeLine {
+            let left = activeLine
+            leave(left)
+            let refreshed = self.textView.lineRanges
+            activeLine = self.textView.line(at: textView.selectedRange.location, in: refreshed)
+            enteredText = syntax(activeLine ?? 0)?.text
+            restyle()
+            if left != nil { save() }
+        }
+        bar?.refresh()
+    }
+
+    /// The end of the last line above the agent's section, where the
+    /// person's own text ends.
+    private func lastWritableEnd(before index: Int, ranges: [NSRange]) -> Int? {
+        var line = index
+        while line >= 0, syntax(line)?.role == .agent { line -= 1 }
+        while line > 0, syntax(line)?.kind == .blank { line -= 1 }
+        return line >= 0 ? ranges[line].location + ranges[line].length : nil
+    }
+
+    /// The line the cursor left: what was typed there is read for where it
+    /// is (V64 §6) once the person moves on.
+    private func leave(_ index: Int?) {
+        guard let index, let line = syntax(index), !line.isProtected, line.text != enteredText else { return }
+        guard let rewritten = NoteInput.leave(line: line.text, role: line.role) else { return }
+        let ranges = textView.lineRanges
+        guard ranges.indices.contains(index) else { return }
+        let range = ranges[index]
+        let selection = textView.selectedRange
+        let delta = rewritten.utf16.count - range.length
+        applying = true
+        if let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
+           let end = textView.position(from: start, offset: range.length),
+           let textRange = textView.textRange(from: start, to: end)
+        {
+            textView.replace(textRange, withText: rewritten)
+        }
+        textView.selectedRange = selection.location >= range.location + range.length
+            ? NSRange(location: selection.location + delta, length: selection.length)
+            : selection
+        applying = false
+        reading = NoteSyntax.read(text, kind: kind, config: config)
+    }
+
+    func textViewDidBeginEditing(_ textView: UITextView) {
+        model?.isEditingNote = true
+        activeLine = self.textView.line(at: textView.selectedRange.location, in: self.textView.lineRanges)
+        enteredText = syntax(activeLine ?? 0)?.text
+        restyle()
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        leave(activeLine)
+        activeLine = nil
+        enteredText = nil
+        restyle()
+        save()
+        model?.isEditingNote = false
+    }
+
+    // MARK: Saving
+
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.save()
+        }
+    }
+
+    /// Writes what changed since `base` (V64 §8). Lines a write could not
+    /// express stay on screen and are tried again next time.
+    func save() {
+        saveTask?.cancel()
+        guard let model, let session = model.session, !model.isReadOnly, textView.markedTextRange == nil else { return }
+        mergeFromStore()
+        let current = text
+        guard TextFile(current).lines.map(\.text) != TextFile(base).lines.map(\.text) else { return }
+        do {
+            let plan = try session.saveNote(note, base: base, text: current)
+            base = session.noteText(note) ?? plan.text
+            if !plan.refused.isEmpty, !warnedRefused {
+                warnedRefused = true
+                model.show("Part of this can't be saved from the phone yet.", action: "")
+            }
+        } catch VaultSessionError.readOnly {
+            model.show("This phone is read-only until Thock Plus is renewed.", action: "")
+        } catch {
+            model.show("That didn't save. It's still here; try again.", action: "")
+        }
+    }
+
+    /// A sync changed the note under the editor: take what the store has
+    /// where the editor has nothing of its own, and keep the cursor.
+    func mergeFromStore() {
+        guard textView.markedTextRange == nil, let stored = model?.session?.editorText(note) else { return }
+        guard stored != base else { return }
+        let mine = text
+        let merged = mine == base ? stored : LineMerge.merge(base: base, mine: mine, theirs: stored)
+        base = stored
+        if merged != mine {
+            show(merged)
+        }
+    }
+
+    // MARK: Taps
+
+    private func hit(at point: CGPoint) -> NoteHit? {
+        guard let character = textView.characterIndex(at: point) else { return nil }
+        let ranges = textView.lineRanges
+        let index = textView.line(at: character, in: ranges)
+        guard let line = syntax(index) else { return nil }
+        if line.role == .agent { return .agent }
+        let storage = textView.textStorage
+        let range = ranges[index]
+        if case .task = line.kind, line.checkbox != nil, range.length > 0 {
+            let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+            let indent = (style?.firstLineHeadIndent ?? NoteStyle.gutter) + textView.textContainerInset.left
+            if point.x < indent + 4, point.x > indent - NoteStyle.gutter - 14 {
+                return .checkbox(line: index)
+            }
+        }
+        let editing = textView.isFirstResponder && index == activeLine
+        guard !editing, character < storage.length else { return nil }
+        let value = storage.attribute(.noteTap, at: character, effectiveRange: nil)
+        if let link = value as? NoteLinkBox { return .link(link.target) }
+        if value as? String == "time", note.kind == .daily, !line.isProtected { return .time(line: index) }
+        return nil
+    }
+
+    @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
+        guard let hit = hit(at: recognizer.location(in: textView)) else { return }
+        switch hit {
+        case .checkbox(let index):
+            toggle(line: index)
+        case .time(let index):
+            if let item = item(at: index) { model?.lineSheet = LineSheet(kind: .time, item: item, note: note) }
+        case .link(let target):
+            model?.follow(target)
+        case .agent:
+            break
+        }
+    }
+
+    /// Ticks or unticks a task: the one change a protected line takes.
+    func toggle(line index: Int) {
+        guard model?.isReadOnly == false, let line = syntax(index), let checkbox = line.checkbox else { return }
+        let ranges = textView.lineRanges
+        let location = ranges[index].location + checkbox
+        let done = line.kind == .task(done: true)
+        let selection = textView.selectedRange
+        replace(NSRange(location: location, length: 1), with: done ? " " : "x")
+        textView.selectedRange = selection
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        save()
+    }
+
+    /// The planner line drawn at a body line, as the row actions name it.
+    func item(at index: Int) -> PlannerItem? {
+        save()
+        let fileLine = reading.bodyStart + index
+        guard let view = model?.session?.view(note) else { return nil }
+        if let item = view.planner.items.first(where: { $0.line == fileLine }) { return item }
+        return view.cards.flatMap(\.items).first { $0.line == fileLine }
+    }
+
+    var currentLine: Int {
+        textView.line(at: textView.selectedRange.location, in: textView.lineRanges)
+    }
+
+    var currentSyntax: SyntaxLine? { syntax(currentLine) }
+
+    // MARK: Edit menu
+
+    func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+        var actions: [UIMenuElement] = []
+        if range.length > 0 {
+            actions.append(UIAction(title: "Bold") { [weak self] _ in self?.wrap(range, with: "**") })
+            actions.append(UIAction(title: "Italic") { [weak self] _ in self?.wrap(range, with: "_") })
+        }
+        let index = self.textView.line(at: range.location, in: self.textView.lineRanges)
+        if let line = syntax(index), case .task = line.kind, model?.isReadOnly == false {
+            actions += rowActions(line: line, index: index)
+        }
+        guard !actions.isEmpty else { return nil }
+        return UIMenu(children: actions + suggestedActions)
+    }
+
+    private func rowActions(line: SyntaxLine, index: Int) -> [UIMenuElement] {
+        guard let model else { return [] }
+        if line.role == .reminders {
+            return [UIAction(title: "Open Reminders") { _ in model.openReminders() }]
+        }
+        guard !line.isProtected else { return [] }
+        var actions: [UIMenuElement] = []
+        if line.role == .planner, note.kind == .daily {
+            actions.append(UIAction(title: "Set a time…") { [weak self] _ in
+                guard let self, let item = self.item(at: index) else { return }
+                model.lineSheet = LineSheet(kind: .time, item: item, note: self.note)
+            })
+        }
+        let hasReminder = line.text.contains("(@")
+        actions.append(UIAction(title: hasReminder ? "Reschedule…" : "Remind me…") { [weak self] _ in
+            guard let self, let item = self.item(at: index) else { return }
+            model.lineSheet = LineSheet(kind: .remind, item: item, note: self.note)
+        })
+        actions.append(UIAction(title: "Move to Soon") { [weak self] _ in
+            guard let self, let item = self.item(at: index) else { return }
+            if model.perform({ try $0.moveToSoon(item, note: self.note) }) {
+                model.show("Moved to Backlog · Soon", action: "Show") { model.openBacklog() }
+            }
+        })
+        actions.append(UIAction(title: "Remove", attributes: .destructive) { [weak self] _ in
+            self?.removeLine(index)
+        })
+        return actions
+    }
+
+    /// Removes a line, with the toast's undo putting it back where it was.
+    private func removeLine(_ index: Int) {
+        let ranges = textView.lineRanges
+        guard ranges.indices.contains(index) else { return }
+        let range = ranges[index]
+        let removed = (textView.textStorage.string as NSString).substring(with: range)
+        let above = index > 0 ? (textView.textStorage.string as NSString).substring(with: ranges[index - 1]) : nil
+        let whole = NSRange(location: range.location, length: min(range.length + 1, textView.textStorage.length - range.location))
+        replace(whole, with: "")
+        save()
+        model?.show("Line removed") { [weak self] in
+            guard let self else { return }
+            let lines = self.textView.lineRanges
+            let string = self.textView.textStorage.string as NSString
+            let at = above.flatMap { text in lines.firstIndex { string.substring(with: $0) == text } }.map { lines[$0].location + lines[$0].length + 1 } ?? 0
+            self.replace(NSRange(location: min(at, string.length), length: 0), with: removed + "\n")
+            self.save()
+        }
+    }
+
+    private func wrap(_ range: NSRange, with delimiter: String) {
+        let string = textView.textStorage.string as NSString
+        replace(range, with: delimiter + string.substring(with: range) + delimiter, cursor: range.location + range.length + delimiter.utf16.count * 2)
+    }
+
+    // MARK: The bar
+
+    /// Sets the line's marker: a task, a bullet, a heading level or none.
+    func setMarker(_ marker: String) {
+        let ranges = textView.lineRanges
+        let index = currentLine
+        guard let line = syntax(index), !line.isProtected else { return }
+        var words = String(decoding: Array(line.text.utf16)[line.contentStart...], as: UTF16.self)
+        if case .heading = line.kind {
+            words = String(words.drop { $0 == "#" }.drop { $0 == " " })
+        }
+        let indent = String(line.text.prefix { $0 == " " || $0 == "\t" })
+        let next = (marker.hasPrefix("#") ? "" : indent) + marker + words
+        let caret = textView.selectedRange.location - ranges[index].location - line.contentStart
+        replace(ranges[index], with: next, cursor: ranges[index].location + min(max(caret, 0) + marker.utf16.count + (marker.hasPrefix("#") ? 0 : indent.utf16.count), next.utf16.count))
+    }
+
+    func cycleTask() {
+        guard let line = currentSyntax else { return }
+        switch line.kind {
+        case .task(let done): done ? setMarker("") : toggle(line: currentLine)
+        default: setMarker("- [ ] ")
+        }
+    }
+
+    func cycleBullet() {
+        if currentSyntax?.kind == .bullet { setMarker("") } else { setMarker("- ") }
+    }
+
+    func cycleHeading() {
+        switch currentSyntax?.kind {
+        case .heading(let level) where level == 2: setMarker("### ")
+        case .heading: setMarker("")
+        default: setMarker("## ")
+        }
+    }
+
+    func indent(_ deeper: Bool) {
+        let ranges = textView.lineRanges
+        let index = currentLine
+        guard let line = syntax(index), !line.isProtected else { return }
+        let selection = textView.selectedRange
+        if deeper {
+            replace(NSRange(location: ranges[index].location, length: 0), with: "  ", cursor: selection.location + 2)
+        } else if line.text.hasPrefix("  ") {
+            replace(NSRange(location: ranges[index].location, length: 2), with: "", cursor: max(selection.location - 2, ranges[index].location))
+        }
+    }
+
+    /// The clock: a time on a planner task, a stamp in the journal.
+    func clock() {
+        guard let line = currentSyntax else { return }
+        if line.role == .journal {
+            let stamp = NoteInput.stamp(clock: clockNow)
+            replace(textView.selectedRange, with: stamp, cursor: textView.selectedRange.location + stamp.utf16.count)
+        } else if case .task = line.kind, line.role == .planner, let item = item(at: currentLine) {
+            model?.lineSheet = LineSheet(kind: .time, item: item, note: note)
+        }
+    }
+
+    func insertLink(_ target: String) {
+        guard let query = linkQuery() else { return }
+        replace(query.range, with: "[[\(target)]] ", cursor: query.range.location + target.utf16.count + 5)
+    }
+
+    /// The text after an unclosed `[[` before the cursor, if any.
+    func linkQuery() -> (range: NSRange, query: String)? {
+        guard textView.selectedRange.length == 0 else { return nil }
+        let ranges = textView.lineRanges
+        let line = ranges[currentLine]
+        let string = textView.textStorage.string as NSString
+        let before = string.substring(with: NSRange(location: line.location, length: textView.selectedRange.location - line.location)) as NSString
+        let open = before.range(of: "[[", options: .backwards)
+        guard open.location != NSNotFound else { return nil }
+        let query = before.substring(from: open.location + 2)
+        guard !query.contains("]"), !query.contains("["), query.count <= 40 else { return nil }
+        return (NSRange(location: line.location + open.location, length: before.length - open.location), query)
+    }
+
+    func suggestions() -> [String]? {
+        guard let query = linkQuery() else { return nil }
+        return model?.session?.noteTitles(matching: query.query)
+    }
+
+    // MARK: Entry points
+
+    /// The dock's *journal*: the cursor on a new paragraph at the end of
+    /// today's Journal, where the first letter typed takes the stamp.
+    func startJournalEntry() {
+        guard let heading = TextFile(text).resolve(names: config.journalHeadings) else {
+            textView.becomeFirstResponder()
+            return
+        }
+        let file = TextFile(text)
+        let section = file.section(of: heading)
+        let last = max(section.ownEnd - 1, heading.index) - reading.bodyStart
+        let ranges = textView.lineRanges
+        guard ranges.indices.contains(last) else { return }
+        textView.becomeFirstResponder()
+        let end = ranges[last].location + ranges[last].length
+        replace(NSRange(location: end, length: 0), with: "\n\n", cursor: end + 2)
+        textView.scrollRangeToVisible(textView.selectedRange)
+    }
+
+    /// The cursor at the end of the first line starting with `prefix`, or
+    /// at the end of the person's own text.
+    func focus(atLineStartingWith prefix: String?) {
+        let ranges = textView.lineRanges
+        let string = textView.textStorage.string as NSString
+        textView.becomeFirstResponder()
+        if let prefix, let index = ranges.firstIndex(where: { string.substring(with: $0).hasPrefix(prefix) }) {
+            textView.selectedRange = NSRange(location: ranges[index].location + ranges[index].length, length: 0)
+        } else if let edge = lastWritableEnd(before: ranges.count - 1, ranges: ranges) {
+            textView.selectedRange = NSRange(location: edge, length: 0)
+        }
+    }
+
+    #if DEBUG
+    /// `-thock-type "<keys>"` types through the same delegate path as the
+    /// keyboard (`\n` return, `\b` backspace), then saves and leaves the
+    /// note's file in the app's `tmp/editor-dump.md`.
+    func type(_ script: String) {
+        let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}")
+        for character in keys {
+            let range = textView.selectedRange
+            if character == "\u{8}" {
+                let back = NSRange(location: max(range.location - 1, 0), length: range.location > 0 ? 1 : 0)
+                if back.length > 0, textView(textView, shouldChangeTextIn: back, replacementText: "") {
+                    textView.deleteBackward()
+                }
+                continue
+            }
+            if textView(textView, shouldChangeTextIn: range, replacementText: String(character)) {
+                textView.insertText(String(character))
+            }
+        }
+        textView.resignFirstResponder()
+        save()
+        try? (model?.session?.noteText(note) ?? text).write(toFile: NSTemporaryDirectory() + "editor-dump.md", atomically: true, encoding: .utf8)
+    }
+    #endif
+}
+
+/// The bar above the keyboard (V64 §9).
+final class NoteBar: UIInputView {
+    private weak var controller: NoteEditorController?
+    private let stack = UIStackView()
+    private let scroll = UIScrollView()
+    private let chips = UIStackView()
+
+    init(controller: NoteEditorController) {
+        self.controller = controller
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 50), inputViewStyle: .keyboard)
+        allowsSelfSizing = false
+        backgroundColor = Theme.surfaceUI
+        let rule = UIView()
+        rule.backgroundColor = Theme.ruleSoftUI
+        rule.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rule)
+        stack.axis = .horizontal
+        stack.distribution = .fillEqually
+        stack.spacing = 5
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.isHidden = true
+        addSubview(scroll)
+        chips.axis = .horizontal
+        chips.spacing = 6
+        chips.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(chips)
+        NSLayoutConstraint.activate([
+            rule.topAnchor.constraint(equalTo: topAnchor),
+            rule.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rule.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rule.heightAnchor.constraint(equalToConstant: 1),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            scroll.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            scroll.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            chips.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor),
+            chips.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor),
+            chips.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor),
+            chips.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            chips.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
+        ])
+        build()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    private func button(_ symbol: String, label: String, action: @escaping (NoteEditorController) -> Void) -> UIButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
+        configuration.background.backgroundColor = Theme.sunkenUI
+        configuration.background.cornerRadius = 9
+        configuration.baseForegroundColor = Theme.mutedUI
+        let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
+            guard let controller = self?.controller else { return }
+            action(controller)
+            self?.refresh()
+        })
+        button.accessibilityLabel = label
+        return button
+    }
+
+    private func build() {
+        stack.addArrangedSubview(button("checkmark.square", label: "Task") { $0.cycleTask() })
+        stack.addArrangedSubview(button("list.bullet", label: "List") { $0.cycleBullet() })
+        stack.addArrangedSubview(button("textformat.size", label: "Heading") { $0.cycleHeading() })
+        stack.addArrangedSubview(button("clock", label: "Time") { $0.clock() })
+        stack.addArrangedSubview(button("link", label: "Link to a note") { controller in
+            controller.replace(controller.textView.selectedRange, with: "[[", cursor: controller.textView.selectedRange.location + 2)
+        })
+        stack.addArrangedSubview(button("increase.indent", label: "Indent") { $0.indent(true) })
+        stack.addArrangedSubview(button("decrease.indent", label: "Outdent") { $0.indent(false) })
+        stack.addArrangedSubview(button("arrow.uturn.backward", label: "Undo") { $0.textView.undoManager?.undo() })
+        stack.addArrangedSubview(button("keyboard.chevron.compact.down", label: "Done") { $0.textView.resignFirstResponder() })
+    }
+
+    /// While a `[[` is open the bar offers note names instead.
+    func refresh() {
+        guard let suggestions = controller?.suggestions(), !suggestions.isEmpty else {
+            scroll.isHidden = true
+            stack.isHidden = false
+            return
+        }
+        chips.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        for name in suggestions {
+            var configuration = UIButton.Configuration.plain()
+            configuration.attributedTitle = AttributedString(name, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 15, weight: .medium)]))
+            configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
+            configuration.background.backgroundColor = Theme.sunkenUI
+            configuration.background.cornerRadius = 9
+            configuration.baseForegroundColor = Theme.amberUI
+            chips.addArrangedSubview(UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
+                self?.controller?.insertLink(name)
+                self?.refresh()
+            }))
+        }
+        scroll.isHidden = false
+        stack.isHidden = true
+    }
+}
+
+/// A row action's sheet over the editor: a time, or a reminder.
+struct LineSheet: Identifiable, Equatable {
+    enum Kind { case time, remind }
+    var kind: Kind
+    var item: PlannerItem
+    var note: NoteID
+    var id: String { "\(kind)-\(item.line)" }
+}
+
+/// The note editor in SwiftUI, with the header and the chips scrolling
+/// above the text.
+struct NoteEditorView<Header: View>: UIViewRepresentable {
+    @Environment(AppModel.self) private var model
+    var note: NoteID
+    var header: Header
+
+    func makeCoordinator() -> NoteEditorController {
+        NoteEditorController(note: note, model: model)
+    }
+
+    func makeUIView(context: Context) -> NoteTextView {
+        let controller = context.coordinator
+        let view = controller.textView
+        let host = UIHostingController(rootView: AnyView(header.environment(model)))
+        host.view.backgroundColor = .clear
+        host.sizingOptions = .intrinsicContentSize
+        view.addSubview(host.view)
+        view.header = host.view
+        context.coordinator.headerHost = host
+        view.isEditable = !model.isReadOnly
+        model.register(controller)
+        return view
+    }
+
+    func updateUIView(_ view: NoteTextView, context: Context) {
+        let _ = model.revision
+        view.isEditable = !model.isReadOnly
+        context.coordinator.headerHost?.rootView = AnyView(header.environment(model))
+        context.coordinator.mergeFromStore()
+        view.setNeedsLayout()
+    }
+
+    static func dismantleUIView(_ view: NoteTextView, coordinator: NoteEditorController) {
+        coordinator.save()
+        coordinator.model?.unregister(coordinator)
+    }
+}
