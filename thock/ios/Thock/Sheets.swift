@@ -801,6 +801,8 @@ struct RemindMeSheet: View {
     /// The words the reminder is about, shown under the title.
     var subject: String
     var initial: ReminderDue?
+    /// *Reschedule* when the line already carries a reminder.
+    var title = "Remind me"
     var onPick: (ReminderDue) -> Void
 
     @State private var day = Date()
@@ -837,7 +839,7 @@ struct RemindMeSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SheetHeader(leading: "Cancel", title: "Remind me", trailing: "Done", trailingEnabled: pickedIsAhead) {
+            SheetHeader(leading: "Cancel", title: title, trailing: "Done", trailingEnabled: pickedIsAhead) {
                 dismiss()
             } onTrailing: {
                 guard pickedIsAhead else { return }

@@ -37,6 +37,15 @@ public struct StyleSpan: Equatable, Hashable, Sendable {
     }
 }
 
+extension LineKind {
+    public var isListItem: Bool {
+        switch self {
+        case .task, .bullet, .numbered: return true
+        default: return false
+        }
+    }
+}
+
 public enum LineKind: Equatable, Hashable, Sendable {
     case paragraph
     /// A line that is only italic: the template's prompt.
@@ -410,7 +419,13 @@ public enum NoteSyntax {
             }
             return
         }
-        guard let reminder = Reminders.parseLine(text, day: day), let token = reminder.token else { return }
+        guard let reminder = Reminders.parseLine(text, day: day) else { return }
+        guard let token = reminder.token else {
+            // An id whose token was deleted: still a reminder, waiting for
+            // a day.
+            if reminder.id != nil { line.chip = LineChip(label: "which day?", state: .noDay) }
+            return
+        }
         let utf8 = text.utf8
         guard token.range.lowerBound >= 0, token.range.upperBound <= utf8.count else { return }
         let lower = utf8.index(utf8.startIndex, offsetBy: token.range.lowerBound)

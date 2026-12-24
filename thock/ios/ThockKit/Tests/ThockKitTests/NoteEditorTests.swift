@@ -126,6 +126,15 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertFalse(line.syntax.contains { cut(line, $0).contains("rem:") })
     }
 
+    func testAnIdWithoutItsTokenAsksWhichDay() throws {
+        let today = VaultDay(year: 2026, month: 12, day: 24)
+        let note = "# Day\n\n## Day planner\n\n- [ ] Buy a card <!--rem:d5c8c0bc3b38-->\n"
+        let line = try XCTUnwrap(NoteSyntax.read(note, config: config, day: today, today: today).lines.first { $0.text.hasPrefix("- [ ] Buy") })
+        XCTAssertEqual(line.chip, LineChip(label: "which day?", state: .noDay))
+        XCTAssertEqual(line.wordsEnd, "- [ ] Buy a card".utf16.count)
+        XCTAssertEqual(NoteSyntax.read("- [ ] Plain <!--thock:also-->\n", config: config).lines.first?.chip, nil, "a comment that is not an id is not a reminder")
+    }
+
     func testTrailingCommentsEndTheWords() throws {
         let calendar = try XCTUnwrap(line("- [x] 10:00"))
         XCTAssertEqual(calendar.wordsEnd, "- [x] 10:00 - 10:30 Standup".utf16.count)
@@ -280,6 +289,13 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(NoteInput.pasted("\n## Errands", before: "> quote\n", after: ""), "\n## Errands")
         XCTAssertEqual(NoteInput.pasted("- milk\n\n\n", before: "", after: "\nNext"), "- milk\n")
         XCTAssertEqual(NoteInput.pasted("one word", before: "a\n\n", after: ""), "one word", "a one-line paste is left alone")
+    }
+
+    func testJoiningListItemsKeepsTheWordsApart() throws {
+        let task = try XCTUnwrap(line("- [ ] Buy"))
+        XCTAssertEqual(NoteInput.joinGap(above: task, words: task.text, joined: "Read 20 pages"), " ")
+        XCTAssertEqual(NoteInput.joinGap(above: task, words: task.text, joined: " already spaced"), "")
+        XCTAssertEqual(NoteInput.joinGap(above: try XCTUnwrap(line("Slept")), words: "who is", joined: "thinking"), "", "a paragraph joins as typed, as in Notes")
     }
 
     func testJournalEntriesAndBackspace() throws {

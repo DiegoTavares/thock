@@ -387,12 +387,24 @@ xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 xcrun simctl launch "$udid" "$bundle" -thock-script "remind-line:$tomorrow 09.00:Read 20 pages" >/dev/null
 wait_for "the reminder on the planner line" file_has "daily/$today.md" "- [ ] Read 20 pages 📖 (@$tomorrow 09:00) <!--rem:"
 reminder_line="$(sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" | grep -F -- "Read 20 pages 📖 (@")"
+# On a cold launch the chip is placed against the final width, not the
+# zero width of the first layout.
+xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
+chips="$(xcrun simctl get_app_container "$udid" "$bundle" data)/tmp/chips.txt"
+rm -f "$chips"
+xcrun simctl launch "$udid" "$bundle" >/dev/null
+wait_for "the chip placed on a cold launch" test -s "$chips"
+grep -q '^inside' "$chips" || fail "the chip runs past the text: $(cat "$chips")"
 type_into_today -thock-tap-chip "- [ ] Read 20 pages" -thock-type "\\b\\b"
 file_has "daily/$today.md" "$reminder_line" || fail "a tap on the chip and two backspaces changed the reminder line"
 type_into_today -thock-tap-end "- [ ] Read 20 pages" -thock-type " x\\b\\b\\b\\b"
 reminder_id="$(printf '%s' "$reminder_line" | grep -oE '<!--rem:[0-9a-f]+-->')"
 file_has "daily/$today.md" "- [ ] Read 20 pages (@$tomorrow 09:00) $reminder_id" ||
     fail "backspace at the end of a reminder line reached past its words:"$'\n'"$(sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" | grep -F 'Read 20')"
+
+step "note editor: backspace at a task's words takes the marker, then joins with a space"
+type_into_today -thock-tap-end "- [ ] Read 20 pages" -thock-type "\\h\\b\\b"
+wait_for "the task joined onto the one above" file_has "daily/$today.md" "- [x] Buy a birthday card for Dad 🎂 Read 20 pages (@$tomorrow 09:00) $reminder_id"
 
 step "note editor: a journal entry from the dock"
 type_into_today -thock-open journal -thock-type "$token resumed"

@@ -290,6 +290,14 @@ public enum NoteInput {
         return text
     }
 
+    /// What goes between a line's words and the line joined onto it by a
+    /// backspace: one space when the line above is a list item and neither
+    /// side has one, so two items' words don't run together.
+    public static func joinGap(above: SyntaxLine, words: String, joined: String) -> String {
+        guard above.kind.isListItem, let last = words.last, !last.isWhitespace, let first = joined.first, !first.isWhitespace else { return "" }
+        return " "
+    }
+
     /// Backspace pressed right after a line's marker: the marker goes and the
     /// words stay. Returns the line without it, or `nil` when the cursor is
     /// not there.

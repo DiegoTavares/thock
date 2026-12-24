@@ -557,8 +557,18 @@ final class NoteTextView: UITextView {
         set { super.accessibilityElements = newValue }
     }
 
+    /// Called when the text container's width changes: on the first layout
+    /// it is still 0, and chips placed then were placed against nothing.
+    var onWidthChange: (() -> Void)?
+    private var placedWidth: CGFloat = 0
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        let width = textContainer.size.width
+        if width > 0, abs(width - placedWidth) > 0.5 {
+            placedWidth = width
+            DispatchQueue.main.async { [weak self] in self?.onWidthChange?() }
+        }
         guard let header else { return }
         let size = header.sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude))
         header.frame = CGRect(x: 0, y: 0, width: bounds.width, height: size.height)
@@ -646,6 +656,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         textView.delegate = self
         textView.hitTest = { [weak self] point in self?.hit(at: point) }
         textView.readingElements = { [weak self] in self?.accessibilityLines() ?? [] }
+        // Chips are placed against the container's width; restyling resets
+        // the room they took and places them again (round 5).
+        textView.onWidthChange = { [weak self] in self?.restyle() }
         textView.tap.addTarget(self, action: #selector(tapped(_:)))
         let bar = NoteBar(controller: self)
         textView.inputAccessoryView = bar
@@ -783,7 +796,17 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         layout.chipRects = [:]
         let width = textView.textContainer.size.width
         guard width > 0 else { return }
+        var rightmost: CGFloat = 0
         var chips: [(NoteChipBox, NSRange)] = []
+        defer {
+            #if DEBUG
+            // What script/smoke checks: every chip inside the container.
+            if !chips.isEmpty {
+                try? "\(rightmost <= width + 0.5 ? "inside" : "overflow") width=\(Int(width)) right=\(Int(rightmost))\n"
+                    .write(toFile: NSTemporaryDirectory() + "chips.txt", atomically: true, encoding: .utf8)
+            }
+            #endif
+        }
         storage.enumerateAttribute(.noteChip, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
             if let chip = value as? NoteChipBox { chips.append((chip, range)) }
         }
@@ -800,6 +823,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             let origin = chip.below ? CGPoint(x: used.minX, y: used.maxY + 3) : CGPoint(x: used.maxX + 8, y: used.maxY - size.height - 4)
             // Where a tap on it lands, generous as a finger is.
             layout.chipRects[paragraph.location] = CGRect(origin: origin, size: size).insetBy(dx: -10, dy: -8)
+            rightmost = max(rightmost, origin.x + size.width)
             if chip.below, let style = storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle,
                let roomy = style.mutableCopy() as? NSMutableParagraphStyle
             {
@@ -845,6 +869,8 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         }
         textChanged()
     }
+
+
 
     // MARK: UITextViewDelegate
 
@@ -930,6 +956,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         let string = textView.textStorage.string as NSString
         var target: NSRange
         var replacement = ""
+        // Where the caret ends: where the deleted text was, after a joining
+        // space, and at the start of the words when a marker goes.
+        var caretAfter: Int?
         if let line = syntax(index), line.contentStart > 0, offset > 0, offset <= line.contentStart {
             if line.isProtected {
                 refuseProtected(line)
@@ -945,15 +974,23 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             let words = String(decoding: units[0..<wordsEnd], as: UTF16.self)
             let tail = String(decoding: units[wordsEnd...], as: UTF16.self)
             let current = string.substring(with: lineRange)
-            let joined = words + current + tail
+            let gap = NoteInput.joinGap(above: above, words: words, joined: current)
+            let joined = words + gap + current + tail
             let whole = NSRange(location: previous.location, length: NSMaxRange(lineRange) - previous.location)
             let after = string.replacingCharacters(in: whole, with: joined)
             guard NoteProtection.allows(before: text, after: prefix + after, kind: kind, config: config) else {
                 refuseProtected(above)
                 return false
             }
-            replace(whole, with: joined, cursor: previous.location + wordsEnd)
+            replace(whole, with: joined, cursor: previous.location + wordsEnd + gap.utf16.count)
             return false
+        } else if offset == 0, index > 0, let above = syntax(index - 1),
+                  !NoteInput.joinGap(above: above, words: above.text, joined: string.substring(with: lineRange)).isEmpty
+        {
+            // Joining two list items' words: one space between, not none.
+            target = NSRange(location: caret - 1, length: 1)
+            replacement = " "
+            caretAfter = caret
         } else if offset == 0 {
             target = NSRange(location: caret - 1, length: 1)
         } else if proposed.length > 1, NSMaxRange(proposed) == caret, proposed.location >= lineRange.location {
@@ -967,7 +1004,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             refuseProtected(syntax(textView.line(at: target.location, in: ranges)))
             return false
         }
-        replace(target, with: replacement, cursor: target.location)
+        replace(target, with: replacement, cursor: caretAfter ?? target.location)
         return false
     }
 
@@ -1303,7 +1340,8 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 model.lineSheet = LineSheet(kind: .time, item: item, note: self.note)
             })
         }
-        let hasReminder = line.text.contains("(@")
+        // An id with no token is still a reminder at the desk.
+        let hasReminder = line.text.contains("(@") || line.text.contains("<!--rem:")
         actions.append(UIAction(title: hasReminder ? "Reschedule…" : "Remind me…") { [weak self] _ in
             guard let self, let item = self.item(at: index) else { return }
             model.lineSheet = LineSheet(kind: .remind, item: item, note: self.note)
@@ -1511,10 +1549,10 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     }
 
     /// `-thock-type "<keys>"` types through the same delegate path as the
-    /// keyboard (`\n` return, `\b` backspace), then saves and leaves the
+    /// keyboard (`\n` return, `\b` backspace, `\h` Cmd-Left), then saves and leaves the
     /// note's file in the app's `tmp/editor-dump.md`.
     func type(_ script: String) {
-        let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}")
+        let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}").replacingOccurrences(of: "\\h", with: "\u{1}")
         press(Array(keys)[...])
     }
 
@@ -1533,7 +1571,14 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             try? (model?.session?.noteText(note) ?? text).write(toFile: NSTemporaryDirectory() + "editor-dump.md", atomically: true, encoding: .utf8)
             return
         }
-        if character == "\u{8}" {
+        if character == "\u{1}" {
+            // Cmd-Left: the start of the line, as the selection rules see it.
+            let ranges = textView.lineRanges
+            let start = ranges[textView.line(at: textView.selectedRange.location, in: ranges)].location
+            if let position = textView.position(from: textView.beginningOfDocument, offset: start) {
+                textView.selectedTextRange = textView.textRange(from: position, to: position)
+            }
+        } else if character == "\u{8}" {
             // As the keyboard does: ask the delegate about the character
             // before the caret, then delete. A bare `deleteBackward()` from
             // code skips the delegate.
@@ -1836,3 +1881,4 @@ struct NoteEditorView<Header: View>: UIViewRepresentable {
         coordinator.model?.unregister(coordinator)
     }
 }
+

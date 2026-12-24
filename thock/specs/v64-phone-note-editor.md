@@ -82,7 +82,7 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 | a line that is only `_italic_` (the template's hint) | dim italic 15 pt |
 | `<!--…-->` inside a line | syntax; on protected lines hidden even when active |
 | trailing `<!--…-->` (a reminder's `rem:` id, a calendar marker, the conflict marker) | a marker: hidden even on the active line; the line's words end before it |
-| a reminder's `(@date time)` | syntax, shown dim on the active line so a date can be typed; off it, drawn as its chip (*⏰ Tomorrow 09:00*, amber; overdue in the warning colour), after the last word when it fits on that line, otherwise on a line of its own under the words. A tap on the chip opens *Reschedule…* |
+| a reminder's `(@date time)` | syntax, shown dim on the active line so a date can be typed; off it, drawn as its chip (*⏰ Tomorrow 09:00*, amber; overdue in the warning colour), after the last word when it fits on that line, otherwise on a line of its own under the words, measured against the text's final width (placed again whenever it changes). A line that kept its `rem:` id but lost its token shows *which day?*. A tap on the chip opens the reminder sheet, titled *Reschedule* |
 | a desk-kept copy in the day's Reminders | its ` · due · [[note]]` tail hidden, *from Tue* drawn when it was carried |
 | `---`, `___`, `***` | nothing (the H2 below draws the hairline) |
 | blank line | a short gap, full height while the cursor is on it |
@@ -107,7 +107,8 @@ Headings reveal their `#`s, because the level is otherwise invisible. Inline syn
   reminder token and trailing comments. A tap to the right of the line, or Cmd-Right, puts the
   caret there, and typing there goes before ` (@…)`. While the line is edited, the caret may also
   go inside the visible token, but never into or after the comments. A backspace joining a line onto
-  one with such an end puts the words before it.
+  one with such an end puts the words before it. Joining two list items puts one space between
+  their words when neither side has one.
 - **The edges of a hidden marker** (round 2). A caret never rests inside a marker, its first
   character included. A tap to the right of a line resolves to the start of the next line, before
   its hidden marker. When the tap was above that line's first drawn glyph, or the caret came left
@@ -228,6 +229,10 @@ one is open) · `⇥` `⇤` indent by two spaces · `↶` undo · `⌄` dismiss.
 - The planner's "n of m" counts its own tasks, not the calendar's.
 - The Backlog draws the same rounded-square checkbox as the day.
 - The capture editor's heading no longer makes the next line bold.
+- Follow-up, not in V64: writing on a future day (*plan tomorrow tonight*). The editor already
+  creates today's note from its template on the first keystroke. Doing the same for days ahead
+  creates a file the write contract (V33 §14) doesn't list for the phone today, so it wants its own
+  small spec and contract line.
 - Follow-up, not in V64: the capture editor (`RichTextEditor`) still escapes Markdown typed as
   characters (`**x**` is saved as `\**x**`). It needs its own change to that serialiser.
 - Not taken: the emoji gap (`Idea 💡 :`) is the emoji glyph's own side bearing and shows in one

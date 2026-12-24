@@ -66,7 +66,8 @@ struct TodayScreen: View {
                 case .time:
                     SetTimeSheet(item: sheet.item, note: sheet.note)
                 case .remind:
-                    RemindMeSheet(subject: Inline.plainText(sheet.item.label), initial: sheet.item.reminder?.due) { due in
+                    RemindMeSheet(subject: Inline.plainText(sheet.item.label), initial: sheet.item.reminder?.due,
+                                  title: sheet.item.reminder?.token == nil && sheet.item.reminder?.id == nil ? "Remind me" : "Reschedule") { due in
                         model.remindMe(sheet.item, note: sheet.note, due: due)
                     }
                 }
