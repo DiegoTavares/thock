@@ -40,7 +40,6 @@ struct TodayScreen: View {
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
-                .overlay(alignment: .topTrailing) { YouButton() }
             } else {
                 LockedView()
             }
@@ -353,6 +352,9 @@ struct DayHeader: View {
         }
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
+        // Part of the header, so it scrolls away with the date instead of
+        // floating over the note's lines (V64 §3).
+        .overlay(alignment: .topTrailing) { YouButton() }
     }
 }
 
@@ -445,6 +447,7 @@ struct WeekHeader: View {
         .padding(.horizontal, 22)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(alignment: .topTrailing) { YouButton().padding(.trailing, -22) }
     }
 }
 
@@ -515,8 +518,8 @@ struct TodayChips: View {
                 let reminders = model.session.map { session in
                     RemindersScreen.counts(session.reminderIndex(), today: .today(), dateOnlyAt: session.config.reminders.dateOnlyAt)
                 }
-                Chip(title: "Reminders", value: reminders == "nothing due" ? nil : reminders,
-                     tone: reminders?.contains("overdue") == true ? Theme.warn : Theme.amber) {
+                Chip(title: "Reminders", value: reminders,
+                     tone: reminders?.contains("overdue") == true ? Theme.warn : (reminders == "nothing due" ? Theme.dim : Theme.amber)) {
                     model.openReminders()
                 }
             }

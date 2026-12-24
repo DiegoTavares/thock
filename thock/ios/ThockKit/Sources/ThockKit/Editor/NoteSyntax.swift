@@ -94,6 +94,9 @@ public struct SyntaxLine: Equatable, Sendable {
     /// Where the words start: after a list marker, a quote's `>`, or the
     /// journal's stamp. Backspace there takes the marker away.
     public var contentStart = 0
+    /// What a reminder token or a carried copy draws as, after the words:
+    /// *Tomorrow 09:00*, *from Tue* (V45 §7.1, §10.4).
+    public var chip: LineChip?
 
     /// The line as it reads off the cursor, with every hidden character
     /// gone: what VoiceOver says.
@@ -118,6 +121,17 @@ public struct SyntaxLine: Equatable, Sendable {
             kept.append(units[index])
         }
         return String(decoding: kept, as: UTF16.self).trimmingCharacters(in: .whitespaces)
+    }
+}
+
+/// The words a reminder line shows in place of its token.
+public struct LineChip: Equatable, Sendable {
+    public var label: String
+    public var state: ReminderChipState
+
+    public init(label: String, state: ReminderChipState) {
+        self.label = label
+        self.state = state
     }
 }
 
@@ -146,7 +160,9 @@ public struct NoteReading: Equatable, Sendable {
 }
 
 public enum NoteSyntax {
-    public static func read(_ text: String, kind: NoteKind = .daily, config: VaultConfig) -> NoteReading {
+    /// `day` is the note's own day, for a token that names only a time;
+    /// `today` is what the chips are relative to.
+    public static func read(_ text: String, kind: NoteKind = .daily, config: VaultConfig, day: VaultDay? = nil, today: VaultDay = .today()) -> NoteReading {
         let file = TextFile(text)
         let mask = file.contentMask()
         let headings = file.headings()
@@ -212,6 +228,9 @@ public enum NoteSyntax {
                 break
             }
             if text.contains("<!--gcal:") { syntax.isProtected = true }
+            if mask[index] {
+                Self.readReminder(&syntax, day: kind == .daily ? day : nil, today: today)
+            }
             if case .task(let done) = syntax.kind, role == .planner || role == .goals {
                 reading.plannerTotal += 1
                 if done { reading.plannerDone += 1 }
@@ -327,6 +346,40 @@ public enum NoteSyntax {
             line.kind = .hint
         }
         return line
+    }
+
+    /// A reminder's `(@…)` token is syntax, drawn as its chip off the active
+    /// line; a copy the desk keeps in the day's Reminders section hides its
+    /// ` · due · [[note]]` tail and shows *from Tue* when it was carried.
+    static func readReminder(_ line: inout SyntaxLine, day: VaultDay?, today: VaultDay) {
+        switch line.kind {
+        case .paragraph, .task, .bullet, .numbered, .quote: break
+        default: return
+        }
+        let text = line.text
+        if line.role == .reminders, let mirror = MirrorLine(parsing: text) {
+            let tail = mirror.carried.map { Reminders.mirrorSeparator + $0.description } ?? Reminders.mirrorSeparator + "[["
+            if let found = text.range(of: tail, options: .backwards) {
+                let start = text.utf16.distance(from: text.utf16.startIndex, to: found.lowerBound)
+                line.marker.append(LineRange(start, text.utf16.count - start))
+            }
+            if mirror.mark == nil, let carried = mirror.carried {
+                line.chip = LineChip(label: "from \(carried.date.formatted("ddd"))", state: .overdue)
+            }
+            return
+        }
+        guard let reminder = Reminders.parseLine(text, day: day), let token = reminder.token else { return }
+        let utf8 = text.utf8
+        guard token.range.lowerBound >= 0, token.range.upperBound <= utf8.count else { return }
+        let lower = utf8.index(utf8.startIndex, offsetBy: token.range.lowerBound)
+        let upper = utf8.index(utf8.startIndex, offsetBy: token.range.upperBound)
+        var start = text.utf16.distance(from: text.utf16.startIndex, to: lower)
+        let end = text.utf16.distance(from: text.utf16.startIndex, to: upper)
+        // The space before the token goes with it, so the words end clean.
+        let units = Array(text.utf16)
+        if start > 0, units[start - 1] == 32 { start -= 1 }
+        line.syntax.append(LineRange(start, end - start))
+        line.chip = ReminderChip(reminder, today: today).map { LineChip(label: $0.label, state: $0.state) }
     }
 
     /// `**HH:MM** · ` at the start of a journal line: where the time ends and

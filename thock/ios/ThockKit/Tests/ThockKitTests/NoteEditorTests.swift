@@ -114,6 +114,24 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(entry.visibleText, "13:02 Noticed I keep saying yes to things on Thursdays.")
     }
 
+    func testAReminderTokenIsSyntaxDrawnAsItsChip() throws {
+        let today = VaultDay(year: 2026, month: 12, day: 24)
+        let note = "# Day\n\n## Day planner\n\n- [ ] Buy a birthday card for Dad (@2026-12-25 09:00) <!--rem:eb4ea7f34aaf-->\n"
+        let line = try XCTUnwrap(NoteSyntax.read(note, config: config, day: today, today: today).lines.first { $0.text.hasPrefix("- [ ] Buy") })
+        XCTAssertEqual(line.chip, LineChip(label: "Tomorrow 09:00", state: .upcoming))
+        XCTAssertTrue(line.syntax.map { cut(line, $0) }.contains(" (@2026-12-25 09:00)"), "the token and the space before it are syntax")
+        XCTAssertEqual(line.visibleText, "Buy a birthday card for Dad")
+    }
+
+    func testACarriedCopyShowsWhereItCameFrom() throws {
+        let today = VaultDay(year: 2026, month: 12, day: 24)
+        let note = "# Day\n\n## Day planner\n\n### Reminders\n\n- [ ] Pay rent · 2026-12-22 · [[backlog]] <!--rem:a1b2c3d4e5f6-->\n"
+        let line = try XCTUnwrap(NoteSyntax.read(note, config: config, day: today, today: today).lines.first { $0.text.hasPrefix("- [ ] Pay") })
+        XCTAssertEqual(line.role, .reminders)
+        XCTAssertEqual(line.chip, LineChip(label: "from Tue", state: .overdue))
+        XCTAssertEqual(line.visibleText, "Pay rent")
+    }
+
     func testHintHeadingRuleAndBlank() throws {
         XCTAssertEqual(line("_What happened")?.kind, .hint)
         let heading = try XCTUnwrap(line("## Personal"))
@@ -225,6 +243,22 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(NoteInput.leave(line: "18 gym", context: freshPlanner), "- [ ] 18:00 gym")
         XCTAssertEqual(NoteInput.leave(line: "[] milk", context: NoteInput.Context(role: .plain, above: .bullet)), "- [ ] milk")
         XCTAssertNil(NoteInput.leave(line: "milk", context: plain))
+    }
+
+    func testTheJournalStampsANewMomentOnly() throws {
+        let blank = SyntaxLine(text: "", kind: .blank, role: .journal)
+        XCTAssertTrue(NoteInput.stampsNewEntry(previous: blank, lastStamp: "13:48", now: "13:49", arrived: false))
+        XCTAssertFalse(NoteInput.stampsNewEntry(previous: blank, lastStamp: "13:49", now: "13:49", arrived: false), "two thoughts in one minute stay one entry")
+        XCTAssertTrue(NoteInput.stampsNewEntry(previous: blank, lastStamp: "13:49", now: "13:49", arrived: true), "coming into the Journal from elsewhere is a new moment")
+        XCTAssertTrue(NoteInput.stampsNewEntry(previous: blank, lastStamp: nil, now: "13:49", arrived: false))
+        XCTAssertFalse(NoteInput.stampsNewEntry(previous: line("Slept"), lastStamp: nil, now: "13:49", arrived: true), "a continuation line is never stamped")
+    }
+
+    func testAPasteLeavesOneBlankLineAtEachEdge() {
+        XCTAssertEqual(NoteInput.pasted("\n\n## Errands\n- milk", before: "> quote\n\n", after: ""), "## Errands\n- milk")
+        XCTAssertEqual(NoteInput.pasted("\n## Errands", before: "> quote\n", after: ""), "\n## Errands")
+        XCTAssertEqual(NoteInput.pasted("- milk\n\n\n", before: "", after: "\nNext"), "- milk\n")
+        XCTAssertEqual(NoteInput.pasted("one word", before: "a\n\n", after: ""), "one word", "a one-line paste is left alone")
     }
 
     func testJournalEntriesAndBackspace() throws {

@@ -260,6 +260,36 @@ public enum NoteInput {
         }
     }
 
+    /// Whether a new journal paragraph takes a stamp (rule 4): it starts a
+    /// paragraph, and it is a new moment. That is the minute differs from the
+    /// last entry's stamp above it, or the person just came into the Journal
+    /// from elsewhere. Two thoughts typed in the same minute stay one entry.
+    public static func stampsNewEntry(previous: SyntaxLine?, lastStamp: String?, now: String, arrived: Bool) -> Bool {
+        guard startsJournalEntry(previous: previous) else { return false }
+        return arrived || lastStamp != now
+    }
+
+    /// A paste's text with the blank lines at its edges trimmed, so the
+    /// boundary holds at most one blank line, as typing would leave it.
+    public static func pasted(_ text: String, before: String, after: String) -> String {
+        guard text.contains("\n") else { return text }
+        var text = text
+        let trailingBefore = before.reversed().prefix { $0 == "\n" }.count
+        // One newline ends the line above; a second is the one blank line.
+        var leading = text.prefix { $0 == "\n" }.count
+        while leading > 0, trailingBefore + leading > 2 || (before.isEmpty && leading > 0) {
+            text.removeFirst()
+            leading -= 1
+        }
+        let leadingAfter = after.prefix { $0 == "\n" }.count
+        var trailing = text.reversed().prefix { $0 == "\n" }.count
+        while trailing > 0, trailing + leadingAfter > 2 {
+            text.removeLast()
+            trailing -= 1
+        }
+        return text
+    }
+
     /// Backspace pressed right after a line's marker: the marker goes and the
     /// words stay. Returns the line without it, or `nil` when the cursor is
     /// not there.

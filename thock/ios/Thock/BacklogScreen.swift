@@ -415,42 +415,6 @@ struct BacklogRow: View {
     }
 }
 
-/// The Backlog row on today's canvas (V38 §4): the counts, and the way in.
-struct BacklogRowOnToday: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let _ = model.revision
-        let view = model.session?.backlog()
-        let counts = view.map(BacklogScreen.counts) ?? "empty"
-        Button {
-            model.openBacklog()
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Hairline()
-                HStack(alignment: .firstTextBaseline) {
-                    Text("BACKLOG")
-                        .font(Theme.label())
-                        .tracking(1.1)
-                        .foregroundStyle(Theme.dim)
-                    Spacer()
-                    Text(counts)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.dim)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.dim)
-                }
-                .padding(.top, 10)
-                .padding(.bottom, 2)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Backlog, \(counts)")
-    }
-}
-
 /// Editing or adding one task: the words only.
 struct BacklogLineSheet: View {
     @Environment(\.dismiss) private var dismiss

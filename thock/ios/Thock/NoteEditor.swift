@@ -17,6 +17,8 @@ extension NSAttributedString.Key {
     static let noteAgent = NSAttributedString.Key("thock.note.agent")
     /// Words drawn at the right end of the paragraph's first line.
     static let noteAside = NSAttributedString.Key("thock.note.aside")
+    /// A reminder's chip, drawn after the paragraph's last word (`NoteChipBox`).
+    static let noteChip = NSAttributedString.Key("thock.note.chip")
     /// A tap target on a line that is not being edited: a time or a link.
     static let noteTap = NSAttributedString.Key("thock.note.tap")
     /// A newline inside a paragraph, drawn as a space: the file keeps its
@@ -43,6 +45,11 @@ enum NoteHit: Equatable {
 final class NoteGutterBox: NSObject {
     let gutter: NoteGutter
     init(_ gutter: NoteGutter) { self.gutter = gutter }
+}
+
+final class NoteChipBox: NSObject {
+    let text: NSAttributedString
+    init(_ text: NSAttributedString) { self.text = text }
 }
 
 final class NoteLinkBox: NSObject {
@@ -262,6 +269,29 @@ enum NoteStyle {
                 runs.append((nsRange, hidden))
             }
         }
+        // A reminder's chip stands in for its token off the active line. The
+        // last word gets kerning as wide as the chip, so the line leaves room
+        // for it and wraps around it.
+        if let chip = line.chip, !showsSyntax {
+            let color: UIColor
+            switch chip.state {
+            case .upcoming, .today: color = Theme.amberUI
+            case .overdue: color = Theme.warnUI
+            case .closed, .noDay: color = Theme.dimUI
+            }
+            let label = line.role == .reminders ? chip.label : "⏰ " + chip.label
+            let text = NSAttributedString(string: label, attributes: [.font: font(13, weight: .medium), .foregroundColor: color])
+            var concealed = Set<Int>()
+            for range in line.marker + line.syntax { concealed.formUnion(range.start..<range.end) }
+            let units = Array(line.text.utf16)
+            if let last = units.indices.last(where: { !concealed.contains($0) && units[$0] != 32 }) {
+                base[.noteChip] = NoteChipBox(text)
+                // The whole character, or an emoji's second half takes the
+                // kerning and it is ignored.
+                let character = (line.text as NSString).rangeOfComposedCharacterSequence(at: last)
+                runs.append((character, [.kern: text.size().width + 10]))
+            }
+        }
         return (base, runs)
     }
 }
@@ -361,6 +391,15 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 let size = text.size()
                 let inset: CGFloat = attributes[.noteAgent] != nil ? 12 : 0
                 text.draw(at: CGPoint(x: origin.x + container.size.width - size.width - inset, y: origin.y + used.midY - size.height / 2))
+            }
+            if let chip = attributes[.noteChip] as? NoteChipBox {
+                var last = NSMaxRange(enclosing) - 1
+                while last > visible, storage.attribute(.noteHidden, at: last, effectiveRange: nil) != nil || (storage.string as NSString).character(at: last) == 10 {
+                    last -= 1
+                }
+                let lineRect = self.lineFragmentUsedRect(forGlyphAt: self.glyphIndexForCharacter(at: last), effectiveRange: nil)
+                let size = chip.text.size()
+                chip.text.draw(at: CGPoint(x: origin.x + lineRect.maxX - size.width - 2, y: origin.y + lineRect.maxY - size.height - 4))
             }
             guard let box = attributes[.noteGutter] as? NoteGutterBox, let style else { return }
             let font = (attributes[.font] as? UIFont) ?? NoteStyle.font(17)
@@ -578,6 +617,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     private var warnedProtected = false
     /// A journal line whose first letter was just typed, to stamp.
     private var stampLine: Int?
+    /// The caret came into the Journal from elsewhere since the last stamp:
+    /// the next new paragraph there is a new moment (V64 §6 rule 4).
+    private var arrivedInJournal = false
     /// Where the caret was before this change of selection.
     private var lastCaret: Int?
     private var warnedRefused = false
@@ -599,6 +641,11 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     var config: VaultConfig { model?.session?.config ?? VaultConfig(config: nil) }
     var clockNow: String { model?.session?.writes().clock ?? "00:00" }
+
+    /// The note read for drawing, with reminder chips relative to today.
+    func readNote(_ text: String) -> NoteReading {
+        NoteSyntax.read(text, kind: kind, config: config, day: note.day, today: .today())
+    }
     var headerHost: UIHostingController<AnyView>?
     var kind: NoteKind { note.kind }
     var isToday: Bool { note == .day(.today()) }
@@ -615,7 +662,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     /// Puts a whole note in the view, keeping what did not change, so the
     /// cursor and the scroll stay where they were.
     private func show(_ note: String) {
-        let next = NoteSyntax.read(note, kind: kind, config: config)
+        let next = readNote(note)
         let lines = TextFile(note).lines
         prefix = lines.prefix(next.bodyStart).map { $0.text + $0.terminator }.joined()
         var body = lines.dropFirst(next.bodyStart).map(\.text).joined(separator: "\n")
@@ -772,20 +819,48 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         }
         if isToday, range.length == 0, textView.markedTextRange == nil, let line, line.role == .journal, line.text.isEmpty,
            text.count == 1, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           NoteInput.startsJournalEntry(previous: syntax(index - 1))
+           NoteInput.stampsNewEntry(previous: syntax(index - 1), lastStamp: lastStamp(above: index), now: clockNow, arrived: arrivedInJournal)
         {
             // The letter goes in as typed, then the stamp in front of it:
             // replacing the keystroke itself confuses the keyboard's idea of
             // the word being typed.
             stampLine = index
+            arrivedInJournal = false
+        }
+        if text.count > 1, text.contains("\n"), textView.markedTextRange == nil {
+            // A paste: at most one blank line where it meets the note.
+            let string = self.textView.textStorage.string as NSString
+            let pasted = NoteInput.pasted(text, before: string.substring(to: range.location), after: string.substring(from: NSMaxRange(range)))
+            if pasted != text {
+                let after = string.replacingCharacters(in: range, with: pasted)
+                guard NoteProtection.allows(before: self.text, after: prefix + after, kind: kind, config: config) else {
+                    refuseProtected(line, many: true)
+                    return false
+                }
+                replace(range, with: pasted, cursor: range.location + pasted.utf16.count)
+                return false
+            }
         }
 
         let after = (self.textView.textStorage.string as NSString).replacingCharacters(in: range, with: text)
         guard NoteProtection.allows(before: self.text, after: prefix + after, kind: kind, config: config) else {
-            refuseProtected(line)
+            refuseProtected(line, many: self.textView.line(at: NSMaxRange(range), in: ranges) != index)
             return false
         }
         return true
+    }
+
+    /// The stamp of the nearest journal entry above a line, if any.
+    private func lastStamp(above index: Int) -> String? {
+        let lines = bodyLines
+        var above = min(index, lines.count) - 1
+        while above >= 0, lines[above].role == .journal {
+            if let stamp = lines[above].spans.first(where: { $0.style == .stamp }) {
+                return String(decoding: Array(lines[above].text.utf16)[stamp.range.start..<stamp.range.end], as: UTF16.self)
+            }
+            above -= 1
+        }
+        return nil
     }
 
     /// Backspace with nothing selected, decided here rather than by UIKit:
@@ -839,7 +914,13 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         return NoteInput.Context(role: role, above: kind, blankAbove: blankAbove)
     }
 
-    private func refuseProtected(_ line: SyntaxLine?) {
+    /// `many` is a change across lines (a selection, a paste): it is refused
+    /// whole, so the toast says nothing of it was lost.
+    private func refuseProtected(_ line: SyntaxLine?, many: Bool = false) {
+        if many {
+            model?.show("Some of this is kept by the desk; nothing was deleted.", action: "")
+            return
+        }
         guard !warnedProtected else { return }
         warnedProtected = true
         switch line?.role {
@@ -865,7 +946,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     }
 
     private func textChanged() {
-        reading = NoteSyntax.read(text, kind: kind, config: config)
+        reading = readNote(text)
         restyle()
         bar?.refresh()
         scheduleSave()
@@ -902,9 +983,13 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         guard textView.isFirstResponder else { return }
         if index != activeLine {
             let left = activeLine
+            let leftRole = left.flatMap { syntax($0)?.role }
             leave(left)
             let refreshed = self.textView.lineRanges
             activeLine = self.textView.line(at: textView.selectedRange.location, in: refreshed)
+            if leftRole != .journal, syntax(activeLine ?? 0)?.role == .journal {
+                arrivedInJournal = true
+            }
             enteredText = syntax(activeLine ?? 0)?.text
             restyle()
             if left != nil { save() }
@@ -955,12 +1040,13 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             ? NSRange(location: selection.location + delta, length: selection.length)
             : selection
         applying = false
-        reading = NoteSyntax.read(text, kind: kind, config: config)
+        reading = readNote(text)
     }
 
     func textViewDidBeginEditing(_ textView: UITextView) {
         model?.isEditingNote = true
         activeLine = self.textView.line(at: textView.selectedRange.location, in: self.textView.lineRanges)
+        arrivedInJournal = syntax(activeLine ?? 0)?.role == .journal
         enteredText = syntax(activeLine ?? 0)?.text
         restyle()
     }
@@ -1165,6 +1251,18 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     // MARK: The bar
 
+    /// Tints the caret's line while its actions are open, or clears it.
+    func tint(_ on: Bool) {
+        guard on else {
+            restyle()
+            return
+        }
+        let ranges = textView.lineRanges
+        let index = currentLine
+        guard ranges.indices.contains(index) else { return }
+        textView.textStorage.addAttribute(.backgroundColor, value: Theme.amberSoftUI, range: ranges[index])
+    }
+
     /// Sets the line's marker: a task, a bullet, a heading level or none.
     func setMarker(_ marker: String) {
         let ranges = textView.lineRanges
@@ -1264,6 +1362,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         textView.becomeFirstResponder()
         let end = ranges[last].location + ranges[last].length
         replace(NSRange(location: end, length: 0), with: "\n\n", cursor: end + 2)
+        arrivedInJournal = true
         textView.scrollRangeToVisible(textView.selectedRange)
     }
 
@@ -1334,6 +1433,21 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     #endif
 }
 
+/// A bar button that says when its menu opens and closes.
+final class MenuButton: UIButton {
+    var onMenu: ((Bool) -> Void)?
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
+        super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        onMenu?(true)
+    }
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: UIContextMenuInteractionAnimating?) {
+        super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        onMenu?(false)
+    }
+}
+
 /// The bar above the keyboard (V64 §9).
 final class NoteBar: UIInputView {
     private weak var controller: NoteEditorController?
@@ -1391,14 +1505,14 @@ final class NoteBar: UIInputView {
         fatalError("init(coder:) is not used")
     }
 
-    private func button(_ symbol: String, label: String, action: @escaping (NoteEditorController) -> Void) -> UIButton {
+    private func button(_ symbol: String, label: String, action: @escaping (NoteEditorController) -> Void) -> MenuButton {
         var configuration = UIButton.Configuration.plain()
         configuration.image = UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
         configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
         configuration.background.backgroundColor = Theme.sunkenUI
         configuration.background.cornerRadius = 9
         configuration.baseForegroundColor = Theme.mutedUI
-        let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
+        let button = MenuButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
             guard let controller = self?.controller else { return }
             action(controller)
             self?.refresh()
@@ -1412,6 +1526,8 @@ final class NoteBar: UIInputView {
         stack.addArrangedSubview(button("list.bullet", label: "List") { $0.cycleBullet() })
         stack.addArrangedSubview(button("textformat.size", label: "Heading") { $0.cycleHeading() })
         let clock = button("clock", label: "Time") { $0.clock() }
+        // The menu covers the line it acts on; the line shows through tinted.
+        clock.onMenu = { [weak self] open in self?.controller?.tint(open) }
         self.clock = clock
         stack.addArrangedSubview(clock)
         stack.addArrangedSubview(button("link", label: "Link to a note") { controller in
@@ -1499,8 +1615,9 @@ extension NoteEditorController {
     /// is a button whose value is done or not done and whose activation
     /// ticks it; a heading is a header; any other line puts the caret there.
     func accessibilityLines() -> [Any] {
+        // The header is a subview VoiceOver finds on its own; listing it
+        // here too read the date and the chips twice.
         var elements: [Any] = []
-        if let header = textView.header { elements.append(header) }
         textView.layoutIfNeeded()
         let ranges = textView.lineRanges
         let lines = Array(reading.lines.dropFirst(reading.bodyStart))

@@ -55,6 +55,8 @@ queued, so the desk ends with exactly the text the phone shows.
 ```
 
 - The header (eyebrow, title, chevron to the calendar, `…`) is unchanged and scrolls with the note.
+  The `…` button is part of the header, so it scrolls away with the date rather than floating over
+  the note's lines (round 3).
   The note's title line and front matter are not in the editor and are never written.
 - Health, Energy, Inbox, Backlog and Reminders leave the middle of the note and become one row of
   chips under the header (today only), each with its old wording and destination.
@@ -79,6 +81,8 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 | `**13:02** · ` at the start of a Journal line | dim 13 pt stamp; `**` and ` · ` are markers |
 | a line that is only `_italic_` (the template's hint) | dim italic 15 pt |
 | `<!--…-->` | syntax; on protected lines hidden even when active |
+| a reminder's `(@date time)` | syntax, drawn off the active line as its chip after the words (*⏰ Tomorrow 09:00*, amber; overdue in the warning colour), in room the last word's kerning reserves |
+| a desk-kept copy in the day's Reminders | its ` · due · [[note]]` tail hidden, *from Tue* drawn when it was carried |
 | `---`, `___`, `***` | nothing (the H2 below draws the hairline) |
 | blank line | a short gap, full height while the cursor is on it |
 | table, fenced code | monospace on the sunken colour, editable as source |
@@ -114,6 +118,9 @@ Headings reveal their `#`s, because the level is otherwise invisible. Inline syn
 - Coming back from the background (the lock removes the canvas) puts the caret, the scroll and
   the keyboard back as they were.
 - Protected lines (§7) take a tick and nothing else; typing there is refused with a toast, once.
+  A change across lines (a selection, a paste) that touches one is refused whole: *Some of this is
+  kept by the desk; nothing was deleted.*
+- While the clock's line actions are open, the line they act on is tinted.
 
 ## 6. Interpreting what is typed (`NoteInput`, pure)
 
@@ -136,14 +143,17 @@ rewrites the line being left.
    A typed `- [ ] 18:00 Gym` is left alone. The week's goals do the same without times.
 4. **Journal stamps.** On today's note, the first character typed on a new paragraph of the
    Journal (an empty line after a blank line, the heading or the hint) is preceded by
-   `**HH:MM** · `. It is ordinary text: backspace right after it removes it. Past days get no
+   `**HH:MM** · `, **when it is a new moment**: the minute differs from the last entry's stamp
+   above, or the caret just came into the Journal from elsewhere (the dock's *journal*, a tap from
+   another section, starting to edit there). Two thoughts typed in one minute stay one entry. It is ordinary text: backspace right after it removes it. Past days get no
    stamp; continuation lines and edits get none.
 5. **Blank lines keep the file reading as the screen does.** When a changed line is left right
    under a line of another block kind, a blank line goes above it. That covers a paragraph under
    a list (otherwise the last item's lazy continuation), a paragraph under the hint (otherwise
    the hint's paragraph), a list under a paragraph, and a heading under anything. A soft break
    inside a paragraph, a list under a list and text right under a heading stay as typed.
-6. **Nothing moves between sections.** A line lands where it was typed; interpretation chooses its
+6. **A paste** keeps at most one blank line where it meets the note.
+7. **Nothing moves between sections.** A line lands where it was typed; interpretation chooses its
    form, never its place.
 
 ## 7. What can't be typed into
