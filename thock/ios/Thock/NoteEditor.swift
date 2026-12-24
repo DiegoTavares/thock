@@ -13,6 +13,8 @@ extension NSAttributedString.Key {
     static let noteGutter = NSAttributedString.Key("thock.note.gutter")
     /// A hairline above the paragraph: a level-2 heading.
     static let noteRule = NSAttributedString.Key("thock.note.rule")
+    /// A hairline through the paragraph: a `---` the person wrote.
+    static let noteHairline = NSAttributedString.Key("thock.note.hairline")
     /// The agent's block: amber ground and its left rule.
     static let noteAgent = NSAttributedString.Key("thock.note.agent")
     /// Words drawn at the right end of the paragraph's first line.
@@ -191,6 +193,12 @@ enum NoteStyle {
             if active {
                 textColor = Theme.dimUI
                 base[.paragraphStyle] = paragraph(indent: indent, tail: tail)
+            } else if line.drawsRule {
+                // A rule of the person's draws as one; the section closer
+                // before a heading draws nothing, the heading has its line.
+                bodyFont = font(2)
+                base[.paragraphStyle] = paragraph(indent: indent, line: 17, tail: tail)
+                base[.noteHairline] = true
             } else {
                 bodyFont = font(2)
                 base[.paragraphStyle] = paragraph(indent: indent, line: 2, tail: tail)
@@ -380,6 +388,10 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             let used = self.lineFragmentUsedRect(forGlyphAt: anchor, effectiveRange: nil)
             let attributes = storage.attributes(at: enclosing.location, effectiveRange: nil)
             let style = attributes[.paragraphStyle] as? NSParagraphStyle
+            if attributes[.noteHairline] != nil {
+                Theme.ruleUI.setFill()
+                UIBezierPath(rect: CGRect(x: origin.x + (style?.headIndent ?? 0), y: origin.y + first.midY, width: container.size.width - (style?.headIndent ?? 0), height: 1)).fill()
+            }
             if attributes[.noteRule] != nil {
                 Theme.ruleUI.setFill()
                 UIBezierPath(rect: CGRect(x: origin.x, y: origin.y + used.minY - 11, width: container.size.width, height: 1)).fill()
@@ -651,7 +663,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     private var arrivedInJournal = false
     /// Where the caret was before this change of selection.
     private var lastCaret: Int?
-    private var warnedRefused = false
+    /// The unsavable changes last told about: a new one is always said, the
+    /// same ones aren't said again on every save.
+    private var refusedTold: [NoteDiff.Hunk] = []
     private var bar: NoteBar?
 
     init(note: NoteID, model: AppModel) {
@@ -1327,10 +1341,10 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         do {
             let plan = try session.saveNote(note, base: base, text: current)
             base = session.noteText(note) ?? plan.text
-            if !plan.refused.isEmpty, !warnedRefused {
-                warnedRefused = true
+            if !plan.refused.isEmpty, plan.refused != refusedTold {
                 model.show("Part of this can't be saved from the phone yet.", action: "")
             }
+            refusedTold = plan.refused
         } catch VaultSessionError.readOnly {
             model.show("This phone is read-only until Thock Plus is renewed.", action: "")
         } catch {

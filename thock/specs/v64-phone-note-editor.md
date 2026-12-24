@@ -80,11 +80,11 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 | `[[note]]`, `[t](url)` | amber or blue link text; brackets and URL are syntax |
 | `**13:02** · ` at the start of a Journal line | dim 13 pt stamp; `**` and ` · ` are markers |
 | a line that is only `_italic_` (the template's hint) | dim italic 15 pt |
-| `<!--…-->` inside a line | syntax; on protected lines hidden even when active |
-| trailing `<!--…-->` (a reminder's `rem:` id, a calendar marker, the conflict marker) | a marker: hidden even on the active line; the line's words end before it |
+| `<!--…-->` the person wrote, anywhere in a line | their text: drawn dim in monospace, never hidden, so what is typed after it stays after it (round 8) |
+| the desk's trailing comments (`<!--rem:…-->`, `<!--gcal:…-->`, `<!--thock:…-->`) | a marker: hidden even on the active line, with the one space before it; the line's words end before it |
 | a reminder's `(@date time)` | syntax, shown dim on the active line so a date can be typed; off it, drawn as its chip (*⏰ Tomorrow 09:00*, amber; overdue in the warning colour), after the last word when it fits on that line, otherwise on a line of its own under the words, measured against the text's final width (placed again whenever it changes). A line that kept its `rem:` id but lost its token shows *which day?*. A tap on the chip opens the reminder sheet, titled *Reschedule* |
 | a desk-kept copy in the day's Reminders | its ` · due · [[note]]` tail hidden, *from Tue* drawn when it was carried |
-| `---`, `___`, `***` | nothing (the H2 below draws the hairline) |
+| `---`, `___`, `***` | a hairline; nothing when next to an H2, which draws its own (round 8) |
 | blank line | a short gap, full height while the cursor is on it |
 | table, fenced code | monospace on the sunken colour, editable as source |
 | an agent level-1 section | the amber block with its left rule and "written by Thock" |
@@ -178,7 +178,8 @@ rewrites the line being left.
 5. **Blank lines keep the file reading as the screen does.** When a changed line is left right
    under a line of another block kind, a blank line goes above it. That covers a paragraph under
    a list (otherwise the last item's lazy continuation), a paragraph under the hint (otherwise
-   the hint's paragraph), a list under a paragraph, and a heading under anything. A soft break
+   the hint's paragraph), a list under a paragraph, a heading under anything, and a `---` rule under text (which
+   would otherwise underline the text into a setext heading). A soft break
    inside a paragraph, a list under a list and text right under a heading stay as typed.
 6. **A paste** keeps at most one blank line where it meets the note. Spaces left before a line's
    trailing comments (a deleted token leaves two) collapse to one when the line is left.
@@ -215,6 +216,9 @@ to the background (the existing `setLeaving` hook). Same text, nothing sent.
    - lines only inserted → `append` with `after:` the line above (V46's anchor), or plain
      `append` at the end of a section's body or own lines;
    - non-blank lines only removed → one `remove_line` each;
+   - lines replaced by more or fewer lines: also tried as the old lines removed and the new ones
+     appended after the line above, which reaches a line no write can address once emptied and,
+     at the whole-file scope, carries a closing `---` a section's body leaves out (round 8);
    - otherwise `replace_section` of the deepest heading whose section holds the whole hunk and no
      new heading at or above its own level, then its parents.
 3. **A candidate is taken only if `SyncCore.apply` on the running text gives exactly the expected

@@ -452,7 +452,9 @@ struct WeekHeader: View {
         .padding(.horizontal, 22)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(alignment: .topTrailing) { YouButton().padding(.trailing, -22) }
+        // Over the full width, as on the day, so it keeps the same inset.
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .topTrailing) { YouButton() }
     }
 }
 

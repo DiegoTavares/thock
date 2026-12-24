@@ -97,9 +97,10 @@ final class NoteEditorTests: XCTestCase {
 
         let linked = NoteSyntax.line("See [[Budget 2027|the budget]] and [the post](https://x.org) `code` ~~old~~ <!--c-->", role: .plain, isHeading: false)
         XCTAssertEqual(linked.spans.map { cut(linked, $0.range) }, ["the budget", "the post", "code", "old", "<!--c-->"])
+        XCTAssertFalse(linked.syntax.contains { cut(linked, $0) == "<!--c-->" }, "a comment in the words is shown, never hidden")
         XCTAssertEqual(linked.spans.first?.style, .link(.note("Budget 2027")))
         XCTAssertEqual(linked.spans[1].style, .link(.web("https://x.org")))
-        XCTAssertEqual(linked.syntax.map { cut(linked, $0) }, ["[[Budget 2027|", "]]", "[", "](https://x.org)", "`", "`", "~~", "~~", "<!--c-->"])
+        XCTAssertEqual(linked.syntax.map { cut(linked, $0) }, ["[[Budget 2027|", "]]", "[", "](https://x.org)", "`", "`", "~~", "~~"])
 
         let snake = NoteSyntax.line("a snake_case_name and 2 * 3 * 4", role: .plain, isHeading: false)
         XCTAssertTrue(snake.spans.isEmpty)
@@ -167,6 +168,24 @@ final class NoteEditorTests: XCTestCase {
         let read = try XCTUnwrap(NoteSyntax.read("# Day\n\n## Day planner\n\n" + text + "\n", config: config).lines.first { $0.text == text })
         XCTAssertEqual(read.wordsEnd, "- [ ] Read (@2026-12-25 ".utf16.count, "the second space is still text the caret can stand after")
         XCTAssertEqual(read.marker.last.map { cut(read, $0) }, " <!--rem:d5c8c0bc3b38-->")
+    }
+
+    func testATypedCommentStaysWhereItWasTyped() throws {
+        let text = "After <!-- a note --> the rule"
+        let read = try XCTUnwrap(NoteSyntax.read("# Day\n\n## Personal\n\n" + text + "\n", config: config).lines.first { $0.text == text })
+        XCTAssertNil(read.wordsEnd, "the comment is the person's, not a tail")
+        let trailing = "After <!-- a note -->"
+        XCTAssertNil(try XCTUnwrap(NoteSyntax.read("# Day\n\n## Personal\n\n" + trailing + "\n", config: config).lines.first { $0.text == trailing }).wordsEnd,
+                     "even at the end of the line, so typing after it goes after it")
+        XCTAssertEqual(line("- [x] 10:00")?.wordsEnd, "- [x] 10:00 - 10:30 Standup".utf16.count, "the desk's calendar marker is still the tail")
+    }
+
+    func testARuleDrawsItsHairlineAwayFromSections() throws {
+        let note = "# Day\n\n## Personal\n\nPlan\n\n---\n\nAfter\n\n___\n\n## Next\n"
+        let rules = NoteSyntax.read(note, config: config).lines.filter { $0.kind == .rule }
+        XCTAssertEqual(rules.map(\.drawsRule), [true, false], "the section closer before a heading draws nothing; the heading has its own")
+        XCTAssertTrue(NoteInput.needsBlankLine(.rule, below: .paragraph), "`---` under text would underline it into a heading")
+        XCTAssertFalse(NoteInput.needsBlankLine(.rule, below: .heading(level: 2)))
     }
 
     func testTrailingCommentsEndTheWords() throws {
@@ -456,6 +475,26 @@ final class NoteEditorTests: XCTestCase {
         let base = "# Day\n\n## Day planner\n\n- [ ] Call\n- [ ] Call\n"
         let plan = assertRoundTrip(base, "# Day\n\n## Day planner\n\n- [ ] Call\n- [x] Call\n", kinds: [.replaceLine])
         XCTAssertEqual(plan.writes.first?.ordinal, 1)
+    }
+
+    func testARuleTypedAtTheEndOfASection() {
+        let current = Self.note.replacingOccurrences(of: "> \"The days are long.\"\n", with: "> \"The days are long.\"\n\nPlan -- maybe\n\n---\n")
+        assertRoundTrip(Self.note, current, kinds: [.append])
+        // The last section of a note, with the empty quote line return left.
+        let base = "# Day\n\n## Personal\n\n> \"Short.\"\n> \n"
+        let plan = NoteDiff.plan(base: base, current: "# Day\n\n## Personal\n\n> \"Short.\"\n\nPlan -- maybe\n\n---\n", make: make)
+        XCTAssertEqual(plan.refused, [], "a rule at the end of the note is still the person's line")
+    }
+
+    func testAnEmptyTaskTurnedIntoProse() {
+        let base = Self.note.replacingOccurrences(of: "- [ ] Read 20 pages\n", with: "- [ ] Read 20 pages\n- [ ] \n")
+        let current = Self.note.replacingOccurrences(of: "- [ ] Read 20 pages\n", with: "- [ ] Read 20 pages\n\nA note\n")
+        let plan = assertRoundTrip(base, current, kinds: plannedKinds(base, current))
+        XCTAssertTrue(plan.text.contains("\nA note\n"))
+    }
+
+    func plannedKinds(_ base: String, _ current: String) -> [WriteKind] {
+        NoteDiff.plan(base: base, current: current, make: make).writes.map(\.kind)
     }
 
     func testBlankOnlyChangesWriteNothing() {

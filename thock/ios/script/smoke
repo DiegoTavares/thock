@@ -436,6 +436,8 @@ wait_for "the typed comment as typed" file_has "daily/$today.md" "<!-- x $token 
 sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" | grep -qxF -- "---" ||
     fail "the typed rule was changed"
 file_has "daily/$today.md" "Plain \"quoted\" -- 'text' $token" || fail "quotes or dashes were substituted"
+type_into_today -thock-at "Plain \"quoted\"" -thock-type "\\nAfter <!-- a note --> the rule $token"
+wait_for "the typed comment kept where it was typed" file_has "daily/$today.md" "After <!-- a note --> the rule $token"
 
 step "note editor: a journal entry from the dock"
 type_into_today -thock-open journal -thock-type "$token resumed"

@@ -161,6 +161,14 @@ public enum NoteInput {
             case .blank, .rule, .comment: return nil
             }
         }
+        // `---` right under text is a setext heading's underline: the desk
+        // would read the text above as a heading.
+        if kind == .rule {
+            switch above {
+            case .paragraph, .hint, .task, .bullet, .numbered, .quote: return true
+            default: return false
+            }
+        }
         guard let line = family(kind), let upper = family(above) else { return false }
         if case .heading = above { return false }
         if case .heading = kind { return true }

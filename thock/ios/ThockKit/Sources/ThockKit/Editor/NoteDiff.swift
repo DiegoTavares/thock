@@ -170,10 +170,15 @@ public enum NoteDiff {
         if old == new {
             return [(0..<old).map(Step.replace)]
         }
+        // Also: take the old lines out, then put the new ones in after the
+        // line above. It is the one shape that reaches a line no write can
+        // address once replaced (an emptied `> `), and at the whole-file
+        // scope it carries a closing rule a section's body leaves out.
+        let removeThenInsert = Array(repeating: Step.remove, count: old) + [.insertAfter(0)]
         if old < new {
-            return [(0..<old).map(Step.replace) + [.insertAfter(old)]]
+            return [(0..<old).map(Step.replace) + [.insertAfter(old)], removeThenInsert]
         }
-        return [(0..<new).map(Step.replace) + Array(repeating: .remove, count: old - new)]
+        return [(0..<new).map(Step.replace) + Array(repeating: .remove, count: old - new), removeThenInsert]
     }
 
     static func run(_ steps: [Step], hunk: Hunk, scope: HeadingLine?, file: TextFile, expected: [String], make: (WriteKind) -> WriteDocument) -> ([WriteDocument], TextFile)? {

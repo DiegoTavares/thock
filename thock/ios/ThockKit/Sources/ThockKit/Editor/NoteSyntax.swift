@@ -107,6 +107,9 @@ public struct SyntaxLine: Equatable, Sendable {
     /// reminder's id, a calendar marker) and a reminder token right before
     /// them. The end of the line, for the caret and for typing (V64 §5).
     public var wordsEnd: Int?
+    /// A rule that draws its hairline: one not next to a level-2 heading,
+    /// which draws its own.
+    public var drawsRule = false
     /// What a reminder token or a carried copy draws as, after the words:
     /// *Tomorrow 09:00*, *from Tue* (V45 §7.1, §10.4).
     public var chip: LineChip?
@@ -252,6 +255,15 @@ public enum NoteSyntax {
             lines.append(syntax)
         }
 
+        for index in lines.indices where lines[index].kind == .rule {
+            func neighbour(_ step: Int) -> LineKind? {
+                var probe = index + step
+                while lines.indices.contains(probe), lines[probe].kind == .blank { probe += step }
+                return lines.indices.contains(probe) ? lines[probe].kind : nil
+            }
+            lines[index].drawsRule = neighbour(-1) != .heading(level: 2) && neighbour(1) != .heading(level: 2)
+        }
+
         var runStart: Int?
         for index in lines.indices {
             // An agent section is one run with its blank lines; every other
@@ -377,7 +389,10 @@ public enum NoteSyntax {
         while true {
             while probe > 0, units[probe - 1] == 32 || units[probe - 1] == 9 { probe -= 1 }
             guard probe >= 3, Array(units[(probe - 3)..<probe]) == Array("-->".utf16),
-                  let open = NoteSyntax.lastOpen(units, before: probe - 3)
+                  let open = NoteSyntax.lastOpen(units, before: probe - 3),
+                  // Only the desk's own comments are its tail; one the person
+                  // types is their text, kept where it was typed (round 8).
+                  tailPrefixes.contains(where: { String(decoding: units[open...], as: UTF16.self).hasPrefix($0) })
             else { break }
             probe = open
             start = open
@@ -392,6 +407,9 @@ public enum NoteSyntax {
         line.marker.append(LineRange(start, units.count - start))
         line.wordsEnd = start
     }
+
+    /// The trailing comments the desk writes and pairs lines by.
+    static let tailPrefixes = ["<!--rem:", "<!--gcal:", "<!--thock:"]
 
     static func lastOpen(_ units: [UInt16], before end: Int) -> Int? {
         let open = Array("<!--".utf16)
@@ -502,8 +520,10 @@ public enum NoteSyntax {
                 continue
             }
             if unit == less, starts(units, at: index, with: "<!--"), let end = find(units, "-->", from: index + 4) {
+                // A comment in the words is the person's text: drawn dim, never
+                // hidden, so what is typed after it stays after it. The desk's
+                // trailing comments are hidden as the line's tail instead.
                 let range = LineRange(index, end + 3 - index)
-                syntax.append(range)
                 spans.append(StyleSpan(range, .comment))
                 index = end + 3
                 continue
