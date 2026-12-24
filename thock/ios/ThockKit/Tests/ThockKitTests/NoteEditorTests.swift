@@ -1,0 +1,344 @@
+import Foundation
+import XCTest
+@testable import ThockKit
+
+/// The day as one document (V64): reading lines for the editor, what typing
+/// means, and turning the editor's text into writes.
+final class NoteEditorTests: XCTestCase {
+    let config = VaultConfig(config: nil)
+
+    static let note = """
+    # Thursday, December 24, 2026
+
+    ___
+
+    ## Journal
+
+    _What happened, what you noticed, how it went._
+
+    Slept badly, but the morning walk fixed it. Coffee with **Ana**, who is
+    thinking about changing jobs.
+
+    **13:02** · Noticed I keep saying yes to things on Thursdays.
+
+    ___
+
+    ## Day planner
+
+    - [x] 08:00 - 08:30 Morning walk
+    - [ ] Buy a birthday card for Dad
+    - [ ] Read 20 pages
+
+    ### Calendar
+
+    - [x] 10:00 - 10:30 Standup <!--gcal:9f2c1ab4e7d0-->
+
+    ___
+
+    ## Personal
+
+    - Groceries: eggs, spinach
+    > "The days are long."
+
+    # Daily Closure
+
+    You closed three of four planned lines.
+
+    """
+
+    func lines(_ text: String = note) -> [SyntaxLine] {
+        NoteSyntax.read(text, config: config).lines
+    }
+
+    func line(_ prefix: String, in text: String = note) -> SyntaxLine? {
+        lines(text).first { $0.text.hasPrefix(prefix) }
+    }
+
+    func cut(_ line: SyntaxLine, _ range: LineRange) -> String {
+        String(decoding: Array(line.text.utf16)[range.start..<range.end], as: UTF16.self)
+    }
+
+    // MARK: Reading
+
+    func testTheTitleIsNotInTheBody() {
+        let reading = NoteSyntax.read(Self.note, config: config)
+        XCTAssertEqual(reading.bodyStart, 1)
+        XCTAssertEqual(NoteSyntax.read("---\ntags: x\n---\n\nHello\n", config: config).bodyStart, 3)
+        XCTAssertEqual(NoteSyntax.read("Hello\n# Later\n", config: config).bodyStart, 0)
+    }
+
+    func testRolesFollowTheSections() throws {
+        XCTAssertEqual(line("Slept")?.role, .journal)
+        XCTAssertEqual(line("- [ ] Buy")?.role, .planner)
+        XCTAssertEqual(line("- [x] 10:00")?.role, .calendar)
+        XCTAssertEqual(line("- Groceries")?.role, .plain)
+        XCTAssertEqual(line("You closed")?.role, .agent)
+        XCTAssertEqual(line("# Daily Closure")?.role, .agent)
+    }
+
+    func testTaskMarkerTimeAndCheckbox() throws {
+        let task = try XCTUnwrap(line("- [x] 08:00"))
+        XCTAssertEqual(task.kind, .task(done: true))
+        XCTAssertEqual(task.marker.map { cut(task, $0) }, ["- [x] "])
+        XCTAssertEqual(task.checkbox.map { Array(task.text.utf16)[$0] }, UInt16(UInt8(ascii: "x")))
+        let time = try XCTUnwrap(task.spans.first { $0.style == .time })
+        XCTAssertEqual(cut(task, time.range), "08:00 - 08:30")
+    }
+
+    func testInlineSyntaxIsHiddenNotRemoved() throws {
+        let paragraph = try XCTUnwrap(line("Slept"))
+        XCTAssertEqual(paragraph.kind, .paragraph)
+        XCTAssertEqual(paragraph.syntax.map { cut(paragraph, $0) }, ["**", "**"])
+        let bold = try XCTUnwrap(paragraph.spans.first { $0.style == .bold })
+        XCTAssertEqual(cut(paragraph, bold.range), "Ana")
+
+        let linked = NoteSyntax.line("See [[Budget 2027|the budget]] and [the post](https://x.org) `code` ~~old~~ <!--c-->", role: .plain, isHeading: false)
+        XCTAssertEqual(linked.spans.map { cut(linked, $0.range) }, ["the budget", "the post", "code", "old", "<!--c-->"])
+        XCTAssertEqual(linked.spans.first?.style, .link(.note("Budget 2027")))
+        XCTAssertEqual(linked.spans[1].style, .link(.web("https://x.org")))
+        XCTAssertEqual(linked.syntax.map { cut(linked, $0) }, ["[[Budget 2027|", "]]", "[", "](https://x.org)", "`", "`", "~~", "~~", "<!--c-->"])
+
+        let snake = NoteSyntax.line("a snake_case_name and 2 * 3 * 4", role: .plain, isHeading: false)
+        XCTAssertTrue(snake.spans.isEmpty)
+        XCTAssertTrue(snake.syntax.isEmpty)
+    }
+
+    func testJournalStampIsAMarker() throws {
+        let entry = try XCTUnwrap(line("**13:02**"))
+        XCTAssertEqual(entry.marker.map { cut(entry, $0) }, ["**", "** · "])
+        XCTAssertEqual(entry.spans.first.map { cut(entry, $0.range) }, "13:02")
+        XCTAssertEqual(entry.contentStart, 12, "backspace after the stamp takes it away")
+    }
+
+    func testHintHeadingRuleAndBlank() throws {
+        XCTAssertEqual(line("_What happened")?.kind, .hint)
+        let heading = try XCTUnwrap(line("## Personal"))
+        XCTAssertEqual(heading.kind, .heading(level: 2))
+        XCTAssertEqual(heading.syntax.map { cut(heading, $0) }, ["## "])
+        XCTAssertEqual(line("___")?.kind, .rule)
+        XCTAssertEqual(lines()[1].kind, .blank)
+        XCTAssertEqual(line("> \"The")?.kind, .quote)
+        XCTAssertEqual(line("    - nested", in: "- top\n    - nested\n")?.depth, 2)
+    }
+
+    func testProtectedRuns() {
+        let reading = NoteSyntax.read(Self.note, config: config)
+        let runs = reading.protectedRuns.map { Array(reading.lines[$0].map(\.text)) }
+        XCTAssertEqual(runs.first, ["### Calendar"])
+        XCTAssertEqual(runs[1], ["- [x] 10:00 - 10:30 Standup <!--gcal:9f2c1ab4e7d0-->"])
+        XCTAssertEqual(runs.last?.first, "# Daily Closure")
+        XCTAssertEqual(runs.last?.last, "You closed three of four planned lines.")
+        XCTAssertEqual(reading.plannerTotal, 3, "the calendar's meetings are not the plan's lines")
+        XCTAssertEqual(reading.plannerDone, 1)
+    }
+
+    func testProtection() {
+        let note = Self.note
+        func allows(_ after: String) -> Bool {
+            NoteProtection.allows(before: note, after: after, kind: .daily, config: config)
+        }
+        XCTAssertTrue(allows(note.replacingOccurrences(of: "Read 20 pages", with: "Read 30 pages")))
+        XCTAssertFalse(allows(note.replacingOccurrences(of: "Standup", with: "Stand-up")))
+        XCTAssertFalse(allows(note.replacingOccurrences(of: "three of four", with: "all")))
+        XCTAssertFalse(allows(note.replacingOccurrences(of: "# Daily Closure\n\n", with: "# Daily Closure\n\nMine\n")))
+        XCTAssertFalse(allows(note + "Typed after the agent\n"), "nothing goes below the agent's section")
+        XCTAssertTrue(allows(note.replacingOccurrences(of: "> \"The days are long.\"\n", with: "> \"The days are long.\"\nNew line\n")))
+        XCTAssertFalse(allows(note.replacingOccurrences(of: "### Calendar\n\n- [x] 10:00", with: "### Calendar\n- [x] 10:00").replacingOccurrences(of: "### Calendar", with: "")))
+    }
+
+    // MARK: Typing
+
+    func testReturnContinuesAndEndsLists() {
+        XCTAssertEqual(NoteInput.returnKey(line: "- [x] Milk", cursor: 10, role: .plain), .init(text: "- [x] Milk\n- [ ] ", cursor: 17))
+        XCTAssertEqual(NoteInput.returnKey(line: "  - eggs", cursor: 8, role: .plain), .init(text: "  - eggs\n  - ", cursor: 13))
+        XCTAssertEqual(NoteInput.returnKey(line: "3. three", cursor: 8, role: .plain), .init(text: "3. three\n4. ", cursor: 12))
+        XCTAssertEqual(NoteInput.returnKey(line: "> quoted", cursor: 8, role: .plain), .init(text: "> quoted\n> ", cursor: 11))
+        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] ", cursor: 6, role: .plain), .init(text: "", cursor: 0), "return on an empty item ends the list")
+        XCTAssertEqual(NoteInput.returnKey(line: "- [ ] Buy milk", cursor: 9, role: .plain), .init(text: "- [ ] Buy\n- [ ]  milk", cursor: 16))
+        XCTAssertNil(NoteInput.returnKey(line: "Plain words", cursor: 11, role: .plain))
+        XCTAssertNil(NoteInput.returnKey(line: "## Errands", cursor: 10, role: .plain))
+    }
+
+    func testPlannerLinesBecomeTasks() {
+        XCTAssertEqual(NoteInput.returnKey(line: "Gym", cursor: 3, role: .planner), .init(text: "- [ ] Gym\n- [ ] ", cursor: 16))
+        XCTAssertEqual(NoteInput.planned("18 gym", role: .planner), "- [ ] 18:00 gym")
+        XCTAssertEqual(NoteInput.planned("18:00 Gym", role: .planner), "- [ ] 18:00 Gym")
+        XCTAssertEqual(NoteInput.planned("18.30 Gym", role: .planner), "- [ ] 18:30 Gym")
+        XCTAssertEqual(NoteInput.planned("6pm gym", role: .planner), "- [ ] 18:00 gym")
+        XCTAssertEqual(NoteInput.planned("9-10:30 deep work", role: .planner), "- [ ] 09:00 - 10:30 deep work")
+        XCTAssertEqual(NoteInput.planned("9am-10 standup", role: .planner), "- [ ] 09:00 - 10:00 standup")
+        XCTAssertEqual(NoteInput.planned("3 calls to make", role: .planner), "- [ ] 3 calls to make", "a bare digit is a count")
+        XCTAssertEqual(NoteInput.planned("- [ ] 6pm gym", role: .planner), "- [ ] 18:00 gym")
+        XCTAssertNil(NoteInput.planned("- [ ] 18:00 Gym", role: .planner), "a task typed in full is left alone")
+        XCTAssertNil(NoteInput.planned("- a note", role: .planner))
+        XCTAssertNil(NoteInput.planned("### Work", role: .planner))
+        XCTAssertNil(NoteInput.planned("_a hint_", role: .planner))
+        XCTAssertNil(NoteInput.planned("", role: .planner))
+        XCTAssertEqual(NoteInput.planned("18 friends over", role: .goals), "- [ ] 18 friends over", "goals take no time")
+        XCTAssertEqual(NoteInput.leave(line: "18 gym", role: .planner), "- [ ] 18:00 gym")
+        XCTAssertEqual(NoteInput.leave(line: "[] milk", role: .plain), "- [ ] milk")
+        XCTAssertNil(NoteInput.leave(line: "milk", role: .plain))
+    }
+
+    func testJournalEntriesAndBackspace() throws {
+        XCTAssertEqual(NoteInput.stamp(clock: "09:05"), "**09:05** · ")
+        let all = lines()
+        let blank = try XCTUnwrap(all.firstIndex { $0.text.hasPrefix("**13:02**") }) - 1
+        XCTAssertTrue(NoteInput.startsJournalEntry(previous: all[blank]))
+        XCTAssertFalse(NoteInput.startsJournalEntry(previous: line("Slept")))
+        let task = try XCTUnwrap(line("- [ ] Buy"))
+        XCTAssertEqual(NoteInput.backspace(line: task, cursor: 6), "Buy a birthday card for Dad")
+        let entry = try XCTUnwrap(line("**13:02**"))
+        XCTAssertEqual(NoteInput.backspace(line: entry, cursor: 12), "Noticed I keep saying yes to things on Thursdays.")
+        XCTAssertNil(NoteInput.backspace(line: task, cursor: 7))
+    }
+
+    // MARK: Writes
+
+    func make(_ kind: WriteKind) -> WriteDocument {
+        WriteDocument(clientID: UUID().uuidString, kind: kind, path: "daily/2026-12-24.md", madeAt: "2026-12-24T10:00:00Z", deviceID: "phone")
+    }
+
+    /// The plan's writes applied to `base` one by one give `current` exactly.
+    @discardableResult
+    func assertRoundTrip(_ base: String, _ current: String, kinds: [WriteKind], file: StaticString = #filePath, line: UInt = #line) -> NoteDiff.Plan {
+        let plan = NoteDiff.plan(base: base, current: current, make: make)
+        XCTAssertEqual(plan.writes.map(\.kind), kinds, file: file, line: line)
+        XCTAssertTrue(plan.refused.isEmpty, file: file, line: line)
+        var text = base
+        for write in plan.writes {
+            text = SyncCore.apply(existing: text, write: write).text
+            XCTAssertTrue(SyncCore.effectPresent(content: text, write: write), "a rebase would apply it twice", file: file, line: line)
+        }
+        XCTAssertEqual(text, current, file: file, line: line)
+        XCTAssertEqual(plan.text, current, file: file, line: line)
+        return plan
+    }
+
+    func testNothingChangedNothingWritten() {
+        assertRoundTrip(Self.note, Self.note, kinds: [])
+    }
+
+    func testOneWordIsOneLine() {
+        let plan = assertRoundTrip(Self.note, Self.note.replacingOccurrences(of: "Read 20 pages", with: "Read 30 pages"), kinds: [.replaceLine])
+        XCTAssertEqual(plan.writes.first?.heading?.text, "Day planner")
+    }
+
+    func testAWrappedParagraphKeepsItsLines() {
+        let current = Self.note.replacingOccurrences(of: "thinking about changing", with: "thinking about switching")
+        let plan = assertRoundTrip(Self.note, current, kinds: [.replaceLine])
+        XCTAssertEqual(plan.writes.first?.newLine, "thinking about switching jobs.")
+    }
+
+    func testALineBetweenTwoPlannerLines() {
+        let current = Self.note.replacingOccurrences(of: "- [ ] Buy a birthday card for Dad\n", with: "- [ ] Buy a birthday card for Dad\n- [ ] 18:00 Gym\n")
+        let plan = assertRoundTrip(Self.note, current, kinds: [.append])
+        XCTAssertEqual(plan.writes.first?.after?.lineHash, SyncCore.lineHash("- [ ] Buy a birthday card for Dad"))
+    }
+
+    func testANewJournalEntry() {
+        let current = Self.note.replacingOccurrences(of: "on Thursdays.\n", with: "on Thursdays.\n\n**15:00** · A walk after lunch.\n")
+        let plan = assertRoundTrip(Self.note, current, kinds: [.append])
+        XCTAssertEqual(plan.writes.first?.lines, ["", "**15:00** · A walk after lunch."])
+    }
+
+    func testATickOnACalendarLine() {
+        assertRoundTrip(Self.note, Self.note.replacingOccurrences(of: "- [x] 10:00", with: "- [ ] 10:00"), kinds: [.replaceLine])
+    }
+
+    func testRemovingALine() {
+        assertRoundTrip(Self.note, Self.note.replacingOccurrences(of: "- [ ] Read 20 pages\n", with: ""), kinds: [.removeLine])
+    }
+
+    func testRemovingAParagraphAndItsBlankLine() {
+        let current = Self.note.replacingOccurrences(of: "**13:02** · Noticed I keep saying yes to things on Thursdays.\n\n", with: "")
+        assertRoundTrip(Self.note, current, kinds: [.replaceSection])
+    }
+
+    func testSplittingALine() {
+        let current = Self.note.replacingOccurrences(of: "- Groceries: eggs, spinach\n", with: "- Groceries: eggs\n- spinach\n")
+        assertRoundTrip(Self.note, current, kinds: [.replaceLine, .append])
+    }
+
+    func testATypedHeadingStartsASectionWhereItWasTyped() {
+        let current = Self.note.replacingOccurrences(of: "> \"The days are long.\"\n", with: "> \"The days are long.\"\n\n## Errands\n\n- [ ] Pay the rent\n")
+        let plan = assertRoundTrip(Self.note, current, kinds: [.append])
+        XCTAssertEqual(plan.writes.first?.heading?.level, 1, "a level-2 heading is written under the title, so its section is whole")
+        XCTAssertFalse(plan.text.contains("**Pay"))
+    }
+
+    func testEditsInTwoSections() {
+        let current = Self.note
+            .replacingOccurrences(of: "Coffee with", with: "Tea with")
+            .replacingOccurrences(of: "- Groceries: eggs, spinach\n", with: "- Groceries: eggs, spinach\n- Flowers\n")
+        assertRoundTrip(Self.note, current, kinds: [.replaceLine, .append])
+    }
+
+    func testIntoAnEmptySection() {
+        let base = "# Day\n\n## Journal\n\n## Day planner\n"
+        assertRoundTrip(base, "# Day\n\n## Journal\n\nFirst words.\n\n## Day planner\n", kinds: [.append])
+    }
+
+    func testDuplicateLinesUseTheirOrdinal() {
+        let base = "# Day\n\n## Day planner\n\n- [ ] Call\n- [ ] Call\n"
+        let plan = assertRoundTrip(base, "# Day\n\n## Day planner\n\n- [ ] Call\n- [x] Call\n", kinds: [.replaceLine])
+        XCTAssertEqual(plan.writes.first?.ordinal, 1)
+    }
+
+    func testBlankOnlyChangesWriteNothing() {
+        let current = Self.note.replacingOccurrences(of: "- [ ] Read 20 pages\n", with: "- [ ] Read 20 pages\n\n")
+        let plan = NoteDiff.plan(base: Self.note, current: current, make: make)
+        XCTAssertTrue(plan.writes.isEmpty)
+        XCTAssertEqual(plan.blankOnly, 1)
+    }
+
+    func testAnUntitledPreambleCannotBeRewrittenWhole() {
+        let base = "First line\n\nSecond line\n\n## Journal\n"
+        let current = "First and second line\n\n## Journal\n"
+        let plan = NoteDiff.plan(base: base, current: current, make: make)
+        XCTAssertEqual(plan.refused.count, 1)
+        XCTAssertTrue(plan.writes.isEmpty)
+        XCTAssertEqual(plan.text, base)
+    }
+
+    func testFromTheTemplateSeed() {
+        let seed = Template.expand(Template.defaultDaily, day: VaultDay(year: 2026, month: 12, day: 24), time: "10:00", title: "2026-12-24")
+        let current = seed.replacingOccurrences(of: "## Day planner\n", with: "## Day planner\n\n- [ ] 18:00 gym\n")
+        let plan = NoteDiff.plan(base: seed, current: current, make: make)
+        XCTAssertTrue(plan.refused.isEmpty)
+        XCTAssertEqual(plan.text, current)
+    }
+
+    func testADeskEditInAnotherSectionStillApplies() {
+        let current = Self.note.replacingOccurrences(of: "Read 20 pages", with: "Read 30 pages")
+        let plan = NoteDiff.plan(base: Self.note, current: current, make: make)
+        let desk = Self.note.replacingOccurrences(of: "Coffee with", with: "Tea with")
+        let landed = plan.writes.reduce(desk) { SyncCore.apply(existing: $0, write: $1).text }
+        XCTAssertEqual(landed, desk.replacingOccurrences(of: "Read 20 pages", with: "Read 30 pages"))
+    }
+
+    // MARK: Merging
+
+    func testMergeTakesBothSidesWhereTheyDoNotMeet() {
+        let mine = Self.note.replacingOccurrences(of: "Read 20 pages", with: "Read 30 pages")
+        let theirs = Self.note.replacingOccurrences(of: "Coffee with", with: "Tea with")
+        XCTAssertEqual(LineMerge.merge(base: Self.note, mine: mine, theirs: theirs),
+                       Self.note.replacingOccurrences(of: "Read 20 pages", with: "Read 30 pages").replacingOccurrences(of: "Coffee with", with: "Tea with"))
+    }
+
+    func testMergeInsertionBesideAChange() {
+        let base = "a\nb\nc\n"
+        XCTAssertEqual(LineMerge.merge(base: base, mine: "a\nnew\nb\nc\n", theirs: "a\nB\nc\n"), "a\nnew\nB\nc\n")
+    }
+
+    func testMergeKeepsBothVersionsOfOneLine() {
+        let base = "a\nb\nc\n"
+        XCTAssertEqual(LineMerge.merge(base: base, mine: "a\nmine\nc\n", theirs: "a\ntheirs\nc\n"), "a\nmine\ntheirs\nc\n")
+        XCTAssertEqual(LineMerge.merge(base: base, mine: "a\nsame\nc\n", theirs: "a\nsame\nc\n"), "a\nsame\nc\n")
+    }
+
+    func testMergeWithNoLocalChangeIsTheirs() {
+        let theirs = Self.note + "\nMore from the desk\n"
+        XCTAssertEqual(LineMerge.merge(base: Self.note, mine: Self.note, theirs: theirs), theirs)
+    }
+}
