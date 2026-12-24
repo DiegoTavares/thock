@@ -121,6 +121,27 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(line.chip, LineChip(label: "Tomorrow 09:00", state: .upcoming))
         XCTAssertTrue(line.syntax.map { cut(line, $0) }.contains(" (@2026-12-25 09:00)"), "the token and the space before it are syntax")
         XCTAssertEqual(line.visibleText, "Buy a birthday card for Dad")
+        XCTAssertEqual(line.wordsEnd, "- [ ] Buy a birthday card for Dad".utf16.count, "the end of the line is before the token")
+        XCTAssertTrue(line.marker.map { cut(line, $0) }.contains(" <!--rem:eb4ea7f34aaf-->"), "the id is a marker: never revealed, even while editing")
+        XCTAssertFalse(line.syntax.contains { cut(line, $0).contains("rem:") })
+    }
+
+    func testTrailingCommentsEndTheWords() throws {
+        let calendar = try XCTUnwrap(line("- [x] 10:00"))
+        XCTAssertEqual(calendar.wordsEnd, "- [x] 10:00 - 10:30 Standup".utf16.count)
+        XCTAssertEqual(line("- [ ] Read")?.wordsEnd, nil, "a line with nothing after its words ends at its end")
+    }
+
+    func testAReminderIdCanOnlyGoWithItsLine() {
+        let note = "# Day\n\n## Day planner\n\n- [ ] Buy a card (@2026-12-25 09:00) <!--rem:d5c8c0bc3b38-->\n- [ ] Read\n"
+        func allows(_ after: String) -> Bool {
+            NoteProtection.allows(before: note, after: after, kind: .daily, config: config)
+        }
+        XCTAssertFalse(allows(note.replacingOccurrences(of: "<!--rem:d5c8c0bc3b38-->", with: "<!--red5c8c0bc3b38-->")), "a broken id")
+        XCTAssertFalse(allows(note.replacingOccurrences(of: "(@2026-12-25 09:00) <!--rem:", with: "(@2026-1rem:")), "half a comment")
+        XCTAssertTrue(allows(note.replacingOccurrences(of: "Buy a card", with: "Buy a nice card")), "the words stay the person's")
+        XCTAssertTrue(allows(note.replacingOccurrences(of: "(@2026-12-25 09:00)", with: "(@2026-12-26 09:00)")), "the token is editable")
+        XCTAssertTrue(allows(note.replacingOccurrences(of: "- [ ] Buy a card (@2026-12-25 09:00) <!--rem:d5c8c0bc3b38-->\n", with: "")), "the whole line can go")
     }
 
     func testACarriedCopyShowsWhereItCameFrom() throws {

@@ -36,6 +36,8 @@ enum NoteGutter: Equatable {
 /// What a tap that is not for the cursor lands on.
 enum NoteHit: Equatable {
     case checkbox(line: Int)
+    /// A reminder's chip: *Reschedule…*.
+    case chip(line: Int)
     case time(line: Int)
     case link(LinkTarget)
     /// The agent's section, which takes no cursor.
@@ -49,6 +51,9 @@ final class NoteGutterBox: NSObject {
 
 final class NoteChipBox: NSObject {
     let text: NSAttributedString
+    /// Drawn on a line of its own under the words, when it doesn't fit
+    /// after the last word (set once the paragraph is laid out).
+    var below = false
     init(_ text: NSAttributedString) { self.text = text }
 }
 
@@ -269,9 +274,9 @@ enum NoteStyle {
                 runs.append((nsRange, hidden))
             }
         }
-        // A reminder's chip stands in for its token off the active line. The
-        // last word gets kerning as wide as the chip, so the line leaves room
-        // for it and wraps around it.
+        // A reminder's chip stands in for its token off the active line: after
+        // the last word when it fits there, otherwise on a line of its own
+        // (`NoteEditorController.placeChips`).
         if let chip = line.chip, !showsSyntax {
             let color: UIColor
             switch chip.state {
@@ -281,16 +286,7 @@ enum NoteStyle {
             }
             let label = line.role == .reminders ? chip.label : "⏰ " + chip.label
             let text = NSAttributedString(string: label, attributes: [.font: font(13, weight: .medium), .foregroundColor: color])
-            var concealed = Set<Int>()
-            for range in line.marker + line.syntax { concealed.formUnion(range.start..<range.end) }
-            let units = Array(line.text.utf16)
-            if let last = units.indices.last(where: { !concealed.contains($0) && units[$0] != 32 }) {
-                base[.noteChip] = NoteChipBox(text)
-                // The whole character, or an emoji's second half takes the
-                // kerning and it is ignored.
-                let character = (line.text as NSString).rangeOfComposedCharacterSequence(at: last)
-                runs.append((character, [.kern: text.size().width + 10]))
-            }
+            base[.noteChip] = NoteChipBox(text)
         }
         return (base, runs)
     }
@@ -299,6 +295,10 @@ enum NoteStyle {
 /// Draws what the text holds only as syntax: checkboxes, bullets, numbers,
 /// the quote's rule, the hairline over a section, the agent's block.
 final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
+    /// Where each paragraph's chip was last drawn, by the paragraph's first
+    /// character, in container coordinates: what a tap on it hits.
+    var chipRects: [Int: CGRect] = [:]
+
     override init() {
         super.init()
         delegate = self
@@ -399,7 +399,10 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 }
                 let lineRect = self.lineFragmentUsedRect(forGlyphAt: self.glyphIndexForCharacter(at: last), effectiveRange: nil)
                 let size = chip.text.size()
-                chip.text.draw(at: CGPoint(x: origin.x + lineRect.maxX - size.width - 2, y: origin.y + lineRect.maxY - size.height - 4))
+                let point = chip.below
+                    ? CGPoint(x: (style?.headIndent ?? 0), y: lineRect.maxY + 3)
+                    : CGPoint(x: lineRect.maxX + 8, y: lineRect.maxY - size.height - 4)
+                chip.text.draw(at: CGPoint(x: origin.x + point.x, y: origin.y + point.y))
             }
             guard let box = attributes[.noteGutter] as? NoteGutterBox, let style else { return }
             let font = (attributes[.font] as? UIFont) ?? NoteStyle.font(17)
@@ -609,7 +612,18 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     private(set) var base = ""
     /// The title and front matter, above what the text view holds.
     private var prefix = ""
-    private var reading = NoteReading(lines: [], bodyStart: 0, protectedRuns: [])
+    private var reading = NoteReading(lines: [], bodyStart: 0, protectedRuns: []) {
+        didSet { readText = text }
+    }
+    /// The text `reading` was read from.
+    private var readText = ""
+
+    /// UIKit reports a new selection before the edit that moved it: the
+    /// caret rules must not judge a fresh keystroke by the line before it.
+    private func readIfStale() {
+        let current = text
+        if current != readText { reading = readNote(current) }
+    }
     private var activeLine: Int?
     private var enteredText: String?
     private var applying = false
@@ -753,9 +767,46 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         let all = NSRange(location: 0, length: storage.length)
         textView.layout.invalidateGlyphs(forCharacterRange: all, changeInLength: 0, actualCharacterRange: nil)
         textView.layout.invalidateLayout(forCharacterRange: all, actualCharacterRange: nil)
+        placeChips()
         textView.setNeedsDisplay()
         textView.cachedElements = nil
         textView.typingAttributes = typingAttributes()
+    }
+
+    /// A chip goes after the paragraph's last word when it fits on that line;
+    /// otherwise the paragraph gets room below its words and the chip goes
+    /// there. Reserving its width after the word pushed words onto a line of
+    /// their own (round 3).
+    private func placeChips() {
+        let storage = textView.textStorage
+        let layout = textView.layout
+        layout.chipRects = [:]
+        let width = textView.textContainer.size.width
+        guard width > 0 else { return }
+        var chips: [(NoteChipBox, NSRange)] = []
+        storage.enumerateAttribute(.noteChip, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+            if let chip = value as? NoteChipBox { chips.append((chip, range)) }
+        }
+        for (chip, range) in chips {
+            let paragraph = (storage.string as NSString).paragraphRange(for: NSRange(location: range.location, length: 0))
+            var last = NSMaxRange(paragraph) - 1
+            while last > paragraph.location, storage.attribute(.noteHidden, at: last, effectiveRange: nil) != nil || (storage.string as NSString).character(at: last) == 10 {
+                last -= 1
+            }
+            layout.ensureLayout(forCharacterRange: paragraph)
+            let used = layout.lineFragmentUsedRect(forGlyphAt: layout.glyphIndexForCharacter(at: last), effectiveRange: nil)
+            let size = chip.text.size()
+            chip.below = used.maxX + 8 + size.width > width
+            let origin = chip.below ? CGPoint(x: used.minX, y: used.maxY + 3) : CGPoint(x: used.maxX + 8, y: used.maxY - size.height - 4)
+            // Where a tap on it lands, generous as a finger is.
+            layout.chipRects[paragraph.location] = CGRect(origin: origin, size: size).insetBy(dx: -10, dy: -8)
+            if chip.below, let style = storage.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle,
+               let roomy = style.mutableCopy() as? NSMutableParagraphStyle
+            {
+                roomy.paragraphSpacing += chip.text.size().height + 4
+                storage.addAttribute(.paragraphStyle, value: roomy, range: paragraph)
+            }
+        }
     }
 
     private func typingAttributes() -> [NSAttributedString.Key: Any] {
@@ -800,6 +851,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
         if applying { return true }
         guard model?.isReadOnly == false else { return false }
+        readIfStale()
         let ranges = self.textView.lineRanges
         let index = self.textView.line(at: range.location, in: ranges)
         let lineRange = ranges[index]
@@ -885,6 +937,23 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             }
             target = lineRange
             replacement = NoteInput.backspace(line: line, cursor: line.contentStart) ?? ""
+        } else if offset == 0, index > 0, let above = syntax(index - 1), let wordsEnd = above.wordsEnd {
+            // Joining onto a line whose end is the desk's (an id, a token):
+            // the words go before it, never after the id.
+            let previous = ranges[index - 1]
+            let units = Array(above.text.utf16)
+            let words = String(decoding: units[0..<wordsEnd], as: UTF16.self)
+            let tail = String(decoding: units[wordsEnd...], as: UTF16.self)
+            let current = string.substring(with: lineRange)
+            let joined = words + current + tail
+            let whole = NSRange(location: previous.location, length: NSMaxRange(lineRange) - previous.location)
+            let after = string.replacingCharacters(in: whole, with: joined)
+            guard NoteProtection.allows(before: text, after: prefix + after, kind: kind, config: config) else {
+                refuseProtected(above)
+                return false
+            }
+            replace(whole, with: joined, cursor: previous.location + wordsEnd)
+            return false
         } else if offset == 0 {
             target = NSRange(location: caret - 1, length: 1)
         } else if proposed.length > 1, NSMaxRange(proposed) == caret, proposed.location >= lineRange.location {
@@ -954,6 +1023,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     func textViewDidChangeSelection(_ textView: UITextView) {
         guard !applying else { return }
+        readIfStale()
         let ranges = self.textView.lineRanges
         let index = self.textView.line(at: textView.selectedRange.location, in: ranges)
         // A caret inside a hidden marker, its start included, is moved out
@@ -973,6 +1043,25 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                     textView.selectedRange = NSRange(location: wordsStart, length: 0)
                 }
                 return
+            }
+            // Past the words are the desk's comments, and a reminder token
+            // that shows only while its line is edited: the caret stops at the
+            // end of the words, or inside the token while it is visible.
+            if let wordsEnd = line.wordsEnd, offset > wordsEnd {
+                let token = line.syntax.first { $0.start == wordsEnd }
+                var target = wordsEnd
+                if index == activeLine, textView.isFirstResponder, let token {
+                    // Right after the token's leading space is where a wrapped
+                    // line breaks: still the end of the words, not the token.
+                    let units = Array(line.text.utf16)
+                    var spaces = token.start
+                    while spaces < token.end, units[spaces] == 32 { spaces += 1 }
+                    target = offset <= spaces ? wordsEnd : min(offset, token.end)
+                }
+                if target != offset {
+                    textView.selectedRange = NSRange(location: ranges[index].location + target, length: 0)
+                    return
+                }
             }
             if line.role == .agent, let edge = lastWritableEnd(before: index, ranges: ranges) {
                 textView.selectedRange = NSRange(location: edge, length: 0)
@@ -1108,7 +1197,12 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     // MARK: Taps
 
-    private func hit(at point: CGPoint) -> NoteHit? {
+    func hit(at point: CGPoint) -> NoteHit? {
+        let inContainer = CGPoint(x: point.x - textView.textContainerInset.left, y: point.y - textView.textContainerInset.top)
+        if model?.isReadOnly == false, let start = textView.layout.chipRects.first(where: { $0.value.contains(inContainer) })?.key {
+            let index = textView.line(at: start, in: textView.lineRanges)
+            if index != activeLine || !textView.isFirstResponder { return .chip(line: index) }
+        }
         guard let character = textView.characterIndex(at: point) else { return nil }
         let ranges = textView.lineRanges
         let index = textView.line(at: character, in: ranges)
@@ -1138,6 +1232,8 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             toggle(line: index)
         case .time(let index):
             if let item = item(at: index) { model?.lineSheet = LineSheet(kind: .time, item: item, note: note) }
+        case .chip(let index):
+            if let item = item(at: index) { model?.lineSheet = LineSheet(kind: .remind, item: item, note: note) }
         case .link(let target):
             model?.follow(target)
         case .agent:
@@ -1398,6 +1494,22 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         }
     }
 
+    /// A tap on a line's reminder chip, through the same hit test a finger
+    /// goes through.
+    func tapChip(ofLineStartingWith prefix: String) {
+        textView.layoutIfNeeded()
+        let ranges = textView.lineRanges
+        let string = textView.textStorage.string as NSString
+        guard let index = ranges.firstIndex(where: { string.substring(with: $0).hasPrefix(prefix) }),
+              let rect = textView.layout.chipRects[ranges[index].location]
+        else { return }
+        let point = CGPoint(x: rect.midX + textView.textContainerInset.left, y: rect.midY + textView.textContainerInset.top)
+        textView.lastTouch = (point, Date())
+        if case .chip(let line)? = hit(at: point), let item = item(at: line) {
+            model?.lineSheet = LineSheet(kind: .remind, item: item, note: note)
+        }
+    }
+
     /// `-thock-type "<keys>"` types through the same delegate path as the
     /// keyboard (`\n` return, `\b` backspace), then saves and leaves the
     /// note's file in the app's `tmp/editor-dump.md`.
@@ -1410,6 +1522,11 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     /// settles the selection between keys, and a backspace sent in the same
     /// turn as the edit before it is decided against a stale one.
     private func press(_ keys: ArraySlice<Character>) {
+        // Without the keyboard, as with a sheet up, keys go nowhere.
+        if !keys.isEmpty, !textView.isFirstResponder {
+            press(keys.dropFirst(keys.count))
+            return
+        }
         guard let character = keys.first else {
             textView.resignFirstResponder()
             save()
@@ -1638,7 +1755,7 @@ extension NoteEditorController {
                 element.accessibilityTraits = .header
             case .task(let done):
                 element.accessibilityTraits = .button
-                element.accessibilityValue = done ? "Done" : "Not done"
+                element.accessibilityValue = (done ? "Done" : "Not done") + (line.chip.map { ", reminder \($0.label)" } ?? "")
                 if line.role == .calendar || line.text.contains("<!--gcal:") {
                     element.accessibilityHint = "From your calendar"
                 }

@@ -1103,6 +1103,8 @@ final class AppModel {
             }
             if let line = value("-thock-tap-end") {
                 editor.tap(rightOfLineStartingWith: line)
+            } else if let line = value("-thock-tap-chip") {
+                editor.tapChip(ofLineStartingWith: line)
             } else {
                 editor.focus(atLineStartingWith: value("-thock-at"))
             }
@@ -1544,6 +1546,14 @@ final class AppModel {
                 // dot because a colon separates the step's parts.
                 if let due = ReminderDue(parts[1].replacingOccurrences(of: ".", with: ":")) {
                     saveCapture(blocks: Blocks.parse(parts[2]), destination: .reminder, due: due, entry: "script")
+                }
+            case "remind-line" where parts.count == 3:
+                // `remind-line:<YYYY-MM-DD HH.MM>:<label prefix>`: Remind me…
+                // on a line of today's plan (V45 §10.3).
+                if let due = ReminderDue(parts[1].replacingOccurrences(of: ".", with: ":")),
+                   let item = session?.view(today)?.planner.items.first(where: { $0.label.hasPrefix(parts[2]) })
+                {
+                    remindMe(item, note: .day(today), due: due)
                 }
             case "remind-task" where parts.count == 3:
                 // `remind-task:<YYYY-MM-DD HH.MM>:<label prefix>`: Remind me…

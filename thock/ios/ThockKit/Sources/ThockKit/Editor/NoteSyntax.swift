@@ -94,6 +94,10 @@ public struct SyntaxLine: Equatable, Sendable {
     /// Where the words start: after a list marker, a quote's `>`, or the
     /// journal's stamp. Backspace there takes the marker away.
     public var contentStart = 0
+    /// Where the person's words end: before the trailing comments (a
+    /// reminder's id, a calendar marker) and a reminder token right before
+    /// them. The end of the line, for the caret and for typing (V64 §5).
+    public var wordsEnd: Int?
     /// What a reminder token or a carried copy draws as, after the words:
     /// *Tomorrow 09:00*, *from Tue* (V45 §7.1, §10.4).
     public var chip: LineChip?
@@ -229,6 +233,7 @@ public enum NoteSyntax {
             }
             if text.contains("<!--gcal:") { syntax.isProtected = true }
             if mask[index] {
+                Self.concealTail(&syntax)
                 Self.readReminder(&syntax, day: kind == .daily ? day : nil, today: today)
             }
             if case .task(let done) = syntax.kind, role == .planner || role == .goals {
@@ -348,6 +353,43 @@ public enum NoteSyntax {
         return line
     }
 
+    /// Trailing HTML comments, with the spaces before them, are the desk's:
+    /// a reminder's `<!--rem:…-->` id, a calendar marker, the conflict
+    /// marker. They are hidden even on the active line, so the caret never
+    /// lands in one and typing never splits one (V64 §7).
+    static func concealTail(_ line: inout SyntaxLine) {
+        switch line.kind {
+        case .paragraph, .task, .bullet, .numbered, .quote, .heading: break
+        default: return
+        }
+        let units = Array(line.text.utf16)
+        var start = units.count
+        var probe = start
+        while true {
+            while probe > 0, units[probe - 1] == 32 || units[probe - 1] == 9 { probe -= 1 }
+            guard probe >= 3, Array(units[(probe - 3)..<probe]) == Array("-->".utf16),
+                  let open = NoteSyntax.lastOpen(units, before: probe - 3)
+            else { break }
+            probe = open
+            start = open
+        }
+        guard start < units.count, start >= line.contentStart else { return }
+        while start > line.contentStart, units[start - 1] == 32 || units[start - 1] == 9 { start -= 1 }
+        line.syntax.removeAll { $0.start >= start }
+        line.marker.append(LineRange(start, units.count - start))
+        line.wordsEnd = start
+    }
+
+    static func lastOpen(_ units: [UInt16], before end: Int) -> Int? {
+        let open = Array("<!--".utf16)
+        var index = end - open.count
+        while index >= 0 {
+            if Array(units[index..<(index + open.count)]) == open { return index }
+            index -= 1
+        }
+        return nil
+    }
+
     /// A reminder's `(@…)` token is syntax, drawn as its chip off the active
     /// line; a copy the desk keeps in the day's Reminders section hides its
     /// ` · due · [[note]]` tail and shows *from Tue* when it was carried.
@@ -379,6 +421,11 @@ public enum NoteSyntax {
         let units = Array(text.utf16)
         if start > 0, units[start - 1] == 32 { start -= 1 }
         line.syntax.append(LineRange(start, end - start))
+        // A token right before the trailing comments, or at the end, is not
+        // where the words end; typing at the end goes before it.
+        if end == (line.wordsEnd ?? units.count) {
+            line.wordsEnd = start
+        }
         line.chip = ReminderChip(reminder, today: today).map { LineChip(label: $0.label, state: $0.state) }
     }
 
@@ -604,15 +651,50 @@ public enum NoteSyntax {
 // MARK: Protection
 
 public enum NoteProtection {
+    /// The comments the desk pairs a line by: a reminder's id, a calendar
+    /// event's. Losing one cuts the line off from its reminder or event.
+    static let idPrefixes = ["<!--rem:", "<!--gcal:"]
+
+    /// Whether every id comment survives whole, or goes with its whole line
+    /// (V64 §7). Editing a line's words or its reminder token keeps the id;
+    /// a change that leaves part of one, or keeps the line without it, is
+    /// refused.
+    static func keepsIDs(old: [String], new: [String]) -> Bool {
+        for hunk in NoteDiff.hunks(base: old, current: new) {
+            let added = hunk.new.joined(separator: "\n")
+            for line in hunk.old {
+                for id in ids(in: line) where !added.contains(id) {
+                    let value = id.dropFirst(4).dropLast(3).split(separator: ":").last.map(String.init) ?? ""
+                    let lineGone = hunk.new.count < hunk.old.count
+                    if !lineGone || (!value.isEmpty && added.contains(value)) { return false }
+                }
+            }
+        }
+        return true
+    }
+
+    static func ids(in line: String) -> [String] {
+        var found: [String] = []
+        var rest = line[...]
+        while let open = rest.range(of: "<!--") {
+            guard let close = rest.range(of: "-->", range: open.upperBound..<rest.endIndex) else { break }
+            let comment = String(rest[open.lowerBound..<close.upperBound])
+            if idPrefixes.contains(where: comment.hasPrefix) { found.append(comment) }
+            rest = rest[close.upperBound...]
+        }
+        return found
+    }
+
     /// Whether replacing the editor's text `before` with `after` keeps every
     /// protected run whole and in order, and adds nothing inside a run or
     /// after one that ends the note (V64 §7). Lines are file lines: both
     /// texts are whole notes.
     public static func allows(before: String, after: String, kind: NoteKind, config: VaultConfig) -> Bool {
         let reading = NoteSyntax.read(before, kind: kind, config: config)
-        guard !reading.protectedRuns.isEmpty else { return true }
         let old = reading.lines.map(\.text)
         let new = TextFile(after).lines.map(\.text)
+        guard keepsIDs(old: old, new: new) else { return false }
+        guard !reading.protectedRuns.isEmpty else { return true }
         var cursor = 0
         for run in reading.protectedRuns {
             let wanted = Array(old[run])

@@ -382,6 +382,18 @@ type_into_today -thock-tap-end "- [ ] Read 20 pages" -thock-type "\\n\\nA note $
 wait_for "the note under the plan at the practice desk" desk_lines "- [ ] Read 20 pages 📖" "" "A note $token"
 ! file_has "daily/$today.md" "- [ ] A note $token" || fail "a line after an ended list became a task"
 
+step "note editor: a reminder's id survives a tap on its chip and backspace at its end"
+xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
+xcrun simctl launch "$udid" "$bundle" -thock-script "remind-line:$tomorrow 09.00:Read 20 pages" >/dev/null
+wait_for "the reminder on the planner line" file_has "daily/$today.md" "- [ ] Read 20 pages 📖 (@$tomorrow 09:00) <!--rem:"
+reminder_line="$(sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" | grep -F -- "Read 20 pages 📖 (@")"
+type_into_today -thock-tap-chip "- [ ] Read 20 pages" -thock-type "\\b\\b"
+file_has "daily/$today.md" "$reminder_line" || fail "a tap on the chip and two backspaces changed the reminder line"
+type_into_today -thock-tap-end "- [ ] Read 20 pages" -thock-type " x\\b\\b\\b\\b"
+reminder_id="$(printf '%s' "$reminder_line" | grep -oE '<!--rem:[0-9a-f]+-->')"
+file_has "daily/$today.md" "- [ ] Read 20 pages (@$tomorrow 09:00) $reminder_id" ||
+    fail "backspace at the end of a reminder line reached past its words:"$'\n'"$(sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" | grep -F 'Read 20')"
+
 step "note editor: a journal entry from the dock"
 type_into_today -thock-open journal -thock-type "$token resumed"
 wait_for "the stamped entry in today's note" file_has "daily/$today.md" "** · $token resumed"

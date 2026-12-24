@@ -80,8 +80,9 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 | `[[note]]`, `[t](url)` | amber or blue link text; brackets and URL are syntax |
 | `**13:02** · ` at the start of a Journal line | dim 13 pt stamp; `**` and ` · ` are markers |
 | a line that is only `_italic_` (the template's hint) | dim italic 15 pt |
-| `<!--…-->` | syntax; on protected lines hidden even when active |
-| a reminder's `(@date time)` | syntax, drawn off the active line as its chip after the words (*⏰ Tomorrow 09:00*, amber; overdue in the warning colour), in room the last word's kerning reserves |
+| `<!--…-->` inside a line | syntax; on protected lines hidden even when active |
+| trailing `<!--…-->` (a reminder's `rem:` id, a calendar marker, the conflict marker) | a marker: hidden even on the active line; the line's words end before it |
+| a reminder's `(@date time)` | syntax, shown dim on the active line so a date can be typed; off it, drawn as its chip (*⏰ Tomorrow 09:00*, amber; overdue in the warning colour), after the last word when it fits on that line, otherwise on a line of its own under the words. A tap on the chip opens *Reschedule…* |
 | a desk-kept copy in the day's Reminders | its ` · due · [[note]]` tail hidden, *from Tue* drawn when it was carried |
 | `---`, `___`, `***` | nothing (the H2 below draws the hairline) |
 | blank line | a short gap, full height while the cursor is on it |
@@ -102,6 +103,11 @@ Headings reveal their `#`s, because the level is otherwise invisible. Inline syn
   (with the undo toast), are in the keyboard bar's clock button whenever the caret is on a task,
   and also in the edit menu. A selection adds *Bold* and *Italic*, which wrap it in `**` / `_`.
   With the caret in a paragraph, the edit menu has *Line break* (a soft break, see rule 2).
+- **The end of a line** (round 4) is the end of its words (`SyntaxLine.wordsEnd`): before a
+  reminder token and trailing comments. A tap to the right of the line, or Cmd-Right, puts the
+  caret there, and typing there goes before ` (@…)`. While the line is edited, the caret may also
+  go inside the visible token, but never into or after the comments. A backspace joining a line onto
+  one with such an end puts the words before it.
 - **The edges of a hidden marker** (round 2). A caret never rests inside a marker, its first
   character included. A tap to the right of a line resolves to the start of the next line, before
   its hidden marker. When the tap was above that line's first drawn glyph, or the caret came left
@@ -112,7 +118,8 @@ Headings reveal their `#`s, because the level is otherwise invisible. Inline syn
   start, the line joins the one above. Otherwise the character (grapheme) before the caret goes,
   or the word or line for option- or command-backspace. Nothing after the caret is ever removed.
 - **VoiceOver**: while the note is read (no keyboard), each line is one element with its words as
-  drawn (`SyntaxLine.visibleText`). A task is a button whose value is *Done* or *Not done* and
+  drawn (`SyntaxLine.visibleText`). A task is a button whose value is *Done* or *Not done*
+  (with *reminder Tomorrow 09:00* when it has one) and
   whose activation ticks it, and a heading has the header trait. Any other line puts the caret
   there. While writing, the text view's own reading of the source applies.
 - Coming back from the background (the lock removes the canvas) puts the caret, the scroll and
@@ -163,6 +170,9 @@ Computed from the text after every edit by `NoteProtection`, never stored:
 - an agent section (`config.isAgentHeading` after the title), from its heading to the next
   level-1 heading;
 - a calendar line (`<!--gcal:` or under `### Calendar`) and a line of the day's Reminders section;
+- a desk id comment (`<!--rem:…-->`, `<!--gcal:…-->`) on any line: an edit must keep it whole,
+  or remove it with its whole line. A changed line without it, or with part of it left, is refused
+  (round 4);
 - an edit is allowed when every protected run is still present, whole and in order, afterwards,
   and nothing was added inside or after a protected run that ends the note. Ticks go through the
   same path as typing, so a tick on a calendar line is allowed by an explicit exception for the

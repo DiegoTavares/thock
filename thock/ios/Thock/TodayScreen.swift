@@ -313,10 +313,14 @@ struct DayCanvas: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     DayHeader(day: day)
+                    // The editor's margins, so the empty state lines up with
+                    // the header.
                     Hairline()
+                        .padding(.horizontal, 22)
                     Text(emptyText)
                         .font(.system(size: 16))
                         .foregroundStyle(Theme.dim)
+                        .padding(.horizontal, 22)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, 28)
