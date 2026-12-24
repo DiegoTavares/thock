@@ -119,10 +119,20 @@ Headings reveal their `#`s, because the level is otherwise invisible. Inline syn
   selection of all the words. UIKit's smart insert and delete are off: the space it removes as
   "left over" can be the one that makes a line a task. Typing at the end of the words when a
   reminder token follows with no space between puts the space back.
+- **The editor's own edits never go through system text substitution** (round 7). Every change the
+  editor makes itself (a typing rule, the bar, a tick, a join, a collapse on leaving a line, Undo)
+  is written straight into the text storage, with the keyboard told before and after. None goes
+  through UIKit's `replace(_:withText:)`, which substitutes punctuation in what it inserts: it
+  turned a re-inserted reminder id's `--` into em dashes. Each such edit is checked by
+  `NoteProtection` before it is applied (a tick on a protected line and Undo's restore are the
+  allowed exceptions), and the save refuses a note whose desk ids changed since its base, whatever
+  path the change took. Smart dashes, quotes and insert/delete are off for typing.
+- **The tail hides one space** (round 7): the separating space before a line's trailing comments.
+  Any extra spaces there stay text the caret can stand after, so a backspace never skips one.
 - **Undo** (round 6): the bar's Undo goes back to the note as it stood before each burst of editing
   (a burst ends at a pause, a change of line or a dismissal), exactly, with or without the keyboard
   having gone away in between. A sync that changes the text under the editor clears the history,
-  so Undo never takes back the desk's lines.
+  so Undo never takes back the desk's lines. The button is dimmed when there is nothing to undo.
 - **Backspace is decided by the editor, not by UIKit**, whose range around zero-width glyphs can
   land after the caret. Right after a marker, the marker goes and the words stay. At a line's
   start, the line joins the one above. Otherwise the character (grapheme) before the caret goes,
@@ -150,7 +160,8 @@ rewrites the line being left.
    `> `, with the same indent. With the caret inside a hidden marker, the new item goes above.
    Return on an empty item ends the list and leaves a blank line. **Return in a paragraph starts a
    new one** (`\n\n`), as in Notes, and a split between two words drops the space at the break; in the Journal that is a new, stamped entry. Return on a
-   heading or an empty line is a plain newline.
+   heading or an empty line is a plain newline, and on an empty line right under a blank one it
+   does nothing: the paragraph break is already there.
 3. **Planner lines.** A line with no marker that *starts* the list, right under the planner
    heading, one of its groups (not Calendar or Reminders) or the hint, becomes a task:
    `Gym` → `- [ ] Gym`. Anywhere else in the planner a line without a marker is prose, because

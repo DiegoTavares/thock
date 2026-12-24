@@ -866,20 +866,44 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         return lines.indices.contains(index) ? lines[index] : nil
     }
 
-    /// Replaces a range as typing would, so it can be undone.
-    func replace(_ range: NSRange, with text: String, cursor: Int? = nil) {
-        guard let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
-              let end = textView.position(from: start, offset: range.length),
-              let textRange = textView.textRange(from: start, to: end)
-        else { return }
+    /// An edit the editor makes itself (a rule, the bar, a tick, Undo), as
+    /// one step of the undo history. `checked: false` only for a tick on a
+    /// protected line and for Undo's restore of a state the note was in.
+    func replace(_ range: NSRange, with text: String, cursor: Int? = nil, checked: Bool = true) {
         if !restoring { noteChange() }
-        applying = true
-        textView.replace(textRange, withText: text)
-        applying = false
+        guard rewrite(range, with: text, checked: checked) else { return }
         if let cursor {
             textView.selectedRange = NSRange(location: cursor, length: 0)
         }
         textChanged()
+    }
+
+    /// Writes the editor's own change straight into the text storage. Never
+    /// through UIKit's text input (`replace(_:withText:)`), which runs text
+    /// substitution over what it inserts: it turned a re-inserted reminder id's
+    /// `--` into em dashes (round 7). The keyboard is told before and after,
+    /// so autocorrect keeps its place. Returns false when the change would
+    /// break something the desk keeps, and then changes nothing.
+    @discardableResult
+    private func rewrite(_ range: NSRange, with replacement: String, checked: Bool = true) -> Bool {
+        let storage = textView.textStorage
+        guard range.location >= 0, NSMaxRange(range) <= storage.length else { return false }
+        if checked {
+            let after = (storage.string as NSString).replacingCharacters(in: range, with: replacement)
+            guard NoteProtection.allows(before: text, after: prefix + after, kind: kind, config: config) else {
+                refuseProtected(syntax(textView.line(at: range.location, in: textView.lineRanges)), many: true)
+                return false
+            }
+        }
+        applying = true
+        textView.inputDelegate?.textWillChange(textView)
+        storage.replaceCharacters(in: range, with: NSAttributedString(string: replacement, attributes: textView.typingAttributes))
+        textView.inputDelegate?.textDidChange(textView)
+        // UIKit's own undo stack didn't see this change, so its ranges are
+        // stale; the bar's Undo works from the editor's history instead.
+        textView.undoManager?.removeAllActions()
+        applying = false
+        return true
     }
 
 
@@ -1195,13 +1219,8 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         let range = ranges[index]
         let selection = textView.selectedRange
         let delta = rewritten.utf16.count - range.length
+        guard rewrite(range, with: rewritten) else { return }
         applying = true
-        if let start = textView.position(from: textView.beginningOfDocument, offset: range.location),
-           let end = textView.position(from: start, offset: range.length),
-           let textRange = textView.textRange(from: start, to: end)
-        {
-            textView.replace(textRange, withText: rewritten)
-        }
         textView.selectedRange = selection.location >= range.location + range.length
             ? NSRange(location: selection.location + delta, length: selection.length)
             : selection
@@ -1240,6 +1259,12 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         if history.count > 100 { history.removeFirst() }
     }
 
+    /// Whether the bar's Undo has a step to take back.
+    var canUndo: Bool {
+        let body = textView.textStorage.string
+        return (burstStart.map { $0 != body } ?? false) || history.contains { $0 != body }
+    }
+
     func undo() {
         endBurst()
         let body = textView.textStorage.string
@@ -1247,7 +1272,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         guard let previous = history.popLast() else { return }
         let caret = min(textView.selectedRange.location, (previous as NSString).length)
         restoring = true
-        replace(NSRange(location: 0, length: (body as NSString).length), with: previous, cursor: caret)
+        replace(NSRange(location: 0, length: (body as NSString).length), with: previous, cursor: caret, checked: false)
         restoring = false
         burstStart = nil
         save()
@@ -1293,6 +1318,12 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         mergeFromStore()
         let current = text
         guard TextFile(current).lines.map(\.text) != TextFile(base).lines.map(\.text) else { return }
+        // The last guard: whatever path an edit took, a note whose desk ids
+        // were changed is not written (round 7).
+        guard NoteProtection.keepsIDs(before: base, after: current) else {
+            model.show("A reminder's link was about to be changed, so this wasn't saved. Undo to go back.", action: "")
+            return
+        }
         do {
             let plan = try session.saveNote(note, base: base, text: current)
             base = session.noteText(note) ?? plan.text
@@ -1373,7 +1404,8 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         let location = ranges[index].location + checkbox
         let done = line.kind == .task(done: true)
         let selection = textView.selectedRange
-        replace(NSRange(location: location, length: 1), with: done ? " " : "x")
+        // A tick is the one change a protected line takes.
+        replace(NSRange(location: location, length: 1), with: done ? " " : "x", checked: false)
         textView.selectedRange = selection
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         save()
@@ -1638,10 +1670,11 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     /// `-thock-type "<keys>"` types through the same delegate path as the
     /// keyboard (`\n` return, `\b` backspace, `\h` Cmd-Left, `\w` select the
-    /// line's words from its start, `\u` the bar's Undo), then saves and leaves the
+    /// line's words from its start, `\u` the bar's Undo, `\e` the end of the
+    /// visible reminder token), then saves and leaves the
     /// note's file in the app's `tmp/editor-dump.md`.
     func type(_ script: String) {
-        let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}").replacingOccurrences(of: "\\h", with: "\u{1}").replacingOccurrences(of: "\\w", with: "\u{2}").replacingOccurrences(of: "\\u", with: "\u{3}")
+        let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}").replacingOccurrences(of: "\\h", with: "\u{1}").replacingOccurrences(of: "\\w", with: "\u{2}").replacingOccurrences(of: "\\u", with: "\u{3}").replacingOccurrences(of: "\\e", with: "\u{4}")
         press(Array(keys)[...])
     }
 
@@ -1660,7 +1693,16 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             try? (model?.session?.noteText(note) ?? text).write(toFile: NSTemporaryDirectory() + "editor-dump.md", atomically: true, encoding: .utf8)
             return
         }
-        if character == "\u{3}" {
+        if character == "\u{4}" {
+            // The caret at the end of the line's visible reminder token.
+            let ranges = textView.lineRanges
+            let index = textView.line(at: textView.selectedRange.location, in: ranges)
+            if let line = syntax(index), let wordsEnd = line.wordsEnd, let token = line.syntax.first(where: { $0.start == wordsEnd }),
+               let position = textView.position(from: textView.beginningOfDocument, offset: ranges[index].location + token.end)
+            {
+                textView.selectedTextRange = textView.textRange(from: position, to: position)
+            }
+        } else if character == "\u{3}" {
             undo()
         } else if character == "\u{2}" {
             // A selection from the line's start through its words and the
@@ -1721,6 +1763,7 @@ final class NoteBar: UIInputView {
     private let scroll = UIScrollView()
     private let chips = UIStackView()
     private var clock: UIButton?
+    private var undo: UIButton?
 
     init(controller: NoteEditorController) {
         self.controller = controller
@@ -1801,13 +1844,17 @@ final class NoteBar: UIInputView {
         })
         stack.addArrangedSubview(button("increase.indent", label: "Indent") { $0.indent(true) })
         stack.addArrangedSubview(button("decrease.indent", label: "Outdent") { $0.indent(false) })
-        stack.addArrangedSubview(button("arrow.uturn.backward", label: "Undo") { $0.undo() })
+        let undo = button("arrow.uturn.backward", label: "Undo") { $0.undo() }
+        self.undo = undo
+        stack.addArrangedSubview(undo)
         stack.addArrangedSubview(button("keyboard.chevron.compact.down", label: "Done") { $0.textView.resignFirstResponder() })
     }
 
     /// While a `[[` is open the bar offers note names instead. On a task the
     /// clock holds the line's actions, where they can be found (V64 §9).
     func refresh() {
+        // Undo that would do nothing looks it.
+        undo?.isEnabled = controller?.canUndo ?? false
         if let controller, let line = controller.currentSyntax, case .task = line.kind {
             let actions = controller.rowActions(line: line, index: controller.currentLine)
             clock?.menu = actions.isEmpty ? nil : UIMenu(children: actions)

@@ -383,7 +383,11 @@ public enum NoteSyntax {
             start = open
         }
         guard start < units.count, start >= line.contentStart else { return }
-        while start > line.contentStart, units[start - 1] == 32 || units[start - 1] == 9 { start -= 1 }
+        // One separating space goes with the tail. Any more are still the
+        // person's (a deleted token leaves two, collapsed when the line is
+        // left): hiding them made the caret skip one, and a backspace took the
+        // character before it instead (round 7).
+        if start > line.contentStart, units[start - 1] == 32 || units[start - 1] == 9 { start -= 1 }
         line.syntax.removeAll { $0.start >= start }
         line.marker.append(LineRange(start, units.count - start))
         line.wordsEnd = start
@@ -675,6 +679,12 @@ public enum NoteProtection {
     /// (V64 §7). Editing a line's words or its reminder token keeps the id;
     /// a change that leaves part of one, or keeps the line without it, is
     /// refused.
+    /// Whether `after` keeps every desk id `before` has, whole or with its
+    /// whole line: the editor's last check before it saves.
+    public static func keepsIDs(before: String, after: String) -> Bool {
+        keepsIDs(old: TextFile(before).lines.map(\.text), new: TextFile(after).lines.map(\.text))
+    }
+
     static func keepsIDs(old: [String], new: [String]) -> Bool {
         for hunk in NoteDiff.hunks(base: old, current: new) {
             let added = hunk.new.joined(separator: "\n")

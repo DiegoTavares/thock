@@ -420,6 +420,23 @@ type_into_today -thock-tap-end "- [ ] Wrap it" -thock-type " and more\\u"
 file_has "daily/$today.md" "$before_undo" || fail "Undo did not put the line back"
 ! file_has "daily/$today.md" "Wrap it and more" || fail "the undone words were saved"
 
+step "note editor: deleting a reminder's token and leaving the line keeps its id byte for byte"
+xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
+xcrun simctl launch "$udid" "$bundle" -thock-script "remind-line:$tomorrow 09.00:Call the dentist" >/dev/null
+wait_for "the reminder on the dentist" file_has "daily/$today.md" "Call the dentist ☎️ (@$tomorrow 09:00) <!--rem:"
+dentist_id="$(sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" | grep -F -- "Call the dentist ☎️ (@" | grep -oE '<!--rem:[0-9a-f]+-->')"
+reminder_token="(@$tomorrow 09:00)"
+type_into_today -thock-tap-end "- [ ] 15:00 - 15:30 Call the dentist" -thock-type "\\e$(printf '\\b%.0s' $(seq 1 ${#reminder_token}))"
+wait_for "the id intact after the line was left" file_has "daily/$today.md" "- [ ] 15:00 - 15:30 Call the dentist ☎️ $dentist_id"
+! file_has "daily/$today.md" "$(printf '\xe2\x80\x94')rem:" || fail "a reminder id's dashes were substituted"
+
+step "note editor: Markdown punctuation is saved as typed"
+type_into_today -thock-at "> \"The days" -thock-type "\\n\\n---\\n<!-- x $token -->\\nPlain \"quoted\" -- 'text' $token"
+wait_for "the typed comment as typed" file_has "daily/$today.md" "<!-- x $token -->"
+sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" | grep -qxF -- "---" ||
+    fail "the typed rule was changed"
+file_has "daily/$today.md" "Plain \"quoted\" -- 'text' $token" || fail "quotes or dashes were substituted"
+
 step "note editor: a journal entry from the dock"
 type_into_today -thock-open journal -thock-type "$token resumed"
 wait_for "the stamped entry in today's note" file_has "daily/$today.md" "** · $token resumed"

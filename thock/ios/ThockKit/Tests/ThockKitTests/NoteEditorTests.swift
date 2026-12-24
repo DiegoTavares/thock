@@ -162,6 +162,13 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(NoteInput.typedAtWordsEnd("W", offset: 6, in: line), "W", "a line whose token already has its space")
     }
 
+    func testOnlyOneSpaceGoesWithTheTail() throws {
+        let text = "- [ ] Read (@2026-12-25  <!--rem:d5c8c0bc3b38-->"
+        let read = try XCTUnwrap(NoteSyntax.read("# Day\n\n## Day planner\n\n" + text + "\n", config: config).lines.first { $0.text == text })
+        XCTAssertEqual(read.wordsEnd, "- [ ] Read (@2026-12-25 ".utf16.count, "the second space is still text the caret can stand after")
+        XCTAssertEqual(read.marker.last.map { cut(read, $0) }, " <!--rem:d5c8c0bc3b38-->")
+    }
+
     func testTrailingCommentsEndTheWords() throws {
         let calendar = try XCTUnwrap(line("- [x] 10:00"))
         XCTAssertEqual(calendar.wordsEnd, "- [x] 10:00 - 10:30 Standup".utf16.count)
@@ -239,6 +246,8 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(NoteInput.returnKey(line: "- [ ] Buy milk", cursor: 9, context: plain), .init(text: "- [ ] Buy\n- [ ] milk", cursor: 16), "the space at the break goes")
         XCTAssertNil(NoteInput.returnKey(line: "## Errands", cursor: 10, context: plain))
         XCTAssertNil(NoteInput.returnKey(line: "", cursor: 0, context: plain))
+        XCTAssertEqual(NoteInput.returnKey(line: "", cursor: 0, context: NoteInput.Context(role: .plain, above: .paragraph, blankAbove: true)), .init(text: "", cursor: 0),
+                       "a second return after a paragraph adds no second blank line")
     }
 
     func testReturnInAParagraphStartsANewOne() {
@@ -269,6 +278,19 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertNil(leave("Words", above: .heading(level: 2)), "text right under a heading is fine")
         XCTAssertNil(leave("Plain words", above: .bullet, blank: true))
         XCTAssertNil(leave("", above: .bullet))
+    }
+
+    func testCollapsingSpacesKeepsTheIdByteForByte() throws {
+        let id = "<!--rem:61426ebe459d-->"
+        let collapsed = try XCTUnwrap(NoteInput.collapsingSpaceBeforeTail("- [ ] Buy a card for Dad 🎂  " + id))
+        XCTAssertEqual(Array(collapsed.utf8), Array(("- [ ] Buy a card for Dad 🎂 " + id).utf8))
+        XCTAssertTrue(collapsed.hasSuffix(id))
+    }
+
+    func testTheLastGuardRefusesAChangedId() {
+        let base = "# Day\n\n- [ ] Buy <!--rem:61426ebe459d-->\n"
+        XCTAssertFalse(NoteProtection.keepsIDs(before: base, after: base.replacingOccurrences(of: "<!--rem:61426ebe459d-->", with: "<!\u{2014}rem:61426ebe459d\u{2014}>")), "em dashes in place of the comment's dashes")
+        XCTAssertTrue(NoteProtection.keepsIDs(before: base, after: base.replacingOccurrences(of: "Buy", with: "Buy a card")))
     }
 
     func testADeletedTokenLeavesOneSpaceBeforeTheId() {

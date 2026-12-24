@@ -60,6 +60,11 @@ public enum NoteInput {
             after.removeFirst()
         }
         let shaped = context.startsTask ? (planned(before, role: context.role) ?? before) : before
+        // Return on an empty line under a blank one: the paragraph break is
+        // already there, and a second blank line means nothing in Markdown.
+        if line.trimmingCharacters(in: .whitespaces).isEmpty, context.blankAbove {
+            return Edit(text: line, cursor: cursor)
+        }
         guard let item = Blocks.listItem(shaped) ?? quote(shaped) else {
             if TextFile.heading(in: shaped) != nil || shaped.trimmingCharacters(in: .whitespaces).isEmpty {
                 guard shaped != before else { return nil }
