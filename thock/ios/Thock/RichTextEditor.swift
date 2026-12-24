@@ -499,6 +499,12 @@ struct RichTextEditor: UIViewRepresentable {
             var inline = view.inlineAtCursor
             // A link ends where its text ends; typing after it is plain.
             inline.link = nil
+            // A new last paragraph has no character of its own yet; what
+            // UIKit carried over is the previous line's newline, which after
+            // a heading is in the heading's bold face.
+            if view.isInTrailingEmptyParagraph {
+                inline = EditorInline()
+            }
             if paragraph.length > 0, view.selectedRange.location == paragraph.location {
                 let string = view.textStorage.string as NSString
                 let first = string.substring(with: NSRange(location: paragraph.location, length: 1))

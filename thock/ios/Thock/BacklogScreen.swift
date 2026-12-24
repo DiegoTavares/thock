@@ -318,7 +318,7 @@ extension BacklogView {
     }
 }
 
-/// One open task: the circle ticks, the words edit, a press-and-move anywhere
+/// One open task: the checkbox ticks, the words edit, a press-and-move anywhere
 /// on the row drags it, and a long press opens the menu with every move (V38 §5.2).
 struct BacklogRow: View {
     @Environment(AppModel.self) private var model
@@ -343,10 +343,8 @@ struct BacklogRow: View {
             Button {
                 model.backlogTick(task)
             } label: {
-                Circle()
-                    .stroke(Theme.muted, lineWidth: 1.5)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Circle())
+                Checkbox(checked: false)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!editable)

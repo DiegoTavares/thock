@@ -181,8 +181,11 @@ one is open) · `⇥` `⇤` indent by two spaces · `↶` undo · `⌄` dismiss.
 
 - *idea* in the dock opens the capture with Inbox chosen.
 - The planner's "n of m" counts its own tasks, not the calendar's.
-- The Backlog and Reminders draw the same rounded-square checkbox as the day.
-- The emoji gap came from mixing SwiftUI `Text` runs; one attributed run in the text view has none.
+- The Backlog draws the same rounded-square checkbox as the day.
+- The capture editor's heading no longer makes the next line bold.
+- Not taken: the emoji gap (`Idea 💡 :`) is the emoji glyph's own side bearing and shows in one
+  attributed run too; inbox swipe hints, per-day cursor memory and drawing tables as grids wait for
+  a later round.
 
 ## 11. Tests
 
@@ -203,3 +206,9 @@ one is open) · `⇥` `⇤` indent by two spaces · `↶` undo · `⌄` dismiss.
 - **D2** no new write kinds; every write is checked against the shared applier (§8).
 - **D3** the ten-minute "continue the last entry" rule goes: continuing an entry is a tap on its end.
 - **D4** the template's hint stays in the file and renders dim; typing never replaces it.
+- **D5** a paragraph's soft line breaks stay in the file; off the active paragraph they are drawn
+  as spaces, so the phone wraps for display only. The whole paragraph reveals together.
+- **D6** saving happens on leaving a line, dismissing the keyboard, going to the background and
+  after 4 s idle, not on every pause: each save of the same line is another `replace_line`, and a
+  rebase over a snapshot that already holds a later edit of it can show a kept-both copy until the
+  ack prunes it (V34 §8.4).
