@@ -645,6 +645,14 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   it. A day nobody answered is drawn as unknown, never as a good day. No network, and behind the
   bridge wall. Spec `specs/v62-health-dashboard.md`. _(shipped 2026-12-20: merged as #230, by-hand checks passed)_
 
+- [x] **Energy prompt:** an opt-in question in the Health Routine, "How's your energy?", at the
+  times listed in `health/check-in.md` (`Energy: 10:00, 14:00`), answered from 1 to 5 with one
+  tap on the phone's notification or one chord at the desk. Each answer is one append-only line
+  in the health log, stamped with the minute it was given; the timeline shows the day's readings
+  and the dashboard draws them between sleep and vitals. A prompt nobody answered writes
+  nothing, and a day with no reading is unknown, never average. Spec
+  `specs/v63-energy-check-in.md`. _(shipped 2026-12-24: merged as #233, TestFlight build 31, by-hand checks passed)_
+
 ---
 
 _This is a starting point, not a spec. It exists to give designers and engineers a shared picture of the destination so we can argue productively about the route._

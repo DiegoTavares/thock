@@ -1,6 +1,6 @@
 # Thock V63 - Energy: a number twice a day
 
-**Status:** Implemented (2026-12-20): PR #233, TestFlight build 31; by-hand checks pending
+**Status:** Shipped (2026-12-24): merged as #233, TestFlight build 31, by-hand checks passed
 **Owner:** Diego · **Date:** 2026-12-20
 **Companion docs:** `v59-health-routine.md` §6.1 (`check-in.md`), §6.4 (the log), §7 (the
 timeline), §8.4 (the bedtime prompt and its clock), §10 (the bridge wall), §11.1 (the phone's
@@ -265,6 +265,7 @@ from the phone's lock screen and see the line arrive at the desk.
 - [x] Swift grammar passing the fixtures
 - [x] Notifications, category, the limit; the action's write and sync round
 - [x] Picker sheet and Today row; withdrawal
-- [ ] `script/test` and `script/smoke` pass; TestFlight build; the five-actions check by hand
+- [x] `script/test` and `script/smoke` pass; TestFlight build 31; the five-actions check by hand
+      (2026-12-24)
 
 `VISION.md` §12 gains its entry when this ships.
