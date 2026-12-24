@@ -466,6 +466,124 @@ final class HealthTests: XCTestCase {
         XCTAssertEqual(checked, deskCorpusIsHere ? 3 : 0)
     }
 
+    // MARK: The energy prompt (V63 §10)
+
+    let energyCheckIn = "# Check-in\n\nBedtime: 21:30\nEnergy: 10:00, 14:00\n"
+
+    func testOneEnergyNotificationPerTimeUnderTheBedtimeRules() throws {
+        let alerts = try vault([Health.checkInPath: energyCheckIn]).energyAlerts()
+        XCTAssertEqual(alerts.map(\.identifier), ["health:energy:10:00", "health:energy:14:00"])
+        XCTAssertEqual(alerts.map(\.time), [ClockTime(hour: 10, minute: 0), ClockTime(hour: 14, minute: 0)])
+        XCTAssertEqual(alerts.first?.title, "How's your energy?")
+        XCTAssertEqual(alerts.first?.body, "1 is drained, 5 is full")
+        XCTAssertEqual(try vault([Health.checkInPath: energyCheckIn], routine: false).energyAlerts(), [], "no Routine, no notification")
+        XCTAssertEqual(try vault([Health.checkInPath: checkIn]).energyAlerts(), [], "no Energy: line")
+        XCTAssertEqual(try vault([Health.checkInPath: "Bedtime: off\nEnergy: 9:30\n"]).energyAlerts().map(\.identifier), ["health:energy:09:30"],
+                       "independent of the bedtime")
+        XCTAssertEqual(EnergySchedule.time(in: "health:energy:09:30"), ClockTime(hour: 9, minute: 30))
+        XCTAssertNil(EnergySchedule.time(in: "health:energy:9:30"), "only the form we write")
+        XCTAssertNil(EnergySchedule.time(in: HealthSchedule.identifier))
+    }
+
+    func testEnergyNotificationsAreReplacedOnlyWhenTheyChanged() throws {
+        let wanted = EnergySchedule.alerts(definition: Health.parseCheckIn(energyCheckIn))
+        let pending = wanted.map { ReminderSchedule.Pending(identifier: $0.identifier, title: $0.title, body: $0.body, date: nil, time: $0.time) }
+        let others = [ReminderSchedule.Pending(identifier: HealthSchedule.identifier, title: "x", body: "y", date: nil, time: nil),
+                      ReminderSchedule.Pending(identifier: "rem:abc", title: "x", body: "y", date: nil, time: nil)]
+        let same = EnergySchedule.changes(pending: pending + others, wanted: wanted)
+        XCTAssertEqual(same.remove, [])
+        XCTAssertEqual(same.add, [])
+        let moved = EnergySchedule.alerts(definition: Health.parseCheckIn("Energy: 10:00, 15:00"))
+        let changed = EnergySchedule.changes(pending: pending + others, wanted: moved)
+        XCTAssertEqual(changed.remove, ["health:energy:14:00"], "only the time that went; nothing else is touched")
+        XCTAssertEqual(changed.add.map(\.identifier), ["health:energy:15:00"])
+        XCTAssertEqual(EnergySchedule.changes(pending: pending, wanted: []).remove, wanted.map(\.identifier), "the line removed takes them all back")
+    }
+
+    func testRemindersLeaveASlotPerEnergyTime() throws {
+        let lines = (1...70).map { String(format: "- [ ] Thing %d (@2026-12-20 09:%02d) <!--rem:%012x-->", $0, $0 % 60, $0) }
+        let reminders = "## Open\n" + lines.joined(separator: "\n") + "\n"
+        let now = at("2026-12-11 12:00")
+        XCTAssertEqual(try vault(["reminders.md": reminders, Health.checkInPath: energyCheckIn]).reminderAlerts(now: now).count, 61, "bedtime and two energy times")
+        XCTAssertEqual(try vault(["reminders.md": reminders, Health.checkInPath: "Bedtime: off\nEnergy: 10:00\n"]).reminderAlerts(now: now).count, 63)
+        XCTAssertEqual(ReminderSchedule.limit(withHealth: false, energyTimes: 4), 60)
+    }
+
+    func testTheAnswersAreTheFiveLevels() {
+        XCTAssertEqual((1...5).map { EnergyAnswer.level(in: EnergyAnswer.identifier(level: $0)) }, [1, 2, 3, 4, 5])
+        XCTAssertNil(EnergyAnswer.level(in: "thock.energy.0"))
+        XCTAssertNil(EnergyAnswer.level(in: "thock.energy.6"))
+        XCTAssertNil(EnergyAnswer.level(in: HealthAnswer.nothingUnusual.rawValue))
+    }
+
+    func testAnAnswerAppendsTheLineStampedAtTheTap() throws {
+        let session = try vault([Health.checkInPath: energyCheckIn])
+        try session.logEnergy(level: 3, now: at("2026-12-20 10:04"))
+        XCTAssertEqual(session.store.content("health/log/2026-12.md"), "# Health log 2026-12\n- 2026-12-20 energy 10:04 3\n")
+        // Answered from the lock screen hours late: a true reading at the tap.
+        try session.logEnergy(level: 2, now: at("2026-12-20 19:41"))
+        XCTAssertEqual(logLines(session).last, "- 2026-12-20 energy 19:41 2")
+        let pending = try XCTUnwrap(session.store.pending().last?.document)
+        XCTAssertEqual(pending.kind, .append)
+        XCTAssertEqual(pending.createFromTemplate, true)
+        XCTAssertThrowsError(try vault([Health.checkInPath: energyCheckIn], routine: false).logEnergy(level: 3, now: at("2026-12-20 10:04"))) { error in
+            XCTAssertTrue(error is HealthRoutineMissing)
+        }
+    }
+
+    func testTheEnergyWritesAreTheHandFixtures() throws {
+        var checked = 0
+        for relative in [
+            "append/hand-health-log-energy-appends-to-the-existing-file.json",
+            "append/hand-health-log-energy-creates-the-file-with-its-title.json",
+        ] {
+            guard let hand = try handCase(relative), let handWrite = hand.write else { continue }
+            XCTAssertEqual(handWrite.lines, [Health.energyLogLine(at: LocalMinute("2026-12-20 10:04")!, level: 3)], relative)
+            let session = try vault(hand.before.map { [handWrite.path: $0] } ?? [:])
+            try session.logEnergy(level: 3, now: at("2026-12-20 10:04"))
+            let write = try XCTUnwrap(session.store.pending().last, relative)
+            assertSameOperation(write.document, handWrite, relative)
+            if let seed = hand.seed {
+                XCTAssertEqual(session.store.seedText(write.seed), seed, relative)
+            }
+            XCTAssertEqual(session.store.content(handWrite.path), hand.after, relative)
+            checked += 1
+        }
+        XCTAssertEqual(checked, deskCorpusIsHere ? 2 : 0)
+    }
+
+    func testTheSlotIsReadFromThePhonesCopyOfTheLog() throws {
+        let session = try vault([Health.checkInPath: energyCheckIn])
+        XCTAssertNil(session.openEnergySlot(now: at("2026-12-20 09:59")))
+        XCTAssertEqual(session.openEnergySlot(now: at("2026-12-20 10:00")), LocalMinute("2026-12-20 10:00"))
+        try session.logEnergy(level: 4, now: at("2026-12-20 10:05"))
+        XCTAssertNil(session.openEnergySlot(now: at("2026-12-20 10:06")), "answered")
+        XCTAssertEqual(session.openEnergySlot(now: at("2026-12-20 14:30")), LocalMinute("2026-12-20 14:00"))
+        XCTAssertNil(try vault([Health.checkInPath: energyCheckIn], routine: false).openEnergySlot(now: at("2026-12-20 10:00")))
+        // A late slot that began last month is answered by last month's log.
+        let late = try vault([Health.checkInPath: "Energy: 23:00\n", "health/log/2026-11.md": "# Health log 2026-11\n- 2026-11-30 energy 23:10 3\n"])
+        XCTAssertNil(late.openEnergySlot(now: at("2026-12-01 00:30")))
+        XCTAssertEqual(try vault([Health.checkInPath: "Energy: 23:00\n"]).openEnergySlot(now: at("2026-12-01 00:30")), LocalMinute("2026-11-30 23:00"))
+    }
+
+    func testADeliveredEnergyNotificationIsWithdrawnOnceItsSlotIsAnsweredOrClosed() throws {
+        let session = try vault([Health.checkInPath: energyCheckIn])
+        let identifier = EnergySchedule.identifier(ClockTime(hour: 10, minute: 0)!)
+        let ring = at("2026-12-20 10:00")
+        XCTAssertFalse(session.isEnergyNotificationDone(identifier: identifier, ringAt: ring, now: at("2026-12-20 11:00")))
+        XCTAssertTrue(session.isEnergyNotificationDone(identifier: identifier, ringAt: ring, now: at("2026-12-20 12:00")), "closed after two hours")
+        XCTAssertTrue(session.isEnergyNotificationDone(identifier: identifier, ringAt: at("2026-12-19 10:00"), now: at("2026-12-20 10:30")),
+                      "yesterday's ring is not today's slot")
+        try session.logEnergy(level: 3, now: at("2026-12-20 10:20"))
+        XCTAssertTrue(session.isEnergyNotificationDone(identifier: identifier, ringAt: ring, now: at("2026-12-20 10:21")), "answered")
+        let late = try vault([Health.checkInPath: "Energy: 23:00\n"])
+        let lateIdentifier = EnergySchedule.identifier(ClockTime(hour: 23, minute: 0)!)
+        XCTAssertFalse(late.isEnergyNotificationDone(identifier: lateIdentifier, ringAt: at("2026-12-20 23:00"), now: at("2026-12-21 00:30")),
+                       "still open past midnight")
+        let moved = try vault([Health.checkInPath: "Energy: 10:30\n"])
+        XCTAssertTrue(moved.isEnergyNotificationDone(identifier: identifier, ringAt: ring, now: at("2026-12-20 10:31")), "its time left Energy:")
+    }
+
     // MARK: The Apple Health import
 
     func samples(night start: String, _ end: String, deep: (String, String)? = nil) -> [SleepSample] {

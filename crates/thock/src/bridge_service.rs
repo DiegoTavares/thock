@@ -2954,6 +2954,48 @@ mod tests {
         );
     }
 
+    /// V63 §11: a log holding energy readings is as walled as the rest.
+    #[gpui::test]
+    async fn the_wall_keeps_energy_readings_out(cx: &mut TestAppContext) {
+        let (desk, token) = walled_desk(cx).await;
+        let path = "health/log/2026-11.md";
+        desk.fs
+            .insert_tree(
+                "/vault/health/log",
+                json!({
+                    "2026-11.md": "# Health log 2026-11\n- 2026-11-04 energy 10:04 3\n- 2026-11-04 energy 14:10 4\n",
+                }),
+            )
+            .await;
+        settle_tags(cx);
+        let refused = call_tool(cx, &desk, &token, "read", json!({"path": path}), None);
+        assert!(refused.is_error || refused.is_refusal());
+        let text = refused.first_text().replace(path, "PATH");
+        assert_walled("read", &text);
+        assert!(!text.contains("energy"), "{text}");
+        for query in ["energy", "Health log", "10:04"] {
+            let found = call_tool(cx, &desk, &token, "search", json!({"query": query}), None);
+            assert!(
+                !found.first_text().contains("health/") && !found.first_text().contains("log/"),
+                "{query}: {}",
+                found.first_text()
+            );
+        }
+        for folder in [None, Some("health/log")] {
+            let mut arguments = json!({"days": 30});
+            if let Some(folder) = folder {
+                arguments["folder"] = json!(folder);
+            }
+            let recent = call_tool(cx, &desk, &token, "recent", arguments, None);
+            assert_walled("recent", &recent.first_text());
+            assert!(
+                !recent.first_text().contains("2026-11.md"),
+                "{folder:?}: {}",
+                recent.first_text()
+            );
+        }
+    }
+
     #[gpui::test]
     async fn the_wall_keeps_the_health_dashboard_out(cx: &mut TestAppContext) {
         let (desk, token) = walled_desk(cx).await;

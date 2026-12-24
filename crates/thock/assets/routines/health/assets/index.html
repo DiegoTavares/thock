@@ -32,6 +32,9 @@
     --core: #a3c8f7;
     --asleep: #4f6d96;
     --hatch: #3a4150;
+    /* Energy readings: before 12:00 and from 12:00, told apart by shape too. */
+    --morning: #d0782a;
+    --afternoon: #4f9de0;
     --radius: 12px;
     --font: "Inter", system-ui, sans-serif;
     --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
@@ -55,6 +58,8 @@
       --core: #9cc0ef;
       --asleep: #8fa6c6;
       --hatch: #c9ced8;
+      --morning: #c0641a;
+      --afternoon: #3b7edd;
     }
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -108,6 +113,10 @@
   .panel h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); margin-bottom: 6px; font-weight: 650; }
   .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+  .legend i.morning { background: var(--morning); border-radius: 50%; }
+  .legend i.afternoon { background: var(--afternoon); transform: rotate(45deg) scale(.85); }
+  .legend i.mean { background: var(--muted); height: 2px; vertical-align: 3px; }
+  .empty code { font: 13px var(--mono); font-style: normal; color: var(--text); }
   .legend i.hatched { background: repeating-linear-gradient(45deg, var(--hatch) 0 2px, transparent 2px 5px); border: 1px solid var(--hatch); }
   .chart { width: 100%; }
   .chart svg { display: block; overflow: visible; }
@@ -128,6 +137,9 @@
   svg .trend { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
   svg .point { fill: var(--accent); }
   svg .workout { fill: var(--green); }
+  svg .morning { fill: var(--morning); stroke: var(--panel); stroke-width: 2; }
+  svg .afternoon { fill: var(--afternoon); stroke: var(--panel); stroke-width: 2; }
+  svg .energy-mean { fill: none; stroke: var(--muted); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
   svg .symptom { fill: var(--purple); }
   svg .exposure { fill: var(--cyan); }
   svg .missed { fill: var(--amber); }
@@ -176,6 +188,17 @@
     </div>
     <div class="chart" id="sleepChart"></div>
     <div class="readout" id="sleepReadout"></div>
+  </section>
+
+  <section class="panel" id="energyPanel">
+    <h2>Energy</h2>
+    <div class="legend">
+      <span><i class="morning"></i>before 12:00</span>
+      <span><i class="afternoon"></i>from 12:00</span>
+      <span><i class="mean"></i>daily mean</span>
+    </div>
+    <div class="chart" id="energyChart"></div>
+    <div class="readout" id="energyReadout"></div>
   </section>
 
   <section class="panel" id="vitalsPanel">
@@ -266,7 +289,7 @@
   const highlights = [];
 
   if (!H || !Array.isArray(H.days)) {
-    for (const id of ["sleepPanel", "vitalsPanel", "gridPanel"]) $(id).hidden = true;
+    for (const id of ["sleepPanel", "energyPanel", "vitalsPanel", "gridPanel"]) $(id).hidden = true;
     document.querySelector(".ranges").hidden = true;
     el("div", "notice", "No data yet. Thock writes data.js beside this page while the Health Routine is enabled; open the dashboard from Thock.", $("notices"));
     return;
@@ -282,7 +305,8 @@
   // line is in data.js with nothing to draw, and can be years back or still
   // ahead, so the range never starts or ends on one.
   const charted = H.days.filter((day) => day.checkIn === "symptoms" || day.checkIn === "fine"
-    || (day.sleep && day.sleep.length) || (day.workouts && day.workouts.length) || day.vitals);
+    || (day.sleep && day.sleep.length) || (day.workouts && day.workouts.length) || day.vitals
+    || (day.energy && day.energy.length));
 
   function notices() {
     const box = $("notices");
@@ -400,6 +424,66 @@
     svgEl("text", { class: "median-label", x: LABEL_WIDTH - 8, y: y(middle) - 4, "text-anchor": "end" }, svg, "median " + duration(middle));
     dateAxis(svg, top + plot);
     interactive(svg, "Time asleep per night");
+  }
+
+  const ENERGY_LEVELS = [1, 2, 3, 4, 5];
+  const isMorning = (reading) => reading.time < "12:00";
+  const readingsOf = (day) => (day && Array.isArray(day.energy) ? day.energy : []);
+
+  function drawEnergy() {
+    const box = $("energyChart");
+    clear(box);
+    if (!H.days.some((day) => readingsOf(day).length)) {
+      const empty = el("div", "empty", "No energy readings yet. Add ", box);
+      el("code", null, "Energy: 10:00, 14:00", empty);
+      empty.appendChild(document.createTextNode(" to "));
+      el("code", null, "health/check-in.md", empty);
+      empty.appendChild(document.createTextNode("."));
+      return;
+    }
+    if (!view.days.some((day) => readingsOf(day).length)) {
+      el("div", "empty", "No energy readings in this range.", box);
+      return;
+    }
+    const height = 160, top = 10, bottom = 24;
+    const plot = height - top - bottom;
+    const y = (level) => top + plot - ((level - 1) / 4) * plot;
+    const svg = svgEl("svg", { width: view.width, height }, box);
+    highlight(svg, top - 6, plot + 12);
+    for (const level of ENERGY_LEVELS) {
+      svgEl("line", { class: "grid-line", x1: LABEL_WIDTH, x2: view.width - RIGHT, y1: y(level), y2: y(level) }, svg);
+      const name = level === 1 ? "1 drained" : level === 5 ? "5 full" : String(level);
+      svgEl("text", { x: LABEL_WIDTH - 8, y: y(level) + 4, "text-anchor": "end" }, svg, name);
+    }
+    // The mean of each day's readings, broken across a day with none: a
+    // missing reading is unknown, never a zero and never filled in.
+    let path = "";
+    let open = false;
+    view.days.forEach((day, index) => {
+      const readings = readingsOf(day);
+      if (!readings.length) { open = false; return; }
+      const mean = readings.reduce((sum, reading) => sum + reading.level, 0) / readings.length;
+      const x = view.x(index) + view.columnWidth / 2;
+      path += (open ? "L" : "M") + x.toFixed(1) + " " + y(mean).toFixed(1);
+      open = true;
+    });
+    svgEl("path", { class: "energy-mean", d: path }, svg);
+    // Morning left of the column's middle, afternoon right, when there is room.
+    const offset = view.columnWidth >= 14 ? view.columnWidth / 4 : 0;
+    view.days.forEach((day, index) => {
+      const middle = view.x(index) + view.columnWidth / 2;
+      for (const reading of readingsOf(day)) {
+        const cy = y(reading.level);
+        if (isMorning(reading)) {
+          svgEl("circle", { class: "morning", cx: middle - offset, cy, r: 5 }, svg);
+        } else {
+          const cx = middle + offset, r = 6;
+          svgEl("path", { class: "afternoon", d: `M${cx} ${cy - r}L${cx + r} ${cy}L${cx} ${cy + r}L${cx - r} ${cy}Z` }, svg);
+        }
+      }
+    });
+    dateAxis(svg, top + plot + 6);
+    interactive(svg, "Energy readings per day, from 1 (drained) to 5 (full), with each day's mean");
   }
 
   const VITALS = [
@@ -550,6 +634,11 @@
       return parts.join(", ");
     }) : ["no sleep record"]);
 
+    const readings = readingsOf(day).slice().sort((a, b) => (a.time < b.time ? -1 : 1));
+    readout("energyReadout", ms, readings.length
+      ? readings.map((reading) => reading.level + " at " + reading.time)
+      : [ms < view.today ? "no reading: unknown" : "no reading yet"]);
+
     const vitals = (day && day.vitals) || {};
     const vitalParts = [];
     if (vitals.rhr != null) vitalParts.push("resting HR " + vitals.rhr + " bpm");
@@ -579,6 +668,7 @@
     const through = H.days.filter((day) => parseDay(day.date) <= view.today).pop();
     $("through").textContent = through ? "through " + through.date : "";
     drawSleep();
+    drawEnergy();
     drawVitals();
     drawGrid();
     const index = state.selected == null || state.selected >= view.dates.length ? view.dates.length - 1 : state.selected;

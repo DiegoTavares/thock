@@ -3,9 +3,10 @@ import UIKit
 import UserNotifications
 
 /// Hands the soonest reminders to iOS and takes their answers (V45 §10.5),
-/// and the bedtime check-in's repeating notification (V59 §11.1). Which
-/// reminders, and what changed, is `ReminderSchedule`'s and
-/// `HealthSchedule`'s; this holds only the `UNUserNotificationCenter` calls.
+/// the bedtime check-in's repeating notification (V59 §11.1) and the energy
+/// prompt's (V63 §10). Which reminders, and what changed, is
+/// `ReminderSchedule`'s, `HealthSchedule`'s and `EnergySchedule`'s; this
+/// holds only the `UNUserNotificationCenter` calls.
 @MainActor
 final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     private var center: UNUserNotificationCenter { .current() }
@@ -34,9 +35,14 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
             UNNotificationAction(identifier: HealthAnswer.nothingUnusual.rawValue, title: "Nothing unusual", options: []),
             UNNotificationAction(identifier: HealthAnswer.something.rawValue, title: "Something…", options: [.foreground]),
         ]
+        // The energy levels, each written without opening the app.
+        let energy = Health.energyLevels.map {
+            UNNotificationAction(identifier: EnergyAnswer.identifier(level: $0), title: String($0), options: [])
+        }
         center.setNotificationCategories([
             UNNotificationCategory(identifier: ReminderSchedule.category, actions: actions, intentIdentifiers: []),
             UNNotificationCategory(identifier: HealthSchedule.category, actions: health, intentIdentifiers: []),
+            UNNotificationCategory(identifier: EnergySchedule.category, actions: energy, intentIdentifiers: []),
         ])
     }
 
@@ -58,18 +64,22 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
     /// due). Without permission there is nothing to hand over. Refreshes run
     /// one after another.
     /// `checkInDone` says whether a delivered check-in notification that
-    /// rang at a given moment is done with (its day answered or passed).
-    func refresh(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?, checkInDone: @escaping (Date) -> Bool) async {
+    /// rang at a given moment is done with (its day answered or passed);
+    /// `energyDone` the same for a delivered energy notification (its slot
+    /// answered or closed).
+    func refresh(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?, energy: [EnergyAlert],
+                 checkInDone: @escaping (Date) -> Bool, energyDone: @escaping (String, Date) -> Bool) async {
         let previous = refreshing
         let task = Task { @MainActor in
             await previous?.value
-            await self.apply(alerts: alerts, open: open, health: health, checkInDone: checkInDone)
+            await self.apply(alerts: alerts, open: open, health: health, energy: energy, checkInDone: checkInDone, energyDone: energyDone)
         }
         refreshing = task
         await task.value
     }
 
-    private func apply(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?, checkInDone: (Date) -> Bool) async {
+    private func apply(alerts: [ReminderAlert], open: Set<String>, health: HealthAlert?, energy: [EnergyAlert],
+                       checkInDone: (Date) -> Bool, energyDone: (String, Date) -> Bool) async {
         let status = await authorization()
         guard status == .authorized || status == .provisional || status == .ephemeral else { return }
         let deliveredNotifications = await center.deliveredNotifications()
@@ -80,6 +90,12 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         if deliveredNotifications.contains(where: { $0.request.identifier == HealthSchedule.identifier && checkInDone($0.date) }) {
             stale.append(HealthSchedule.identifier)
         }
+        // So does an energy prompt whose slot was answered or has closed.
+        // Removal is by identifier and a time's rings share one, so an old
+        // ring still listed never takes the open slot's with it.
+        let energyRings = deliveredNotifications.filter { $0.request.identifier.hasPrefix(EnergySchedule.identifierPrefix) }
+        let liveEnergy = Set(energyRings.filter { !energyDone($0.request.identifier, $0.date) }.map(\.request.identifier))
+        stale += Set(energyRings.map(\.request.identifier)).subtracting(liveEnergy)
         if !stale.isEmpty {
             center.removeDeliveredNotifications(withIdentifiers: stale)
         }
@@ -98,6 +114,7 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
             center.removePendingNotificationRequests(withIdentifiers: changes.remove)
         }
         await applyHealth(health, pending: pending.first { $0.identifier == HealthSchedule.identifier })
+        await applyEnergy(energy, pending: pending)
         for alert in changes.add {
             let content = UNMutableNotificationContent()
             content.title = alert.title
@@ -138,11 +155,34 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Takes back every reminder notification and the check-in's, for a
-    /// phone that disconnected.
+    /// One repeating request per energy time, each replaced when its words
+    /// change and taken back when its time leaves `Energy:` or the Routine
+    /// goes.
+    private func applyEnergy(_ energy: [EnergyAlert], pending: [ReminderSchedule.Pending]) async {
+        let changes = EnergySchedule.changes(pending: pending, wanted: energy)
+        if !changes.remove.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: changes.remove)
+        }
+        for alert in changes.add {
+            let content = UNMutableNotificationContent()
+            content.title = alert.title
+            content.body = alert.body
+            content.sound = .default
+            content.categoryIdentifier = EnergySchedule.category
+            let trigger = UNCalendarNotificationTrigger(dateMatching: DateComponents(hour: alert.time.hour, minute: alert.time.minute), repeats: true)
+            do {
+                try await center.add(UNNotificationRequest(identifier: alert.identifier, content: content, trigger: trigger))
+            } catch {
+                AppDelegate.model.show("The energy prompt couldn't be scheduled on this phone.")
+            }
+        }
+    }
+
+    /// Takes back every reminder notification, the check-in's and the
+    /// energy prompts', for a phone that disconnected.
     func clear() async {
         let ours = await center.pendingNotificationRequests().map(\.identifier)
-            .filter { $0.hasPrefix(ReminderSchedule.identifierPrefix) || $0 == HealthSchedule.identifier }
+            .filter { $0.hasPrefix(ReminderSchedule.identifierPrefix) || $0 == HealthSchedule.identifier || $0.hasPrefix(EnergySchedule.identifierPrefix) }
         center.removePendingNotificationRequests(withIdentifiers: ours)
     }
 
@@ -164,6 +204,16 @@ final class ReminderNotifier: NSObject, UNUserNotificationCenterDelegate {
                     await AppDelegate.model.answerCheckInNothingUnusual(ringAt: ringAt)
                 } else if action == HealthAnswer.something.rawValue || action == UNNotificationDefaultActionIdentifier {
                     await AppDelegate.model.openCheckInFromNotification(ringAt: ringAt)
+                }
+                completionHandler()
+                return
+            }
+            if identifier.hasPrefix(EnergySchedule.identifierPrefix) {
+                // Stamped with the tap, however late it comes (V63 G4).
+                if let level = EnergyAnswer.level(in: action) {
+                    await AppDelegate.model.answerEnergy(level: level)
+                } else if action == UNNotificationDefaultActionIdentifier {
+                    await AppDelegate.model.openEnergyFromNotification()
                 }
                 completionHandler()
                 return

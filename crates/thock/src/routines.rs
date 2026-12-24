@@ -2685,6 +2685,7 @@ mod tests {
             links,
             vec![
                 ("Check in", Some("thock::HealthCheckIn"), ""),
+                ("Log energy", Some("thock::LogEnergy"), ""),
                 (
                     "This month's timeline",
                     None,
@@ -2694,7 +2695,7 @@ mod tests {
                 ("Medications", None, "health/medications.md"),
             ]
         );
-        assert_eq!(manifest.version, 2);
+        assert_eq!(manifest.version, 3);
         let dashboard = manifest
             .links
             .iter()

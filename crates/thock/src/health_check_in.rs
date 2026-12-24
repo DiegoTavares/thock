@@ -2,7 +2,10 @@
 //! two-step sheet asking whether anything was unusual today, then what was
 //! had and taken, with an optional note. Saving replaces the day's
 //! `## Health` section through the shared builder in `thock_sync_core`.
-//! Also `thock::ToggleHealthTag` (§8.2), which tags the line under the cursor.
+//! Also `thock::ToggleHealthTag` (§8.2), which tags the line under the cursor,
+//! and the energy reading (spec `thock/specs/v63-energy-check-in.md` §6.1):
+//! `thock::LogEnergy` opens a five-row picker, `thock::LogEnergyLevel` writes
+//! at once, both appending one line to this month's health log.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -12,15 +15,18 @@ use chrono::{Duration as Days, NaiveDate};
 use editor::Editor;
 use fs::Fs;
 use gpui::{
-    App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, KeyContext, Render,
-    SharedString, Task, WeakEntity, Window, actions, prelude::*,
+    Action, App, Context, DismissEvent, Entity, EventEmitter, FocusHandle, Focusable, KeyContext,
+    Render, SharedString, Task, WeakEntity, Window, actions, prelude::*,
 };
 use menu::{Cancel, Confirm, SelectFirst, SelectLast, SelectNext, SelectPrevious};
 use project::Project;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use thock_sync_core::{
-    CHECK_IN_PATH, CheckIn, CheckInItem, HealthEntry, MEDICATIONS_PATH, Medication, check_in_day,
-    health_section_lines, parse_check_in, parse_health_section, parse_medications,
-    place_health_section,
+    CHECK_IN_PATH, CheckIn, CheckInItem, ENERGY_MAX, ENERGY_MIN, HealthEntry, MEDICATIONS_PATH,
+    Medication, Operation, Outcome, Placement, Write, apply, check_in_day, energy_log_line,
+    health_log_path, health_log_seed, health_section_lines, parse_check_in, parse_health_section,
+    parse_medications, place_health_section,
 };
 use ui::{Checkbox, ListItem, ToggleState, prelude::*};
 use util::ResultExt as _;
@@ -48,10 +54,22 @@ actions!(
         FocusHealthCheckInNote,
         /// Add #health to the end of this line, or remove it.
         ToggleHealthTag,
+        /// Log how your energy is right now, from 1 (drained) to 5 (full).
+        LogEnergy,
     ]
 );
 
+/// Log your energy right now at this level, from 1 (drained) to 5 (full).
+#[derive(Clone, PartialEq, Deserialize, JsonSchema, Action)]
+#[action(namespace = thock)]
+#[serde(deny_unknown_fields)]
+pub struct LogEnergyLevel {
+    pub level: u8,
+}
+
 const KEY_CONTEXT: &str = "ThockHealthCheckIn";
+const ENERGY_KEY_CONTEXT: &str = "ThockEnergyPicker";
+const ENERGY_DISABLED: &str = "Enable the Health Routine in the Routines panel to log energy.";
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|editor: &mut Editor, _, cx| install_health_tag(editor, cx))
@@ -62,6 +80,12 @@ pub fn init(cx: &mut App) {
         });
         workspace.register_action(|workspace, _: &HealthCheckInYesterday, window, cx| {
             open_check_in(workspace, Offset::Yesterday, Opening::Ask, window, cx);
+        });
+        workspace.register_action(|workspace, _: &LogEnergy, window, cx| {
+            open_energy_picker(workspace, window, cx);
+        });
+        workspace.register_action(|workspace, action: &LogEnergyLevel, _, cx| {
+            log_energy_in_workspace(workspace, action.level, cx);
         });
     })
     .detach();
@@ -783,6 +807,261 @@ async fn write_section(
     Ok((path, outcome))
 }
 
+/// Opens the energy picker. Shows why when the Health Routine is off.
+fn open_energy_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let Some(vault) = workspace_vault(workspace, cx).filter(health_enabled) else {
+        workspace.show_error(ENERGY_DISABLED.to_string(), cx);
+        return;
+    };
+    let project = workspace.project().downgrade();
+    workspace.toggle_modal(window, cx, |window, cx| {
+        EnergyPicker::new(project, vault, window, cx)
+    });
+}
+
+/// Writes an energy reading from the workspace, showing a refusal or a
+/// failed write as an error.
+pub(crate) fn log_energy_in_workspace(
+    workspace: &mut Workspace,
+    level: u8,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(vault) = workspace_vault(workspace, cx).filter(health_enabled) else {
+        workspace.show_error(ENERGY_DISABLED.to_string(), cx);
+        return;
+    };
+    let written = log_energy(workspace.project().clone(), vault, level, cx);
+    cx.spawn(async move |workspace, cx| {
+        if let Err(error) = written.await {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.show_error(format!("Couldn't log your energy: {error:#}"), cx);
+                })
+                .log_err();
+        }
+    })
+    .detach();
+}
+
+/// Appends an energy reading at `level`, stamped with the current minute, to
+/// this month's health log, then lets the prompts look again so an answered
+/// one goes away.
+pub fn log_energy(
+    project: Entity<Project>,
+    vault: Vault,
+    level: u8,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    let now = ReminderClock::global(cx).now();
+    let fs = project.read(cx).fs().clone();
+    cx.spawn(async move |cx| {
+        write_energy(&fs, &[project], &vault, level, now, cx).await?;
+        cx.update(crate::health_prompt::energy_logged);
+        Ok(())
+    })
+}
+
+/// Appends the reading's line to `health/log/YYYY-MM.md`, through the open
+/// buffer when the log is open, creating the file from its seed.
+async fn write_energy(
+    fs: &Arc<dyn Fs>,
+    projects: &[Entity<Project>],
+    vault: &Vault,
+    level: u8,
+    now: chrono::NaiveDateTime,
+    cx: &mut gpui::AsyncApp,
+) -> Result<()> {
+    anyhow::ensure!(
+        (ENERGY_MIN..=ENERGY_MAX).contains(&level),
+        "energy is a level from {ENERGY_MIN} to {ENERGY_MAX}, not {level}"
+    );
+    let relative = health_log_path(now.date());
+    let seed = health_log_seed(&relative);
+    let write = Write::new(
+        "",
+        relative.clone(),
+        Operation::Append {
+            heading: None,
+            lines: vec![energy_log_line(now, level)],
+            placement: Placement::End,
+            blank_line_before: false,
+            create_from_template: true,
+            after: None,
+        },
+    );
+    crate::reminder_service::write_text(
+        fs,
+        projects,
+        &vault.root.join(&relative),
+        |text| {
+            let applied = apply(text, &write, seed.as_deref());
+            (applied.outcome != Outcome::Noop).then_some(applied.text)
+        },
+        cx,
+    )
+    .await?;
+    Ok(())
+}
+
+/// The modal behind `thock::LogEnergy`: five rows, 1 at the top.
+pub struct EnergyPicker {
+    focus_handle: FocusHandle,
+    project: WeakEntity<Project>,
+    vault: Vault,
+    /// The selected row; row 0 is level 1.
+    selected: usize,
+    error: Option<SharedString>,
+    saving: Option<Task<()>>,
+}
+
+impl EventEmitter<DismissEvent> for EnergyPicker {}
+impl ModalView for EnergyPicker {}
+
+impl Focusable for EnergyPicker {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+const ENERGY_ROWS: usize = (ENERGY_MAX - ENERGY_MIN + 1) as usize;
+
+impl EnergyPicker {
+    fn new(
+        project: WeakEntity<Project>,
+        vault: Vault,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        Self {
+            focus_handle,
+            project,
+            vault,
+            selected: ENERGY_ROWS / 2,
+            error: None,
+            saving: None,
+        }
+    }
+
+    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
+        self.selected = (self.selected + 1).min(ENERGY_ROWS - 1);
+        cx.notify();
+    }
+
+    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
+        self.selected = self.selected.saturating_sub(1);
+        cx.notify();
+    }
+
+    fn select_first(&mut self, _: &SelectFirst, _: &mut Window, cx: &mut Context<Self>) {
+        self.selected = 0;
+        cx.notify();
+    }
+
+    fn select_last(&mut self, _: &SelectLast, _: &mut Window, cx: &mut Context<Self>) {
+        self.selected = ENERGY_ROWS - 1;
+        cx.notify();
+    }
+
+    fn cancel(&mut self, _: &Cancel, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(DismissEvent);
+    }
+
+    fn confirm(&mut self, _: &Confirm, _: &mut Window, cx: &mut Context<Self>) {
+        self.write(ENERGY_MIN + self.selected as u8, cx);
+    }
+
+    fn log_level(&mut self, action: &LogEnergyLevel, _: &mut Window, cx: &mut Context<Self>) {
+        self.write(action.level, cx);
+    }
+
+    /// Writes the reading; closes on success and keeps a failure on screen.
+    fn write(&mut self, level: u8, cx: &mut Context<Self>) {
+        if self.saving.is_some() {
+            return;
+        }
+        let Some(project) = self.project.upgrade() else {
+            return;
+        };
+        let written = log_energy(project, self.vault.clone(), level, cx);
+        self.error = None;
+        cx.notify();
+        self.saving = Some(cx.spawn(async move |this, cx| {
+            let written = written.await;
+            this.update(cx, |this, cx| {
+                this.saving = None;
+                match written {
+                    Ok(()) => cx.emit(DismissEvent),
+                    Err(error) => {
+                        this.error = Some(format!("Couldn't log your energy: {error:#}").into());
+                        cx.notify();
+                    }
+                }
+            })
+            .log_err();
+        }));
+    }
+}
+
+impl Render for EnergyPicker {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut context = KeyContext::new_with_defaults();
+        context.add(ENERGY_KEY_CONTEXT);
+        context.add("menu");
+        let rows = (0..ENERGY_ROWS).map(|row| {
+            let level = ENERGY_MIN + row as u8;
+            let label = match level {
+                ENERGY_MIN => format!("{level} · drained"),
+                ENERGY_MAX => format!("{level} · full"),
+                _ => level.to_string(),
+            };
+            ListItem::new(("energy-picker-row", row))
+                .toggle_state(row == self.selected)
+                .child(Label::new(label))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = row;
+                    this.write(level, cx);
+                }))
+        });
+        v_flex()
+            .key_context(context)
+            .track_focus(&self.focus_handle)
+            .on_action(cx.listener(Self::select_next))
+            .on_action(cx.listener(Self::select_previous))
+            .on_action(cx.listener(Self::select_first))
+            .on_action(cx.listener(Self::select_last))
+            .on_action(cx.listener(Self::cancel))
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::log_level))
+            .elevation_2(cx)
+            .w(rems(20.))
+            .child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .child(Headline::new("How's your energy?").size(HeadlineSize::XSmall)),
+            )
+            .child(v_flex().px_1().pb_1().children(rows))
+            .when_some(self.error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .child(Label::new(error).size(LabelSize::Small).color(Color::Error)),
+                )
+            })
+            .child(
+                div().px_3().py_1().child(
+                    Label::new("1–5 answers · enter picks · esc cancels")
+                        .size(LabelSize::XSmall)
+                        .color(Color::Muted),
+                ),
+            )
+    }
+}
+
 impl Render for HealthCheckInSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let when = if self.day == self.today {
@@ -1437,6 +1716,175 @@ pub(crate) mod tests {
         setup.workspace.read_with(&setup.cx, |workspace, _| {
             assert_eq!(workspace.notification_ids().len(), 1, "it says why");
         });
+    }
+
+    const LOG: &str = "health/log/2026-12.md";
+
+    async fn log(setup: &Setup) -> Option<String> {
+        setup.fs.load(&setup.root.join(LOG)).await.ok()
+    }
+
+    fn energy_picker(setup: &mut Setup) -> Option<Entity<EnergyPicker>> {
+        setup
+            .workspace
+            .read_with(&setup.cx, |workspace, cx| workspace.active_modal(cx))
+    }
+
+    fn open_energy_picker(setup: &mut Setup) {
+        setup.cx.dispatch_action(LogEnergy);
+        setup.cx.run_until_parked();
+        assert!(energy_picker(setup).is_some(), "the picker opens");
+    }
+
+    #[gpui::test]
+    async fn log_energy_level_creates_the_log_then_appends(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-20 10:04");
+        let mut setup = setup(cx, CONFIG, tree()).await;
+        setup.cx.dispatch_action(LogEnergyLevel { level: 3 });
+        setup.cx.run_until_parked();
+        assert_eq!(
+            log(&setup).await.as_deref(),
+            Some("# Health log 2026-12\n- 2026-12-20 energy 10:04 3\n")
+        );
+        cx.update(|cx| {
+            crate::reminders::TestClock::install(
+                chrono::NaiveDateTime::parse_from_str("2026-12-20 14:10", "%Y-%m-%d %H:%M")
+                    .unwrap(),
+                cx,
+            );
+        });
+        // The chord answers too.
+        setup.cx.simulate_keystrokes("ctrl-alt-shift-5");
+        setup.cx.run_until_parked();
+        assert_eq!(
+            log(&setup).await.as_deref(),
+            Some(
+                "# Health log 2026-12\n- 2026-12-20 energy 10:04 3\n- 2026-12-20 energy 14:10 5\n"
+            )
+        );
+    }
+
+    #[gpui::test]
+    async fn log_energy_appends_to_an_existing_log(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-20 10:04");
+        let mut tree = tree();
+        tree["health"]["log"] = json!({
+            "2026-12.md": "# Health log 2026-12\n- 2026-12-19 vitals rhr 52 <!--hk:vitals:2026-12-19-->\n"
+        });
+        let mut setup = setup(cx, CONFIG, tree).await;
+        setup.cx.dispatch_action(LogEnergyLevel { level: 2 });
+        setup.cx.run_until_parked();
+        assert_eq!(
+            log(&setup).await.as_deref(),
+            Some(
+                "# Health log 2026-12\n- 2026-12-19 vitals rhr 52 <!--hk:vitals:2026-12-19-->\n- 2026-12-20 energy 10:04 2\n"
+            )
+        );
+    }
+
+    #[gpui::test]
+    async fn log_energy_is_refused_with_the_routine_off(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-20 10:04");
+        let config = CONFIG.replace("enabled = true", "enabled = false");
+        let mut setup = setup(cx, &config, tree()).await;
+        setup.cx.dispatch_action(LogEnergyLevel { level: 3 });
+        setup.cx.dispatch_action(LogEnergy);
+        setup.cx.run_until_parked();
+        assert_eq!(log(&setup).await, None);
+        assert!(energy_picker(&mut setup).is_none());
+        let errors = setup
+            .workspace
+            .read_with(&setup.cx, |workspace, _| workspace.notification_ids().len());
+        assert!(errors >= 1, "the refusal is shown");
+    }
+
+    #[gpui::test]
+    async fn a_failed_energy_write_is_shown(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-20 10:04");
+        let mut tree = tree();
+        tree["health"]["log"] = json!({ "2026-12.md": {} });
+        let mut setup = setup(cx, CONFIG, tree).await;
+        // From the action: a workspace error.
+        setup.cx.dispatch_action(LogEnergyLevel { level: 3 });
+        setup.cx.run_until_parked();
+        let errors = setup
+            .workspace
+            .read_with(&setup.cx, |workspace, _| workspace.notification_ids().len());
+        assert_eq!(errors, 1, "the failure is shown");
+        // From the picker: it stays open with the failure.
+        open_energy_picker(&mut setup);
+        setup.cx.simulate_keystrokes("4");
+        setup.cx.run_until_parked();
+        let picker = energy_picker(&mut setup).expect("the picker stays open");
+        let error = picker.read_with(&setup.cx, |picker, _| picker.error.clone());
+        assert!(
+            error.is_some_and(|error| error.starts_with("Couldn't log your energy")),
+            "the failure is shown"
+        );
+    }
+
+    #[gpui::test]
+    async fn a_digit_answers_the_picker(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-20 10:04");
+        let mut setup = setup(cx, CONFIG, tree()).await;
+        open_energy_picker(&mut setup);
+        setup.cx.simulate_keystrokes("4");
+        setup.cx.run_until_parked();
+        assert!(energy_picker(&mut setup).is_none(), "answering closes it");
+        assert_eq!(
+            log(&setup).await.as_deref(),
+            Some("# Health log 2026-12\n- 2026-12-20 energy 10:04 4\n")
+        );
+    }
+
+    #[gpui::test]
+    async fn arrows_move_and_enter_picks(cx: &mut TestAppContext) {
+        init_test(cx, false, "2026-12-20 10:04");
+        let mut setup = setup(cx, CONFIG, tree()).await;
+        open_energy_picker(&mut setup);
+        // From the middle row (3): down twice is 5, past the end stays there.
+        setup.cx.simulate_keystrokes("down down down up");
+        setup.cx.simulate_keystrokes("enter");
+        setup.cx.run_until_parked();
+        assert_eq!(
+            log(&setup).await.as_deref(),
+            Some("# Health log 2026-12\n- 2026-12-20 energy 10:04 4\n")
+        );
+        open_energy_picker(&mut setup);
+        setup.cx.simulate_keystrokes("escape");
+        setup.cx.run_until_parked();
+        assert!(energy_picker(&mut setup).is_none(), "escape cancels");
+        assert_eq!(
+            log(&setup).await.as_deref(),
+            Some("# Health log 2026-12\n- 2026-12-20 energy 10:04 4\n"),
+            "cancelling writes nothing"
+        );
+    }
+
+    #[gpui::test]
+    async fn vim_motions_move_the_picker(cx: &mut TestAppContext) {
+        init_test(cx, true, "2026-12-20 10:04");
+        let mut setup = setup(cx, CONFIG, tree()).await;
+        open_energy_picker(&mut setup);
+        let selected = |setup: &mut Setup| {
+            energy_picker(setup)
+                .unwrap()
+                .read_with(&setup.cx, |picker, _| picker.selected)
+        };
+        setup.cx.simulate_keystrokes("j");
+        assert_eq!(selected(&mut setup), 3);
+        setup.cx.simulate_keystrokes("k k");
+        assert_eq!(selected(&mut setup), 1);
+        setup.cx.simulate_keystrokes("shift-g");
+        assert_eq!(selected(&mut setup), 4);
+        setup.cx.simulate_keystrokes("g g");
+        assert_eq!(selected(&mut setup), 0);
+        setup.cx.simulate_keystrokes("enter");
+        setup.cx.run_until_parked();
+        assert_eq!(
+            log(&setup).await.as_deref(),
+            Some("# Health log 2026-12\n- 2026-12-20 energy 10:04 1\n")
+        );
     }
 
     #[gpui::test]

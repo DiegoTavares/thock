@@ -1245,6 +1245,15 @@
     },
   },
   {
+    "context": "ThockEnergyPicker",
+    "bindings": {
+      "j": "menu::SelectNext",
+      "k": "menu::SelectPrevious",
+      "g g": "menu::SelectFirst",
+      "shift-g": "menu::SelectLast",
+    },
+  },
+  {
     "context": "ThockHealthCheckIn && !editing",
     "bindings": {
       "j": "menu::SelectNext",

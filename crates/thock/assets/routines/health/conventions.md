@@ -47,6 +47,7 @@ A day:
 - Had: alcohol, late-meal
 - Took: vitamin-d3
 - Note: woke at 4 and couldn't get back to sleep
+- Energy: 3 at 10:04, 4 at 14:10
 - Sleep: 23:10–06:45, asleep 6h52 (deep 1h05, rem 1h40)
 - Workout: cycling 07:30, 48 min
 - Vitals: rhr 52, hrv 61, steps 8421
@@ -62,6 +63,10 @@ A day:
 - `Missed:` lists medications expected that day and not taken. Medication taken as needed is
   never missed.
 - A day with no `Check-in:` line at all is today, not answered yet.
+- `Energy:` lists the person's own readings of their energy, in time order, each a level from
+  1 (drained) to 5 (full) at the minute it was answered. A reading is a self-report at one
+  minute, not the whole day. **No `Energy:` line means nobody answered: unknown, never
+  average.** Don't fill it with a 3.
 - `Tagged:` lines are the person's own words from any note, with a link to where they wrote
   them. `Exam:` lines name an exam and its flagged values, with the same `at limit:`, `check:`
   and `not checked` parts as `## Latest exams`.
@@ -117,7 +122,7 @@ window.HEALTH = {
   "medications": [{"key":"vitamin-d3","name":"Vitamin D3"}],
   "days": [
     {"date":"2026-12-10","checkIn":"none"},
-    {"date":"2026-12-11","checkIn":"symptoms","symptoms":["brain-fog"],"had":["alcohol"],"took":["vitamin-d3"],"missed":[],"sleep":[{"start":"23:10","end":"06:45","asleep":412,"deep":65,"rem":100,"core":247,"awake":43}],"workouts":[{"activity":"cycling","start":"07:30","minutes":48,"energy":410}],"vitals":{"rhr":52,"hrv":61,"steps":8421,"active":530}}
+    {"date":"2026-12-11","checkIn":"symptoms","symptoms":["brain-fog"],"had":["alcohol"],"took":["vitamin-d3"],"missed":[],"sleep":[{"start":"23:10","end":"06:45","asleep":412,"deep":65,"rem":100,"core":247,"awake":43}],"workouts":[{"activity":"cycling","start":"07:30","minutes":48,"energy":410}],"vitals":{"rhr":52,"hrv":61,"steps":8421,"active":530},"energy":[{"time":"10:04","level":3},{"time":"14:10","level":4}]}
   ],
   "exams": [
     {"date":"2026-10-14","kind":"blood","title":"Blood panel, 2026-10-14","checked":"2026-10-15","rows":[{"marker":"Ferritin","value":"30","unit":"µg/L","range":"30-400","flag":"","atLimit":true}]}
@@ -141,6 +146,9 @@ window.HEALTH = {
     and `deep`, `rem`, `core` and `awake` when the watch gave stages.
   - `workouts`: each with `activity`, `start`, `minutes` and `energy` (kcal) when known.
   - `vitals`: `rhr` (bpm), `hrv` (ms), `steps` and `active` (kcal).
+  - `energy`: the day's readings in time order, each with `time` (`HH:MM`, when it was
+    answered) and `level`, from 1 (drained) to 5 (full). Absent when the day has none:
+    **unknown, never average**. Readings before 12:00 are the morning's.
   - Durations are minutes. **A value the log doesn't have is absent, never `0`.**
 - `exams` runs oldest first, one per exam note, with its `date`, `kind`, `title`, `checked`
   (absent when nobody has compared the note with the original) and every one of its `rows`:
@@ -152,7 +160,8 @@ window.HEALTH = {
 Rules the page keeps, and any edit to it must keep:
 
 - **Unknown is drawn as unknown.** A `"none"` day is a hatched column; a `null` `had` hatches
-  only the exposure rows. A night with no sleep record is a gap, not a zero bar.
+  only the exposure rows. A night with no sleep record is a gap, not a zero bar. A day with no
+  energy reading breaks the energy line: never a zero, never filled in.
 - Text from `data.js` reaches the page through `textContent`, never `innerHTML`: marker names
   and units were transcribed from a lab's report.
 - A chart of exam rows marks a `doubtful` row and an exam with no `checked` as unverified, and

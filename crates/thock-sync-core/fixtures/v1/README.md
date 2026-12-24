@@ -200,7 +200,8 @@ Hand-written; edit the JSON directly.
 ```
 keys        [[label, key]]                         health_key(label)
 check_in    [{name, text, bedtime, symptoms,       parse_check_in(text): bedtime is "HH:MM" or "off";
-              exposures}]                          each list is [[label, key]] in file order
+              exposures, energy}]                  each list is [[label, key]] in file order;
+                                                   energy is a list of "HH:MM"
 medications [{name, text, medications}]            parse_medications(text): each medication is
                                                    {name, key, dose, schedule, since, until, other};
                                                    schedule is "daily", "as needed" or a list of
@@ -219,12 +220,14 @@ build       [{name, note, seed, entry, lines,      health_section_lines(entry) =
                                                    Unreachable(refused_line) and result is null
 log_lines   [{line, parsed, formatted}]            parse_health_log_line(line), null when not a record;
                                                    format_health_log_line(parsed), which reads back
+energy_slots [{name, times, readings, now, open}]  open_energy_slot(times, readings, now) = open, the
+                                                   slot's start "YYYY-MM-DD HH:MM", or null
 ```
 
 An entry is `{check_in, had, took, note, answered, other}`: `check_in` is `"nothing unusual"`, a list of
 symptom keys, or null when the line is absent; `had` and `took` are lists of keys (`[]` is `nothing`) or
 null when the line is absent; `answered` is `"YYYY-MM-DD HH:MM"`. A parsed log line is `{date, marker,
-sleep | workout | vitals}` with durations in whole minutes.
+sleep | workout | vitals | energy}` with durations in whole minutes; `energy` is `{time, level}`.
 
 The rules as the vectors pin them:
 
@@ -296,6 +299,18 @@ The rules as the vectors pin them:
   included), a marker followed by another comment, or anything else malformed means the line is
   not a record. Formatting writes the fields in that
   order, leaves out absent values, and always uses the en dash.
+- `Energy:` (V63 §5.1) is the first line outside fences and front matter whose text (after an optional
+  list marker) is `Energy:` in any case: comma-separated `H:MM`/`HH:MM` times. Unreadable entries are
+  skipped, duplicates dropped, the rest sorted and the earliest four kept. `off`, no line, or no
+  readable entry is no prompt.
+- `energy HH:MM L` is a reading at that wall-clock minute of the line's calendar day (no 04:00 rule),
+  `L` a single digit from `1` to `5`. A missing or extra token, a level outside 1–5 or written any
+  other way (`03`, `+3`) means the line is not a record. The desk and phone write it with no marker.
+- An energy slot at `T` opens at `T` and closes at the earlier of `T + 2h` and the next slot's start
+  (slots repeat every day, so the last slot of a day is closed by the first of the next). It is
+  answered by a reading from `T - 30min` up to, not including, its close. `open_energy_slot` names the
+  slot open and unanswered at `now` by its start, which can be on the day before `now` for a slot
+  that runs past midnight.
 - A new log file is made from `health_log_seed(path)`: the line `# Health log YYYY-MM` for
   `health/log/YYYY-MM.md`, nothing for any other path. The phone's log writes and check-in
   writes are pinned as `hand-health-*` cases in `append/` and `replace_section/`.

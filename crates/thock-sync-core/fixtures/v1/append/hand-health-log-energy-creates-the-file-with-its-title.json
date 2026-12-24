@@ -1,0 +1,24 @@
+{
+  "name": "health log energy creates the file with its title",
+  "before": null,
+  "seed": "# Health log 2026-12\n",
+  "write": {
+    "v": 1,
+    "client_id": "hand-health-energy2",
+    "path": "health/log/2026-12.md",
+    "made_at": "2026-10-02T13:58:02Z",
+    "device_id": "c41a2f8e9b7d1c35",
+    "kind": "append",
+    "heading": null,
+    "lines": [
+      "- 2026-12-20 energy 10:04 3"
+    ],
+    "placement": "end",
+    "blank_line_before": false,
+    "create_from_template": true
+  },
+  "after": "# Health log 2026-12\n- 2026-12-20 energy 10:04 3\n",
+  "outcome": "created",
+  "effect_present_before": false,
+  "effect_present_after": true
+}

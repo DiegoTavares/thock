@@ -2,8 +2,10 @@
 //! §6): the check-in definition (`health/check-in.md`), the medications note
 //! (`health/medications.md`) and when a medication is expected, the
 //! `## Health` section a check-in writes into the daily note, and the lines of
-//! `health/log/YYYY-MM.md`. The desk and the phone read and write these files
-//! through this module, so both agree on every byte.
+//! `health/log/YYYY-MM.md`, energy readings among them, and when an energy
+//! prompt is open (`thock/specs/v63-energy-check-in.md` §5). The desk and the
+//! phone read and write these files through this module, so both agree on
+//! every byte.
 
 use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime, Timelike, Weekday};
 
@@ -26,6 +28,16 @@ pub const HEALTH_LOG_DIR: &str = "health/log";
 /// Before this hour a check-in belongs to the previous day, since bedtime can
 /// pass midnight (§8.1).
 pub const DAY_ROLLOVER_HOUR: u32 = 4;
+/// The most energy prompts a day: the earliest four times are kept.
+pub const MAX_ENERGY_TIMES: usize = 4;
+/// The lowest energy level, drained.
+pub const ENERGY_MIN: u8 = 1;
+/// The highest energy level, full.
+pub const ENERGY_MAX: u8 = 5;
+/// How long an energy prompt stays open at most.
+pub const ENERGY_SLOT_HOURS: i64 = 2;
+/// How long before its time a reading still answers a slot.
+pub const ENERGY_EARLY_MINUTES: i64 = 30;
 
 const NOTHING_UNUSUAL: &str = "nothing unusual";
 const NOTHING: &str = "nothing";
@@ -66,6 +78,9 @@ pub struct CheckInDefinition {
     pub bedtime: Bedtime,
     pub symptoms: Vec<CheckInItem>,
     pub exposures: Vec<CheckInItem>,
+    /// When to ask about energy, sorted, each once, at most four. Empty is no
+    /// prompt (V63 §5.1).
+    pub energy: Vec<NaiveTime>,
 }
 
 /// A label's key: lowercased, every run of characters that are not letters
@@ -92,12 +107,22 @@ pub fn parse_check_in(text: &str) -> CheckInDefinition {
     let document = Document::split(text);
     let protected = document.protected();
     let mut bedtime = None;
+    let mut energy = None;
     for (index, line) in document.lines.iter().enumerate() {
         if protected.get(index).copied().unwrap_or(false) {
             continue;
         }
-        if let Some(value) = field_value(&line.text, "bedtime") {
+        if bedtime.is_none()
+            && let Some(value) = field_value(&line.text, "bedtime")
+        {
             bedtime = Some(parse_bedtime(value));
+        }
+        if energy.is_none()
+            && let Some(value) = field_value(&line.text, "energy")
+        {
+            energy = Some(parse_energy_times(value));
+        }
+        if bedtime.is_some() && energy.is_some() {
             break;
         }
     }
@@ -105,7 +130,24 @@ pub fn parse_check_in(text: &str) -> CheckInDefinition {
         bedtime: bedtime.unwrap_or_default(),
         symptoms: section_items(&document, "symptoms"),
         exposures: section_items(&document, "exposures"),
+        energy: energy.unwrap_or_default(),
     }
+}
+
+/// An `Energy:` value: comma-separated clock times, unreadable ones skipped,
+/// sorted, each once, the earliest four. `off` is none.
+fn parse_energy_times(value: &str) -> Vec<NaiveTime> {
+    if value.eq_ignore_ascii_case("off") {
+        return Vec::new();
+    }
+    let mut times: Vec<NaiveTime> = value
+        .split(',')
+        .filter_map(|entry| parse_clock(entry.trim()))
+        .collect();
+    times.sort();
+    times.dedup();
+    times.truncate(MAX_ENERGY_TIMES);
+    times
 }
 
 fn parse_bedtime(value: &str) -> Bedtime {
@@ -782,6 +824,15 @@ pub enum HealthRecord {
     Sleep(Sleep),
     Workout(Workout),
     Vitals(Vitals),
+    Energy(Energy),
+}
+
+/// A self-reported energy level at the minute it was answered (V63 §5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Energy {
+    pub time: NaiveTime,
+    /// From 1 (drained) to 5 (full).
+    pub level: u8,
 }
 
 /// Durations are whole minutes.
@@ -838,6 +889,7 @@ pub fn parse_health_log_line(line: &str) -> Option<HealthLogLine> {
         "sleep" => HealthRecord::Sleep(parse_sleep(&tokens)?),
         "workout" => HealthRecord::Workout(parse_workout(&tokens)?),
         "vitals" => HealthRecord::Vitals(parse_vitals(&tokens)?),
+        "energy" => HealthRecord::Energy(parse_energy(&tokens)?),
         _ => return None,
     };
     Some(HealthLogLine {
@@ -914,6 +966,23 @@ fn parse_vitals(tokens: &[&str]) -> Option<Vitals> {
         }
     }
     Some(vitals)
+}
+
+fn parse_energy(tokens: &[&str]) -> Option<Energy> {
+    let [time, level] = tokens else {
+        return None;
+    };
+    let level = match level.as_bytes() {
+        [digit] => digit.checked_sub(b'0')?,
+        _ => return None,
+    };
+    if !(ENERGY_MIN..=ENERGY_MAX).contains(&level) {
+        return None;
+    }
+    Some(Energy {
+        time: parse_clock(time)?,
+        level,
+    })
 }
 
 /// ASCII digits followed by `unit` (empty for a bare number): no sign, no
@@ -1003,6 +1072,13 @@ pub fn format_health_log_line(line: &HealthLogLine) -> String {
                 text.push_str(&format!(" active {active}kcal"));
             }
         }
+        HealthRecord::Energy(energy) => {
+            text.push_str(&format!(
+                " energy {} {}",
+                energy.time.format("%H:%M"),
+                energy.level
+            ));
+        }
     }
     if let Some(marker) = &line.marker {
         text.push_str(&format!(" {MARKER_OPEN}{marker}{MARKER_CLOSE}"));
@@ -1029,6 +1105,62 @@ pub fn health_log_seed(path: &str) -> Option<String> {
 /// The vault-relative log file for the month of `day`.
 pub fn health_log_path(day: NaiveDate) -> String {
     format!("{HEALTH_LOG_DIR}/{}.md", day.format("%Y-%m"))
+}
+
+/// The log line for an energy reading answered at `at`: its calendar day and
+/// minute, with no marker.
+pub fn energy_log_line(at: NaiveDateTime, level: u8) -> String {
+    format_health_log_line(&HealthLogLine {
+        date: at.date(),
+        record: HealthRecord::Energy(Energy {
+            time: NaiveTime::from_hms_opt(at.hour(), at.minute(), 0).unwrap_or(NaiveTime::MIN),
+            level,
+        }),
+        marker: None,
+    })
+}
+
+/// When each energy reading in a log was answered, in file order.
+pub fn energy_readings(log: &str) -> Vec<NaiveDateTime> {
+    log.lines()
+        .filter_map(parse_health_log_line)
+        .filter_map(|line| match line.record {
+            HealthRecord::Energy(energy) => Some(line.date.and_time(energy.time)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The energy slot that is open and unanswered at `now`, as the day and time
+/// it was asked for (V63 §5.3). A slot at `T` is open from `T` until the
+/// earlier of `T + 2h` and the next slot; it is answered by a reading from
+/// `T - 30min` up to its close. Slots carry over midnight, so a 23:00 slot is
+/// still open at 00:30.
+pub fn open_energy_slot(
+    times: &[NaiveTime],
+    readings: &[NaiveDateTime],
+    now: NaiveDateTime,
+) -> Option<NaiveDateTime> {
+    let mut times = times.to_vec();
+    times.sort();
+    times.dedup();
+    let starts: Vec<NaiveDateTime> = [-1, 0, 1]
+        .into_iter()
+        .map(|offset| now.date() + Duration::days(offset))
+        .flat_map(|day| times.iter().map(move |time| day.and_time(*time)))
+        .collect();
+    starts.iter().enumerate().find_map(|(index, start)| {
+        let mut close = *start + Duration::hours(ENERGY_SLOT_HOURS);
+        if let Some(next) = starts.get(index + 1) {
+            close = close.min(*next);
+        }
+        let opens_from = *start - Duration::minutes(ENERGY_EARLY_MINUTES);
+        let open = *start <= now && now < close;
+        let answered = readings
+            .iter()
+            .any(|reading| opens_from <= *reading && *reading < close);
+        (open && !answered).then_some(*start)
+    })
 }
 
 #[cfg(test)]

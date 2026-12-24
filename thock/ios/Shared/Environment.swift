@@ -38,6 +38,8 @@ enum EntryPoint: String, Sendable {
     case ask
     /// The bedtime check-in (V59 §11.2).
     case healthCheckIn = "checkin"
+    /// The energy picker (V63 §10).
+    case energy
 
     private static let key = "pending-entry"
     private static let dayKey = "pending-entry-day"

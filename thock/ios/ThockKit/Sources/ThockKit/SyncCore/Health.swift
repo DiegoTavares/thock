@@ -3,7 +3,8 @@ import Foundation
 // The Health Routine's file grammars (V59 §6): the check-in definition
 // (`health/check-in.md`), the medications note and when a medication is
 // expected, the `## Health` section a check-in writes into the daily note,
-// and the lines of `health/log/YYYY-MM.md`. A port of the desk's
+// and the lines of `health/log/YYYY-MM.md`, energy readings among them, and
+// when an energy prompt is open (V63 §5). A port of the desk's
 // `thock_sync_core::health`, held to the same vectors (`health.json`), so
 // both devices agree on every byte.
 //
@@ -39,6 +40,14 @@ public struct LocalMinute: Hashable, Comparable, Sendable, CustomStringConvertib
     }
 
     public var description: String { "\(day.iso) \(time)" }
+
+    /// This minute moved by `minutes` of wall-clock time, across days.
+    public func adding(minutes: Int) -> LocalMinute {
+        let total = time.minutes + minutes
+        let rest = (total % 1440 + 1440) % 1440
+        let days = (total - rest) / 1440
+        return LocalMinute(day: day.adding(days: days), time: ClockTime(clampingHour: rest / 60, minute: rest % 60))
+    }
 
     /// This minute in `calendar`'s time zone.
     public func date(in calendar: Calendar = .current) -> Date? {
@@ -77,11 +86,15 @@ public struct CheckInDefinition: Hashable, Sendable {
     public var bedtime: Bedtime = .at(Bedtime.defaultTime)
     public var symptoms: [CheckInItem] = []
     public var exposures: [CheckInItem] = []
+    /// When to ask about energy, sorted, each once, at most four. Empty is no
+    /// prompt (V63 §5.1).
+    public var energy: [ClockTime] = []
 
-    public init(bedtime: Bedtime = .at(Bedtime.defaultTime), symptoms: [CheckInItem] = [], exposures: [CheckInItem] = []) {
+    public init(bedtime: Bedtime = .at(Bedtime.defaultTime), symptoms: [CheckInItem] = [], exposures: [CheckInItem] = [], energy: [ClockTime] = []) {
         self.bedtime = bedtime
         self.symptoms = symptoms
         self.exposures = exposures
+        self.energy = energy
     }
 }
 
@@ -273,6 +286,19 @@ public enum HealthRecord: Hashable, Sendable {
     case sleep(Sleep)
     case workout(Workout)
     case vitals(Vitals)
+    case energy(Energy)
+}
+
+/// A self-reported energy level at the minute it was answered (V63 §5.2).
+public struct Energy: Hashable, Sendable {
+    public var time: ClockTime
+    /// From 1 (drained) to 5 (full).
+    public var level: Int
+
+    public init(time: ClockTime, level: Int) {
+        self.time = time
+        self.level = level
+    }
 }
 
 /// Durations are whole minutes. Numbers fit in 32 bits, as on the desk.
@@ -338,6 +364,14 @@ public enum Health {
     public static let conventionsPath = "routines/health/conventions.md"
     /// Before this hour a check-in belongs to the previous day (§8.1).
     public static let dayRolloverHour = 4
+    /// The most energy prompts a day: the earliest four times are kept.
+    public static let maxEnergyTimes = 4
+    /// Drained (1) to full (5).
+    public static let energyLevels = 1...5
+    /// How long an energy prompt stays open at most.
+    static let energySlotMinutes = 120
+    /// How long before its time a reading still answers a slot.
+    static let energyEarlyMinutes = 30
 
     /// The desk's `CONFLICT_MARKER`, read with or without a space before it.
     static let conflictMarker = "<!--thock:also-->"
@@ -385,15 +419,32 @@ public enum Health {
         let file = TextFile(text)
         let content = file.contentMask()
         var bedtime: Bedtime?
+        var energy: [ClockTime]?
         for (index, line) in file.lines.enumerated() where content[index] {
-            if let value = fieldValue(line.text, key: "bedtime") {
+            if bedtime == nil, let value = fieldValue(line.text, key: "bedtime") {
                 bedtime = parseBedtime(value)
+            }
+            if energy == nil, let value = fieldValue(line.text, key: "energy") {
+                energy = parseEnergyTimes(value)
+            }
+            if bedtime != nil, energy != nil {
                 break
             }
         }
         return CheckInDefinition(bedtime: bedtime ?? .at(Bedtime.defaultTime),
                                  symptoms: sectionItems(file, key: "symptoms"),
-                                 exposures: sectionItems(file, key: "exposures"))
+                                 exposures: sectionItems(file, key: "exposures"),
+                                 energy: energy ?? [])
+    }
+
+    /// An `Energy:` value: comma-separated clock times, unreadable ones
+    /// skipped, sorted, each once, the earliest four. `off` is none.
+    static func parseEnergyTimes(_ value: String) -> [ClockTime] {
+        if isASCIICaseInsensitiveEqual(value, "off") {
+            return []
+        }
+        let times = commaParts(value).compactMap { Reminders.parseClock(Bytes.trimmed(Array($0.utf8)[...])) }
+        return Array(Set(times).sorted().prefix(maxEnergyTimes))
     }
 
     static func parseBedtime(_ value: String) -> Bedtime {
@@ -830,6 +881,9 @@ public enum Health {
         case "vitals":
             guard let vitals = parseVitals(fields) else { return nil }
             record = .vitals(vitals)
+        case "energy":
+            guard let energy = parseEnergy(fields) else { return nil }
+            record = .energy(energy)
         default:
             return nil
         }
@@ -902,6 +956,15 @@ public enum Health {
         return vitals
     }
 
+    /// `HH:MM L`, the level one digit from 1 to 5.
+    private static func parseEnergy(_ tokens: [String]) -> Energy? {
+        guard tokens.count == 2, let time = clock(Substring(tokens[0])) else { return nil }
+        let level = Array(tokens[1].utf8)
+        guard level.count == 1, Bytes.isDigit(level[0]) else { return nil }
+        let value = Int(level[0] - UInt8(ascii: "0"))
+        return energyLevels.contains(value) ? Energy(time: time, level: value) : nil
+    }
+
     /// ASCII digits followed by `unit` (empty for a bare number): no sign,
     /// no decimals, and it fits in 32 bits.
     private static func parseNumber(_ token: String, unit: String) -> UInt32? {
@@ -960,6 +1023,8 @@ public enum Health {
             if let active = vitals.activeKcal {
                 text += " active \(active)kcal"
             }
+        case .energy(let energy):
+            text += " energy \(energy.time) \(energy.level)"
         }
         if let marker = line.marker {
             text += " \(markerOpen)\(marker)\(markerClose)"
@@ -985,5 +1050,46 @@ public enum Health {
     /// The vault-relative log file for the month of `day`.
     public static func logPath(_ day: VaultDay) -> String {
         String(format: "%@/%04d-%02d.md", logDir, day.year, day.month)
+    }
+
+    // MARK: Energy (V63 §5.2, §5.3)
+
+    /// The log line for an energy reading answered at `at`: its calendar day
+    /// and minute, with no marker.
+    public static func energyLogLine(at: LocalMinute, level: Int) -> String {
+        formatLogLine(HealthLogLine(date: at.day, record: .energy(Energy(time: at.time, level: level)), marker: nil))
+    }
+
+    /// When each energy reading in a log was answered, in file order.
+    public static func energyReadings(_ log: String) -> [LocalMinute] {
+        TextFile(log).lines.compactMap { line in
+            guard let parsed = parseLogLine(line.text), case .energy(let energy) = parsed.record else { return nil }
+            return LocalMinute(day: parsed.date, time: energy.time)
+        }
+    }
+
+    /// The energy slot that is open and unanswered at `now`, named by the
+    /// day and time it was asked for. A slot at `T` is open from `T` until
+    /// the earlier of `T + 2h` and the next slot; it is answered by a reading
+    /// from `T - 30min` up to its close. Slots carry over midnight, so a
+    /// 23:00 slot is still open at 00:30.
+    public static func openEnergySlot(times: [ClockTime], readings: [LocalMinute], now: LocalMinute) -> LocalMinute? {
+        let sorted = Set(times).sorted()
+        let starts = [-1, 0, 1].flatMap { offset in
+            sorted.map { LocalMinute(day: now.day.adding(days: offset), time: $0) }
+        }
+        for (index, start) in starts.enumerated() {
+            var close = start.adding(minutes: energySlotMinutes)
+            if index + 1 < starts.count {
+                close = min(close, starts[index + 1])
+            }
+            let opensFrom = start.adding(minutes: -energyEarlyMinutes)
+            let open = start <= now && now < close
+            let answered = readings.contains { opensFrom <= $0 && $0 < close }
+            if open && !answered {
+                return start
+            }
+        }
+        return nil
     }
 }

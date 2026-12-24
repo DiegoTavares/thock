@@ -224,3 +224,120 @@ struct HealthRowOnToday: View {
         }
     }
 }
+
+/// The five energy levels as large buttons (V63 §10): one tap writes. Used
+/// by the picker sheet and the Today row.
+struct EnergyButtons: View {
+    var height: CGFloat
+    var answer: (Int) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(Array(Health.energyLevels), id: \.self) { level in
+                Button {
+                    answer(level)
+                } label: {
+                    Text(String(level))
+                        .font(.system(size: height > 50 ? 26 : 17, weight: .semibold))
+                        .foregroundStyle(Theme.ink)
+                        .frame(maxWidth: .infinity, minHeight: height)
+                        .background(Theme.ground, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.rule, lineWidth: 1))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Self.label(level))
+            }
+        }
+    }
+
+    static func label(_ level: Int) -> String {
+        switch level {
+        case 1: return "1, drained"
+        case 5: return "5, full"
+        default: return String(level)
+        }
+    }
+}
+
+/// The energy picker (V63 §10), behind a tap on the notification.
+struct EnergySheet: View {
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(spacing: 10) {
+                Capsule().fill(Theme.rule).frame(width: 44, height: 5)
+                HStack {
+                    Button("Cancel") { dismiss() }
+                        .font(.system(size: 17))
+                        .foregroundStyle(Theme.dim)
+                    Spacer()
+                }
+            }
+            .padding(.top, 8)
+            Text("How's your energy?")
+                .font(Theme.serif(26, style: .title2))
+                .foregroundStyle(Theme.ink)
+            EnergyButtons(height: 64) { level in
+                if model.logEnergy(level: level) {
+                    dismiss()
+                }
+            }
+            HStack {
+                Text("Drained")
+                Spacer()
+                Text("Full")
+            }
+            .font(.system(size: 13))
+            .foregroundStyle(Theme.dim)
+            .accessibilityHidden(true)
+            Spacer()
+        }
+        .padding(.horizontal, 20)
+    }
+}
+
+/// The energy prompt on the Today canvas (V63 §10): while a slot is open and
+/// unanswered in the phone's copy, the five levels inline. Also the way in
+/// when notifications are denied.
+struct EnergyRowOnToday: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        let _ = model.revision
+        // Only with an `Energy:` line: the timeline is a view even when it
+        // draws nothing, and the canvas would space around it.
+        if model.session?.energyAlerts().isEmpty == false {
+            row
+        }
+    }
+
+    private var row: some View {
+        // Redrawn each minute: a slot opens and closes without a store change.
+        TimelineView(.everyMinute) { context in
+            let _ = model.revision
+            if model.session?.openEnergySlot(now: context.date) != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Hairline()
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("ENERGY")
+                            .font(Theme.label())
+                            .tracking(1.1)
+                            .foregroundStyle(Theme.dim)
+                        Spacer()
+                        Text("How's your energy?")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.amber)
+                    }
+                    .padding(.top, 10)
+                    EnergyButtons(height: 40) { model.logEnergy(level: $0) }
+                        .padding(.bottom, 2)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Energy, how's your energy?")
+            }
+        }
+    }
+}
