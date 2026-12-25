@@ -89,8 +89,7 @@ struct YouButton: View {
     /// title's line, less half the 44 pt target.
     @MainActor static var top: CGFloat {
         let eyebrow = UIFont.systemFont(ofSize: 12, weight: .semibold).lineHeight
-        let title = Theme.serifUI(27, style: .title1).lineHeight
-        return max(0, 14 + eyebrow + 4 + title / 2 - 22)
+        return max(0, 14 + eyebrow + 4 + NoteHeader.titleRowHeight / 2 - 22)
     }
 
     var body: some View {
@@ -405,20 +404,26 @@ struct NoteHeader: View {
                     .font(Theme.label())
                     .tracking(0.9)
                     .foregroundStyle(Theme.muted)
-                // 27 pt, one step smaller for the longest dates; only a large
-                // text size makes it smaller still, then wrap. The
-                // chevron is part of the text, held to the last word by a
-                // no-break space, so a title that still wraps carries it.
+                // One size on every day: the largest at which the longest
+                // weekday and month fit, so the header never hops between
+                // days (council round 9). Only a large text size makes it
+                // smaller still, then wrap. The chevron is part of the
+                // text, held to the last word by a no-break space, so a
+                // title that still wraps carries it.
                 ViewThatFits(in: .horizontal) {
-                    titleText(size: 27).lineLimit(1)
-                    titleText(size: 25).lineLimit(1)
-                    titleText(size: 23).lineLimit(1)
-                    titleText(size: 27)
+                    sizedTitle(27)
+                    sizedTitle(25)
+                    sizedTitle(23)
+                    sizedTitle(21)
+                    titleText(title, size: 27)
                 }
+                // A fixed row, so the chips under it sit at the same height
+                // whatever size the title takes.
+                .frame(minHeight: Self.titleRowHeight, alignment: .leading)
                 // The chevron stays at least 24 pt clear of the "•••" level
                 // with this line, so the two never read as one cluster: the
-                // dots' glyph starts about 22 pt inside the margin. A long date
-                // steps down to 25 pt rather than crowd them (council round 8).
+                // dots' glyph starts about 22 pt inside the margin. The title
+                // steps down a size rather than crowd them (council round 8).
                 .padding(.trailing, 46)
             }
             // The whole date line, margin to margin, is the target, not
@@ -433,7 +438,26 @@ struct NoteHeader: View {
         .accessibilityHint("Opens the calendar")
     }
 
-    private func titleText(size: CGFloat) -> Text {
+    /// The line the title's row always takes, the largest title's.
+    @MainActor static var titleRowHeight: CGFloat {
+        Theme.serifUI(27, style: .title1).lineHeight
+    }
+
+    /// The widest dates a header can show, so every title takes the size
+    /// the widest one fits at.
+    private static let widestTitles = ["Wednesday, September 28", "Wednesday, September 30", "Wednesday, December 28"]
+
+    private func sizedTitle(_ size: CGFloat) -> some View {
+        ZStack(alignment: .leading) {
+            ForEach(Self.widestTitles, id: \.self) { widest in
+                titleText(widest, size: size).hidden()
+            }
+            titleText(title, size: size)
+        }
+        .lineLimit(1)
+    }
+
+    private func titleText(_ title: String, size: CGFloat) -> Text {
         let chevron = Text(Image(systemName: "chevron.down"))
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(Theme.muted)

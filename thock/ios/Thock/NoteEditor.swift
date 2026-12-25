@@ -1690,6 +1690,10 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         arrivedInJournal = syntax(activeLine ?? 0)?.role == .journal
         enteredText = syntax(activeLine ?? 0)?.text
         restyle()
+        // A tap that leaves the caret where it was changes no selection, so
+        // the bar would keep the controls it was built with, Outdent among
+        // them on a line that is not nested (council round 9).
+        bar?.refresh()
         // A finger's tap focuses the view and then asks for the closest
         // position to the point, with no layout pass between: against the
         // layout the restyle invalidated, that position was the note's end
@@ -1914,10 +1918,34 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     }
 
     /// The bar's Bold and Italic: the selection wrapped in `**` or `_`.
+    /// Wraps the selection, or with none the word at the caret, keeping the
+    /// caret where it was in the word; away from a word it starts the
+    /// markers at the caret, so Bold and Italic always apply (council
+    /// round 9).
     func wrapSelection(with delimiter: String) {
         let range = textView.selectedRange
-        guard range.length > 0 else { return }
-        wrap(range, with: delimiter)
+        if range.length > 0 {
+            wrap(range, with: delimiter)
+            return
+        }
+        let length = delimiter.utf16.count
+        if let word = wordAtCaret() {
+            let string = textView.textStorage.string as NSString
+            replace(word, with: delimiter + string.substring(with: word) + delimiter, cursor: range.location + length)
+        } else {
+            replace(range, with: delimiter + delimiter, cursor: range.location + length)
+        }
+    }
+
+    private func wordAtCaret() -> NSRange? {
+        guard let caret = textView.selectedTextRange?.start else { return nil }
+        let tokenizer = textView.tokenizer
+        let word = tokenizer.rangeEnclosingPosition(caret, with: .word, inDirection: .storage(.backward))
+            ?? tokenizer.rangeEnclosingPosition(caret, with: .word, inDirection: .storage(.forward))
+        guard let word else { return nil }
+        let location = textView.offset(from: textView.beginningOfDocument, to: word.start)
+        let length = textView.offset(from: word.start, to: word.end)
+        return length > 0 ? NSRange(location: location, length: length) : nil
     }
 
     /// Whether the caret's list line can go one level deeper: only under
@@ -2096,10 +2124,11 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     /// `-thock-type "<keys>"` types through the same delegate path as the
     /// keyboard (`\n` return, `\b` backspace, `\h` Cmd-Left, `\w` select the
     /// line's words from its start, `\u` the bar's Undo, `\e` the end of the
-    /// visible reminder token), then saves and leaves the
+    /// visible reminder token, `\i` the style menu's Bold with no
+    /// selection), then saves and leaves the
     /// note's file in the app's `tmp/editor-dump.md`.
     func type(_ script: String) {
-        let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}").replacingOccurrences(of: "\\h", with: "\u{1}").replacingOccurrences(of: "\\w", with: "\u{2}").replacingOccurrences(of: "\\u", with: "\u{3}").replacingOccurrences(of: "\\e", with: "\u{4}")
+        let keys = script.replacingOccurrences(of: "\\n", with: "\n").replacingOccurrences(of: "\\b", with: "\u{8}").replacingOccurrences(of: "\\h", with: "\u{1}").replacingOccurrences(of: "\\w", with: "\u{2}").replacingOccurrences(of: "\\u", with: "\u{3}").replacingOccurrences(of: "\\e", with: "\u{4}").replacingOccurrences(of: "\\i", with: "\u{5}")
         press(Array(keys)[...])
     }
 
@@ -2118,7 +2147,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             try? (model?.session?.noteText(note) ?? text).write(toFile: NSTemporaryDirectory() + "editor-dump.md", atomically: true, encoding: .utf8)
             return
         }
-        if character == "\u{4}" {
+        if character == "\u{5}" {
+            wrapSelection(with: "**")
+        } else if character == "\u{4}" {
             // The caret at the end of the line's visible reminder token.
             let ranges = textView.lineRanges
             let index = textView.line(at: textView.selectedRange.location, in: ranges)
@@ -2181,6 +2212,32 @@ final class MenuButton: UIButton {
     }
 }
 
+/// The note's ground fading in over the line above the bar.
+final class NoteBarFade: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        isAccessibilityElement = false
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (fade: NoteBarFade, _: UITraitCollection) in
+            fade.setNeedsLayout()
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) is not used")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let gradient = layer as? CAGradientLayer else { return }
+        let ground = Theme.groundUI.resolvedColor(with: traitCollection)
+        gradient.colors = [ground.withAlphaComponent(0).cgColor, ground.cgColor]
+    }
+}
+
 /// The bar above the keyboard (V64 §9).
 final class NoteBar: UIInputView {
     private weak var controller: NoteEditorController?
@@ -2203,6 +2260,12 @@ final class NoteBar: UIInputView {
         rule.backgroundColor = Theme.ruleSoftUI
         rule.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rule)
+        // A short fade above the bar, as above the dock: a section's rule
+        // scrolled to the bar's edge goes under it instead of doubling its
+        // hairline (council round 9).
+        let fade = NoteBarFade()
+        fade.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(fade)
         stack.axis = .horizontal
         stack.alignment = .center
         stack.spacing = BarStyle.groupSpacing
@@ -2221,6 +2284,10 @@ final class NoteBar: UIInputView {
             rule.leadingAnchor.constraint(equalTo: leadingAnchor),
             rule.trailingAnchor.constraint(equalTo: trailingAnchor),
             rule.heightAnchor.constraint(equalToConstant: 1),
+            fade.bottomAnchor.constraint(equalTo: topAnchor),
+            fade.leadingAnchor.constraint(equalTo: leadingAnchor),
+            fade.trailingAnchor.constraint(equalTo: trailingAnchor),
+            fade.heightAnchor.constraint(equalToConstant: ComposeDock.fade),
             stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -2284,22 +2351,23 @@ final class NoteBar: UIInputView {
         indentGroup = groups[.indent]
     }
 
-    /// Heading levels for the line, and Bold and Italic for a selection.
+    /// Heading levels for the line, and Bold and Italic for the selection
+    /// or the word at the caret. The levels carry no glyphs, which never
+    /// formed a scale; the checkmark shows the line's (council round 9).
     private func styleMenu(_ controller: NoteEditorController) -> UIMenu? {
         guard let line = controller.currentSyntax, !line.isProtected else { return nil }
         var level = 0
         if case .heading(let current) = line.kind { level = current }
-        let selected = controller.textView.selectedRange.length > 0
-        let levels = [("Heading", "## ", 2, "textformat.size.larger"), ("Subheading", "### ", 3, "textformat.size"), ("Body", "", 0, "textformat.size.smaller")]
+        let levels = [("Heading", "## ", 2), ("Subheading", "### ", 3), ("Body", "", 0)]
         return UIMenu(children: [
-            UIMenu(options: .displayInline, children: levels.map { title, marker, value, symbol in
-                UIAction(title: title, image: UIImage(systemName: symbol), state: level == value ? .on : .off) { [weak self] _ in
+            UIMenu(options: .displayInline, children: levels.map { title, marker, value in
+                UIAction(title: title, state: level == value ? .on : .off) { [weak self] _ in
                     self?.controller?.setMarker(marker)
                     self?.refresh()
                 }
             }),
             UIMenu(options: .displayInline, children: [("Bold", "**", "bold"), ("Italic", "_", "italic")].map { title, delimiter, symbol in
-                UIAction(title: title, image: UIImage(systemName: symbol), attributes: selected ? [] : .disabled) { [weak self] _ in
+                UIAction(title: title, image: UIImage(systemName: symbol)) { [weak self] _ in
                     self?.controller?.wrapSelection(with: delimiter)
                     self?.refresh()
                 }

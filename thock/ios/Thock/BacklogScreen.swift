@@ -192,14 +192,17 @@ struct BacklogScreen: View {
             // The chevron after the count, so the name starts on the margin
             // like every label; the count in the label grey, under the
             // section's amber one (council round 6).
-            // Body size, as the control it is, and nearer its own rows than
-            // the ones above, so it binds to its group (council round 8).
+            // The note's sub-group label, as the planner's "Calendar" is,
+            // so it sits under the section's label rather than outranking
+            // it; the whole row stays the target (council round 9). Nearer
+            // its own rows than the ones above, so it binds to its group
+            // (council round 8).
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(group.name ?? "")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(Font(NoteStyle.font(13, weight: .semibold)))
                     .foregroundStyle(PlannerPalette.color(for: group.name ?? ""))
                 Text("\(group.openTasks.count)")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(Font(NoteStyle.font(13, weight: .medium)).monospacedDigit())
                     .foregroundStyle(Theme.muted)
                 disclosure(expanded: !isCollapsed)
                 Spacer()

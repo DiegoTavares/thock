@@ -78,9 +78,11 @@ queued, so the desk ends with exactly the text the phone shows.
   no room, so the first rule is as far under the chips as a label is under its rule (council
   rounds 2 and 5). On the week the row sits as close under the day strip as under a day's title
   (council round 6).
-- The title is 27 pt; a date too long to keep its chevron 24 pt clear of the `…` steps down to
-  25 (council round 8). Only a large text size makes it smaller (23), then it wraps, with the
-  chevron on its last line (council round 2).
+- The title is one size on every day and the week: the largest of 27, 25, 23 or 21 pt at which the
+  widest date (*Wednesday, September 28*) keeps its chevron 24 pt clear of the `…` (council rounds
+  8 and 9), on a title row always the 27 pt line's height, so the chips under it never move between
+  days. Only a large text size makes it smaller still, then it wraps, with the chevron on its last
+  line (council round 2).
 - The compose dock stays while the keyboard is down; while editing, the keyboard bar replaces it.
   The pill's outline is its only edge: no hairline across the screen and no tinted bar behind it
   (council round 4). The pill is filled with the page colour and a 12 pt fade of the page above
@@ -302,10 +304,16 @@ depth: Outdent appears beside Indent while the line is nested, and Indent is dim
 line sits under an item at least as deep, council round 4; the arrow-to-line symbols, which read
 better at the bar's size than the list-with-triangle ones, council round 8) · pictures; set apart on the right: `↶` undo,
 `⌄` hide the keyboard. The groups sit 8 pt apart in both bars (`BarStyle.groupSpacing`, council
-round 8).
+round 8). A short fade of the page (the dock's 12 pt) sits above the bar's own hairline, so a
+section rule scrolled to the bar's edge goes under it instead of doubling the line (council round
+9). The bar's controls are refreshed when the note takes focus, not only when the caret moves, so a
+tap that leaves the caret where it was never shows Outdent on a line that is not nested (council
+round 9).
 
-On the note, the text style menu has *Heading* (`##`), *Subheading* (`###`), *Body*, and *Bold* and
-*Italic* for a selection. In the capture editor (`RichTextEditor`) it has *Heading*, *Quote*,
+On the note, the text style menu has *Heading* (`##`), *Subheading* (`###`) and *Body*, with no
+glyphs (the checkmark marks the line's level), and *Bold* and *Italic*, always enabled: they wrap
+the selection, or with none the word at the caret, or away from a word start the markers at the
+caret (council round 9). In the capture editor (`RichTextEditor`) it has *Heading*, *Quote*,
 *Bold* and *Italic*; the capture has no time or depth, and adds *Photo* and *Camera* (the camera
 only on a device with one), which replace the capture sheet's picture tiles (council round 2).
 
@@ -337,7 +345,9 @@ only on a device with one), which replace the capture sheet's picture tiles (cou
   the keyboard bar's soft amber band, the others muted inside a hairline outline in the section
   rules' colour, drawn inside the edge so it is as clear as a rule; the first capsule sits on the
   margin (council rounds 5, 6 and 7). The placeholder starts just past the caret, so the caret
-  never covers its first letter (council round 7).
+  never covers its first letter (council round 7). The hint sits 2 pt above the words, nearer them
+  than the capsules, so the two read as one group; a two-line hint moves the words down rather
+  than every hint reserving a second line (council round 9).
 - Reminders hides its *Done* row when nothing is done; the calendar sheet is as tall as its month,
   with about as much room under its footer as above the month (council round 7).
 - The Backlog draws the day's checkbox (one definition, `Checkbox`, shared with the note's
@@ -350,14 +360,20 @@ only on a device with one), which replace the capture sheet's picture tiles (cou
   is muted, under its section's amber one, and a section label sits low in its target, nearer its
   first row than the rule above (council rounds 5 and 6). A category's tasks sit on the same column
   as the section's other tasks: its label already groups them (council round 7). A category's
-  label is a control, so it is body size in its palette colour, the whole row its target, and sits
-  nearer its own rows than the ones above; task rows share the note's pitch, about 31 pt (council
+  label takes the note's sub-group label style, the planner's *Calendar* (13 pt semibold in its
+  palette colour), adding only its muted count and chevron, so it sits under its section's label
+  rather than outranking it; the whole row is its target, and it sits nearer its own rows than the
+  ones above (council rounds 8 and 9). Task rows share the note's pitch, about 31 pt (council
   round 8).
-- The calendar sheet's day letters, week numbers and legend use the section labels' muted colour.
+- The calendar sheet's day letters and legend use the section labels' muted colour; the week
+  numbers are in the ink, one step up, so they are not the faintest text on the sheet, and a week
+  with a note is semibold (council round 9).
   The week numbers have no tick beside them, and *Today* dims (amber at 40 %, disabled) while
   today is already open (council round 7). The legend is a caption on its own line under the grid,
-  so the footer holds only *Today* and *This week*, at one size; the week numbers are 12 pt
-  medium, and today's dot is the page colour, a little larger (council round 8).
+  so the footer holds only *Today* and *This week*, at one size and weight, *Today* dimmed only by
+  its opacity; the week numbers are 12 pt, and today's dot is the page colour, a little larger
+  (council round 8). The caption also says what a week number does: "A dot is a day with a note.
+  Tap a week number for its week." (council round 9).
 - The capture editor's heading no longer makes the next line bold.
 - Follow-up, not in V64: writing on a future day (*plan tomorrow tonight*). The editor already
   creates today's note from its template on the first keystroke. Doing the same for days ahead

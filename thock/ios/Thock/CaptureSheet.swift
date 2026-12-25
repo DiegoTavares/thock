@@ -87,20 +87,27 @@ struct CaptureSheet: View {
                     .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }
-            Text(hint)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.muted)
-                // Every hint gets two lines so switching chips never shifts them.
-                .lineLimit(2, reservesSpace: true)
-            RichTextEditor(initial: initial, handle: handle, placeholder: "What's on your mind?", fontSize: 19) { query in
-                model.session?.noteTitles(matching: query) ?? []
-            } onChange: { blocks = $0 } onPhoto: {
-                if images.count < AttachmentStrip.limit { choosingPhoto = true }
-            } onCamera: {
-                if images.count < AttachmentStrip.limit { takingPicture = true }
+            // The hint sits right on the words it describes, nearer them than
+            // the capsules, so the two read as one group; a two-line hint
+            // moves the words down rather than every hint reserving an
+            // empty second line between them (council round 9).
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hint)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                RichTextEditor(initial: initial, handle: handle, placeholder: "What's on your mind?", fontSize: 19) { query in
+                    model.session?.noteTitles(matching: query) ?? []
+                } onChange: { blocks = $0 } onPhoto: {
+                    if images.count < AttachmentStrip.limit { choosingPhoto = true }
+                } onCamera: {
+                    if images.count < AttachmentStrip.limit { takingPicture = true }
+                }
+                .id(initial.isEmpty ? 0 : 1)
+                .frame(maxHeight: .infinity)
             }
-            .id(initial.isEmpty ? 0 : 1)
-            .frame(maxHeight: .infinity)
+            .animation(.snappy, value: hint)
 
             AttachmentStrip(images: $images, choosingPhoto: $choosingPhoto, takingPicture: $takingPicture)
         }

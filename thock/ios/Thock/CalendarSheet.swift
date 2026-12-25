@@ -63,7 +63,9 @@ struct CalendarSheet: View {
 
             // A caption under the grid, not a third control on the footer's
             // line (council round 8).
-            Text("A dot is a day with a note.")
+            // It also says what a week number does, which nothing else on
+            // the sheet shows (council round 9).
+            Text("A dot is a day with a note. Tap a week number for its week.")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -73,7 +75,10 @@ struct CalendarSheet: View {
                 .padding(.horizontal, 22)
             HStack {
                 // With today already open it would do nothing, so it says
-                // so, the way a disabled Done does (council round 7).
+                // so, the way a disabled Done does (council round 7). The
+                // two are equal actions: the same weight and tone, Today
+                // dimmed only by its opacity, not also by the system's
+                // disabled style (council round 9).
                 let showingToday = !model.showingWeek && model.selectedDay == today
                 Button("Today") { model.go(to: today) }
                     .disabled(showingToday)
@@ -81,6 +86,7 @@ struct CalendarSheet: View {
                 Spacer()
                 Button("This week") { model.go(to: .current()) }
             }
+            .buttonStyle(.plain)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(Theme.amber)
             .padding(.horizontal, 22)
@@ -110,7 +116,10 @@ struct CalendarSheet: View {
     }
 
     /// The gutter: the week's own number, as its note is named. The whole
-    /// cell is the target, not the digits.
+    /// cell is the target, not the digits. A week without a note is in the
+    /// ink, one step above the muted grey that made the numbers the
+    /// faintest text on the sheet; a week with one is heavier (council
+    /// round 9).
     private func weekCell(_ week: VaultWeek) -> some View {
         let isCurrent = week == .current()
         let hasNote = model.session?.hasNote(week) ?? false
@@ -119,8 +128,8 @@ struct CalendarSheet: View {
             model.go(to: week)
         } label: {
             Text("\(week.week)")
-                .font(Theme.mono(12, weight: isCurrent ? .semibold : .medium))
-                .foregroundStyle(isCurrent ? Theme.amber : (hasNote ? Theme.ink : Theme.muted))
+                .font(Theme.mono(12, weight: isCurrent || hasNote ? .semibold : .regular))
+                .foregroundStyle(isCurrent ? Theme.amber : Theme.ink)
                 .frame(width: 28, height: 34)
                 .background(isSelected ? Theme.amberSoft : .clear, in: RoundedRectangle(cornerRadius: 7))
                 .contentShape(Rectangle())

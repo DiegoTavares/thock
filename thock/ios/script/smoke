@@ -441,6 +441,10 @@ file_has "daily/$today.md" "Plain \"quoted\" -- 'text' $token" || fail "quotes o
 type_into_today -thock-at "Plain \"quoted\"" -thock-type "\\nAfter <!-- a note --> the rule $token"
 wait_for "the typed comment kept where it was typed" file_has "daily/$today.md" "After <!-- a note --> the rule $token"
 
+step "note editor: Bold with no selection wraps the word at the caret"
+type_into_today -thock-at "After <!-- a note -->" -thock-type "\\i"
+wait_for "the word at the caret in bold" file_has "daily/$today.md" "After <!-- a note --> the rule **$token**"
+
 step "note editor: a journal entry from the dock"
 type_into_today -thock-open journal -thock-type "$token resumed"
 wait_for "the stamped entry in today's note" file_has "daily/$today.md" "** · $token resumed"
