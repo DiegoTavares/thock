@@ -58,23 +58,28 @@ queued, so the desk ends with exactly the text the phone shows.
   The `…` button is part of the header, so it scrolls away with the date rather than floating over
   the note's lines (round 3). The whole date line, margin to margin and at least 44 pt tall, opens
   the calendar; the eyebrow and the chevron take the section labels' muted colour, and the `…` is
-  drawn larger (council round 4). On any day but today a plain amber *Today* link sits where
-  today's chips do, so something on screen always returns to today.
+  drawn larger (council round 4). On any day but today, and on the week, the chip row is the same
+  with an amber *Today* chip first, so something on screen always returns to today and the header
+  keeps its shape (council round 5).
   The note's title line and front matter are not in the editor and are never written.
 - Health, Energy, Inbox, Backlog and Reminders leave the middle of the note and become one row of
-  chips under the header (today only), each with its old destination. A chip is a name and one
+  chips under the header of every day and of the week, each with its old destination. A chip is a name and one
   count (*Inbox 2*, *Backlog 4* for Soon, *Reminders 1 overdue*), plain text with no border, so
   the row is quieter than the note; VoiceOver hears the full wording. The row scrolls sideways and
   fades at the trailing edge when it runs past it (council round 1). Each chip ends in a small dim
-  chevron, the one cue that it goes somewhere. Its words sit low in the 44 pt target, which reaches
-  up into the title's spacing, so the first section's rule is as far under the chips as it is under
-  a past day's title (council round 2).
+  chevron, the one cue that it goes somewhere. Its words sit low in a target at least 44 pt tall,
+  which reaches up into the title's spacing and down about halfway to the first rule; the chips'
+  targets touch, each reaching halfway to the next, so a near miss never lands in the note. What
+  draws nothing above the note's first drawn line (the blank and the `___` under the title) takes
+  no room, so the first rule is as far under the chips as a label is under its rule (council
+  rounds 2 and 5).
 - The title has one size (27) for every day, sized so the longest weekday and month fit on one line;
   only a large text size makes it smaller (23), then it wraps, with the chevron on its last line
   (council round 2).
 - The compose dock stays while the keyboard is down; while editing, the keyboard bar replaces it.
   The pill's outline is its only edge: no hairline across the screen and no tinted bar behind it
-  (council round 4).
+  (council round 4). The pill is filled with the page colour and a short fade of the page above
+  it lets the note's last line go under it (council round 5).
   It offers what the note doesn't: *Capture an idea, save a clip, or ask.* It names no journal,
   because the note is where the day is written (council round 1).
 
@@ -104,15 +109,16 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 | `---`, `___`, `***` | a hairline; nothing when next to an H2, which draws its own (round 8) |
 | blank line | a short gap, full height while the cursor is on it |
 | table, cursor elsewhere | aligned columns over the untouched source: pipes and the spaces around them take no room, each inner pipe is a tab to its column's stop, the header row muted and semibold, the delimiter row a hairline under it that ends at the last
-column; body rows at the list's size and spacing, with as much room above the table as below
-(council rounds 2 and 3). A table wider than the screen stays as source |
+column; body rows at the list's size and spacing; the first row starts where a paragraph would
+under a label (council rounds 2, 3 and 5). A table wider than the screen stays as source |
 | table with the cursor in it, fenced code | monospace in one sunken rounded block with 12 pt of padding inside and space around it, editable as source |
-| an agent level-1 section | its amber left rule and "written by Thock" in the section labels' muted colour (council round 4), no ground of its own, so it reads as a quoted part of the file (council round 2). Only the left is inset; the label and the words run to the column's right edge (council round 3) |
+| an agent level-1 section | its left rule and "written by Thock" in the section labels' muted colour (council rounds 4 and 5), no ground of its own, so it reads as a quoted part of the file (council round 2). Only the left is inset; the label and the words run to the column's right edge (council round 3) |
 
 **D1. The active line shows its source** (council round 1, replacing "markers stay hidden"). The
 paragraph holding the cursor sits on a raised band (the surface colour in the dark, the sunken
 colour in the light, where the surface barely differs from the ground; it reaches 6 pt past the
-text on both sides, council round 3) and shows every kind of syntax dim: headings' `#`s, inline
+text on both sides, council round 3). The caret spans the line's own font on its baseline, not the
+line box a trailing emoji makes taller, so it stays inside the band (council round 5) and shows every kind of syntax dim: headings' `#`s, inline
 marks, a range's spaces, a reminder's token, and the block markers too: `- [ ] `, `- `, `1. `,
 `> ` in the file's own characters (a condensed SF at 15, so `- [ ]` reads as hyphen, space,
 brackets rather than a dash against `[]`, council round 4), in the section labels' muted colour, and a journal
@@ -305,22 +311,25 @@ only on a device with one), which replace the capture sheet's picture tiles (cou
   round 4). A disabled sheet action (*Done* with nothing to save) stays amber at 40 % opacity, so
   it never reads as the quiet *Cancel* beside it.
 - The Inbox sheet is titled *Inbox*: a *Waiting* group, each row openable, above a *Filed*
-  group of what the desk has dealt with. As in the note, each group label has a hairline above it
-  and no rules run between rows; a filed title is at full strength and only the metadata is muted,
-  in one colour (council round 4). No status dots (council round 2). Its header is the
+  group of what the desk has dealt with. As in the note, each group label is the note's section
+  label with a hairline above it, and no rules run between rows (council rounds 4 and 5). A filed
+  row reads as a log: its title and day in the muted colour, where it went (*Backlog · Soon*,
+  *Archived*) the one emphasised part (council round 5). No status dots (council round 2). Its header is the
   sheets' one header (`SheetHeader`: a centred title between the leading and trailing words), as
   on the capture, and every sheet keeps the main 22 pt margin. A waiting row's source and time
   use the section labels' muted colour (council round 3).
 - The capture sheet puts its destination chips and their hint right under the header, above the
-  words, so they are never an empty sheet away (council round 3).
+  words, so they are never an empty sheet away (council round 3). They are plain words like the
+  chip row's, each a 44 pt target; the chosen one is amber on the keyboard bar's soft amber band,
+  not a solid fill, and the first word sits on the margin (council round 5).
 - Reminders hides its *Done* row when nothing is done; the calendar sheet is as tall as its month.
-- The Backlog draws the same rounded-square checkbox as the day, at the day's 18 pt with the words
-  30 pt in, and the day's section header: the rule above the label. No subtitle repeats the
-  section counts; each section's *+* is a 44 pt target whose glyph sits on the right margin
-  (council round 3). The section label is the note's own (`NoteStyle.label()`, muted) with its
-  count right after it, as a category's; open counts are amber, the *Done* count muted; the
-  per-section *+* is muted, quieter than the header's amber one; the checkbox's stroke sits inside
-  its box, so its edge is on the label's margin (council round 4).
+- The Backlog draws the day's checkbox (one definition, `Checkbox`, shared with the note's
+  drawing: the same box, tick and place in the gutter, the words 30 pt in) and the day's section
+  header: the rule above the label. No subtitle repeats the section counts (council round 3). The
+  section label is the note's own (`NoteStyle.label()`, muted) with its count right after it, as a
+  category's; open counts are amber, the *Done* count muted (council round 4). The header's amber
+  *+* is the one way to add; sections and categories carry none. *Done* discloses as a category
+  does, with a leading chevron (council round 5).
 - The calendar sheet's day letters, week numbers and legend use the section labels' muted colour.
 - The capture editor's heading no longer makes the next line bold.
 - Follow-up, not in V64: writing on a future day (*plan tomorrow tonight*). The editor already

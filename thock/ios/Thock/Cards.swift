@@ -1,23 +1,47 @@
 import SwiftUI
 import ThockKit
 
+/// The note's checkbox (`NoteLayoutManager.drawCheckbox`) for SwiftUI
+/// rows: the same box, check and place in the gutter, so a task reads the
+/// same in the Backlog as in the note (council round 5).
 struct Checkbox: View {
     var checked: Bool
-    var size: CGFloat = 20
+
+    static let box: CGFloat = 18
+    static let cornerRadius: CGFloat = 5.5
+    /// The box sits 1 pt inside the gutter, so its stroke ends on the margin.
+    static let inset: CGFloat = 1
+    /// From the view's edge to the words: the note's gutter in all.
+    static let gap = NoteStyle.gutter - box - inset * 2
+
+    /// The tick's three points inside a box.
+    static func check(in box: CGRect) -> [CGPoint] {
+        [
+            CGPoint(x: box.minX + 4.5, y: box.midY + 0.5),
+            CGPoint(x: box.minX + 7.8, y: box.maxY - 5),
+            CGPoint(x: box.maxX - 4.2, y: box.minY + 5.2),
+        ]
+    }
+
+    /// Centres the box on a 17 pt line, as the note does.
+    static func baseline(_ dimensions: ViewDimensions) -> CGFloat {
+        dimensions.height / 2 + 5
+    }
 
     var body: some View {
-        RoundedRectangle(cornerRadius: size * 0.3)
-            .fill(checked ? Theme.amber : .clear)
-            // Inside the frame, so the box's edge sits on the text margin.
-            .overlay(RoundedRectangle(cornerRadius: size * 0.3).strokeBorder(checked ? Theme.amber : Theme.muted, lineWidth: 1.5))
-            .overlay {
-                if checked {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: size * 0.55, weight: .bold))
-                        .foregroundStyle(Theme.amberInk)
-                }
+        Canvas { context, _ in
+            let rect = CGRect(x: Self.inset, y: Self.inset, width: Self.box, height: Self.box)
+            let path = Path(roundedRect: rect, cornerRadius: Self.cornerRadius)
+            if checked {
+                context.fill(path, with: .color(Theme.amber))
+                var tick = Path()
+                tick.addLines(Self.check(in: rect))
+                context.stroke(tick, with: .color(Theme.amberInk), style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
+            } else {
+                context.stroke(path, with: .color(Theme.muted), lineWidth: 1.5)
             }
-            .frame(width: size, height: size)
+        }
+        .frame(width: Self.box + Self.inset * 2, height: Self.box + Self.inset * 2)
     }
 }
 

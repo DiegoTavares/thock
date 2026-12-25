@@ -179,13 +179,10 @@ struct BacklogScreen: View {
             // The note's section header: the rule above the label (council round 3).
             VStack(spacing: 0) {
                 Hairline()
-                HStack(alignment: .center, spacing: 0) {
-                    sectionLabel(section.title, count: section.openCount, countColor: Theme.amber)
-                    if !model.isReadOnly {
-                        addButton(section.looseGroup, label: "Add a task to \(section.title)")
-                    }
-                }
-                .frame(minHeight: 44)
+                // No + per section: the header's is the screen's one way to
+                // add (council round 5).
+                sectionLabel(section.title, count: section.openCount, countColor: Theme.amber)
+                    .frame(minHeight: 44)
             }
             .padding(.top, 14)
             .accessibilityAddTraits(.isHeader)
@@ -203,11 +200,8 @@ struct BacklogScreen: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Theme.amber)
                 Spacer()
-                if !model.isReadOnly {
-                    addButton(group, label: "Add a task to \(group.name ?? "")")
-                }
             }
-            .padding(.top, 2)
+            .frame(minHeight: 44)
             .contentShape(Rectangle())
             .onTapGesture { toggle(key) }
             .accessibilityElement(children: .combine)
@@ -226,11 +220,14 @@ struct BacklogScreen: View {
             } label: {
                 VStack(spacing: 0) {
                     Hairline()
-                    HStack(alignment: .firstTextBaseline) {
-                        sectionLabel("Done", count: count, countColor: Theme.muted)
+                    // Discloses as a category does, its chevron leading
+                    // (council round 5).
+                    HStack(alignment: .center, spacing: 6) {
                         Image(systemName: showingDone ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.muted)
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(Theme.dim)
+                            .frame(width: 10)
+                        sectionLabel("Done", count: count, countColor: Theme.muted)
                     }
                     .frame(minHeight: 44)
                 }
@@ -241,9 +238,9 @@ struct BacklogScreen: View {
             .accessibilityLabel("Done, \(count)")
             .accessibilityHint(showingDone ? "Hides the completed tasks" : "Shows the completed tasks")
         case .completed(let task):
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Checkbox(checked: true, size: 18)
-                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+            HStack(alignment: .firstTextBaseline, spacing: Checkbox.gap) {
+                Checkbox(checked: true)
+                    .alignmentGuide(.firstTextBaseline) { Checkbox.baseline($0) }
                 Text(Rich.text(Inline.parse(task.label)))
                     .font(.system(size: 17))
                     .foregroundStyle(Theme.dim)
@@ -276,24 +273,6 @@ struct BacklogScreen: View {
             }
             Spacer(minLength: 8)
         }
-    }
-
-    private func addButton(_ group: BacklogGroup, label: String) -> some View {
-        // A 44 pt target whose glyph sits on the right margin, under the
-        // header's + and over the Done row's chevron. Quieter than the
-        // header's +, which is the screen's one primary action.
-        Button {
-            adding = group
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 44, height: 44, alignment: .trailing)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.leading, 4)
-        .accessibilityLabel(label)
     }
 
     private func toggle(_ key: String) {
@@ -364,17 +343,17 @@ struct BacklogRow: View {
 
     var body: some View {
         let editable = !model.isReadOnly
-        // The note's checkbox: 18 pt, the words 30 pt in.
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
+        // The note's checkbox, the words on the note's column.
+        HStack(alignment: .firstTextBaseline, spacing: Checkbox.gap) {
             Button {
                 model.backlogTick(task)
             } label: {
-                Checkbox(checked: false, size: 18)
+                Checkbox(checked: false)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!editable)
-            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+            .alignmentGuide(.firstTextBaseline) { Checkbox.baseline($0) }
             .accessibilityLabel("Tick")
             (Text(Rich.text(Inline.parse(task.label))) + chip)
                 .font(.system(size: 17))

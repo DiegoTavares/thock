@@ -193,8 +193,17 @@ struct ComposeDock: View {
             .padding(.bottom, bottomPadding)
         }
         // The pill's outline is its only edge: no rule, no tinted bar
-        // (council round 4). The ground keeps the note from showing through.
+        // (council round 4). The ground keeps the note from showing through,
+        // and a short fade above lets the note's last line go under it
+        // instead of being cut at the pill (council round 5).
         .background(Theme.ground.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            LinearGradient(colors: [Theme.ground.opacity(0), Theme.ground], startPoint: .top, endPoint: .bottom)
+                .frame(height: 20)
+                .offset(y: -20)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
     }
 
     private func glue(_ text: String) -> some View {
@@ -331,9 +340,9 @@ struct DayCanvas: View {
     }
 }
 
-/// The day's eyebrow and title, and on today the chips to the places that
-/// are not the note (V64 §3); on another day, the way back to today in
-/// their place.
+/// The day's eyebrow and title, and the chips to the places that are not
+/// the note (V64 §3), the same on every day; on another day the way back
+/// to today leads them.
 struct DayHeader: View {
     var day: VaultDay
 
@@ -356,11 +365,7 @@ struct DayHeader: View {
         VStack(alignment: .leading, spacing: -10) {
             NoteHeader(eyebrow: eyebrow, title: day.formatted("dddd, MMMM D"))
                 .padding(.horizontal, 22)
-            if day == .today() {
-                TodayChips()
-            } else {
-                TodayLink()
-            }
+            TodayChips(showsToday: day != .today())
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         // Part of the header, so it scrolls away with the date instead of
@@ -417,29 +422,6 @@ struct NoteHeader: View {
     }
 }
 
-/// On a day that is not today, where today's chips sit: the one way back
-/// to today on screen (council round 4).
-struct TodayLink: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        Button {
-            model.go(to: .today())
-        } label: {
-            Text("Today")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(Theme.amber)
-                .padding(.horizontal, 6)
-                .padding(.bottom, 4)
-                .frame(height: 44, alignment: .bottom)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 16)
-        .accessibilityLabel("Back to today")
-    }
-}
-
 /// One week: the header, the day strip, and the weekly note as one
 /// document (V37 §5, V64).
 struct WeekCanvas: View {
@@ -487,12 +469,16 @@ struct WeekHeader: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            NoteHeader(eyebrow: eyebrow, title: "Week \(week.week)")
-            DayStrip(week: week)
+        // The day's chip row, so the inbox, the backlog and the reminders
+        // are a tap away from the week too (council round 5).
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                NoteHeader(eyebrow: eyebrow, title: "Week \(week.week)")
+                DayStrip(week: week)
+            }
+            .padding(.horizontal, 22)
+            TodayChips(showsToday: true)
         }
-        .padding(.horizontal, 22)
-        .padding(.bottom, 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         // Over the full width, as on the day, so it keeps the same inset.
         .frame(maxWidth: .infinity)
@@ -538,16 +524,25 @@ struct DayStrip: View {
     }
 }
 
-/// The places that are not the note, in one row under today's title
-/// (V64 §3): a name and one count each, quiet beside the note. The row fades
-/// at the edge when it runs past it.
+/// The places that are not the note, in one row under every note's title
+/// (V64 §3): a name and one count each, quiet beside the note. Away from
+/// today, the way back leads the row. The row fades at the edge when it
+/// runs past it.
 struct TodayChips: View {
     @Environment(AppModel.self) private var model
+    var showsToday = false
 
     var body: some View {
         let _ = model.revision
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            // No spacing: each target reaches halfway to the next, so a tap
+            // between two words lands on one of them (council round 5).
+            HStack(spacing: 0) {
+                if showsToday {
+                    Chip(title: "Today", value: nil, tone: Theme.amber, titleTone: Theme.amber, spoken: nil) {
+                        model.go(to: .today())
+                    }
+                }
                 if let offer = model.session?.checkInOffer() {
                     let value = offer.kind == .tonight ? "tonight" : "yesterday"
                     Chip(title: "Check-in", value: value, tone: Theme.amber, spoken: offer.kind == .tonight ? "How was today?" : "Yesterday?") {
@@ -585,7 +580,7 @@ struct TodayChips: View {
                     model.openReminders()
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 13)
         }
         .mask {
             HStack(spacing: 0) {
@@ -619,6 +614,8 @@ struct Chip: View {
     var title: String
     var value: String?
     var tone: Color
+    /// Amber for the one chip that is an action, the way back to today.
+    var titleTone: Color = Theme.muted
     /// What VoiceOver says after the title, when the count alone is terse.
     var spoken: String?
     var action: () -> Void
@@ -628,7 +625,7 @@ struct Chip: View {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
                 Text(title)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Theme.muted)
+                    .foregroundStyle(titleTone)
                 if let value {
                     Text(value)
                         .font(.system(size: 14, weight: .semibold).monospacedDigit())
@@ -639,11 +636,12 @@ struct Chip: View {
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(Theme.dim)
             }
-            .padding(.horizontal, 6)
-            // The words sit low in the 44 pt target, which reaches up into
-            // the title's spacing instead of leaving a gap under the row.
-            .padding(.bottom, 4)
-            .frame(height: 44, alignment: .bottom)
+            .padding(.horizontal, 9)
+            // The words sit low in the target, which reaches up into the
+            // title's spacing and down about halfway to the first rule, so a
+            // near miss does not land in the note (council round 5).
+            .padding(.bottom, 10)
+            .frame(height: 50, alignment: .bottom)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

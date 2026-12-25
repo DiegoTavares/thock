@@ -15,7 +15,7 @@ extension NSAttributedString.Key {
     static let noteRule = NSAttributedString.Key("thock.note.rule")
     /// A hairline through the paragraph: a `---` the person wrote.
     static let noteHairline = NSAttributedString.Key("thock.note.hairline")
-    /// The agent's block: its amber left rule.
+    /// The agent's block: its grey left rule.
     static let noteAgent = NSAttributedString.Key("thock.note.agent")
     /// Words drawn at the right end of the paragraph's first line.
     static let noteAside = NSAttributedString.Key("thock.note.aside")
@@ -598,10 +598,10 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             let left = origin.x + style.headIndent
             switch box.gutter {
             case .task(let done):
-                let box = CGRect(x: left - NoteStyle.gutter + 1, y: centre - 9, width: 18, height: 18)
+                let box = CGRect(x: left - NoteStyle.gutter + Checkbox.inset, y: centre - Checkbox.box / 2, width: Checkbox.box, height: Checkbox.box)
                 Self.drawCheckbox(in: box, done: done)
             case .dropped:
-                let box = CGRect(x: left - NoteStyle.gutter + 1, y: centre - 9, width: 18, height: 18)
+                let box = CGRect(x: left - NoteStyle.gutter + Checkbox.inset, y: centre - Checkbox.box / 2, width: Checkbox.box, height: Checkbox.box)
                 Self.drawCheckbox(in: box, done: false)
                 Theme.mutedUI.setFill()
                 UIBezierPath(roundedRect: CGRect(x: box.minX + 5, y: box.midY - 0.75, width: box.width - 10, height: 1.5), cornerRadius: 0.75).fill()
@@ -624,14 +624,14 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     }
 
     static func drawCheckbox(in box: CGRect, done: Bool) {
-        let path = UIBezierPath(roundedRect: box, cornerRadius: 5.5)
+        let path = UIBezierPath(roundedRect: box, cornerRadius: Checkbox.cornerRadius)
         if done {
             Theme.amberUI.setFill()
             path.fill()
             let check = UIBezierPath()
-            check.move(to: CGPoint(x: box.minX + 4.5, y: box.midY + 0.5))
-            check.addLine(to: CGPoint(x: box.minX + 7.8, y: box.maxY - 5))
-            check.addLine(to: CGPoint(x: box.maxX - 4.2, y: box.minY + 5.2))
+            let points = Checkbox.check(in: box)
+            check.move(to: points[0])
+            points.dropFirst().forEach { check.addLine(to: $0) }
             check.lineWidth = 2
             check.lineCapStyle = .round
             check.lineJoinStyle = .round
@@ -676,7 +676,7 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         }
     }
 
-    /// The agent's sections as a quoted part of the file: the amber rule at
+    /// The agent's sections as a quoted part of the file: the grey rule at
     /// their left and the label, no ground of their own (council round 2).
     private func drawAgentBlocks(in storage: NSTextStorage, container: NSTextContainer, origin: CGPoint) {
         var blocks: [CGRect] = []
@@ -699,7 +699,9 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         }
         for block in blocks {
             let rect = block.offsetBy(dx: origin.x, dy: origin.y)
-            Theme.amberUI.setFill()
+            // The section labels' grey, as its tag: amber is for actions and
+            // what waits (council round 5).
+            Theme.mutedUI.setFill()
             UIBezierPath(rect: CGRect(x: rect.minX, y: rect.minY, width: 2, height: rect.height)).fill()
         }
     }
@@ -802,6 +804,28 @@ final class NoteTextView: UITextView {
         if abs(textContainerInset.top - size.height) > 0.5 {
             textContainerInset.top = size.height
         }
+    }
+
+    /// The caret spans the line's own font, on its baseline: UIKit's follows
+    /// the line box, which a trailing emoji makes taller than the active
+    /// band (council round 5).
+    override func caretRect(for position: UITextPosition) -> CGRect {
+        let rect = super.caretRect(for: position)
+        let index = offset(from: beginningOfDocument, to: position)
+        guard index >= 0, index < textStorage.length else { return rect }
+        var font = (textStorage.attribute(.font, at: index, effectiveRange: nil) as? UIFont) ?? (typingAttributes[.font] as? UIFont)
+        if font?.fontName.contains("Emoji") == true {
+            font = typingAttributes[.font] as? UIFont
+        }
+        guard let font else { return rect }
+        let glyph = layout.glyphIndexForCharacter(at: index)
+        let fragment = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        let top = textContainerInset.top + fragment.minY
+        // At a wrap the caret can be drawn on the line before the character's.
+        guard rect.midY > top, rect.midY < top + fragment.height else { return rect }
+        let baseline = top + layout.location(forGlyphAt: glyph).y
+        let height = font.ascender - font.descender
+        return CGRect(x: rect.minX, y: baseline - font.ascender, width: rect.width, height: height)
     }
 
     /// The paragraph range of each line of the text, without its newline.
@@ -982,6 +1006,12 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 while paragraph(down), body[down].marker.isEmpty { active.insert(down); down += 1 }
             }
         }
+        // What draws nothing above the first line that does (the blank and
+        // the `___` under the title) takes no room, so the first rule sits
+        // under the chips as close as a label under its rule (council round 5).
+        let silent = body.prefix { line in
+            line.kind == .blank || line.kind == .comment || (line.kind == .rule && !line.drawsRule)
+        }.count
         storage.beginEditing()
         for (index, range) in ranges.enumerated() where lines?.contains(index) ?? true {
             guard index < body.count else {
@@ -994,6 +1024,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 PlannerPalette.uiColor(for: name)
             }
             var base = styled.base
+            if index < silent, !active.contains(index) {
+                base[.paragraphStyle] = NoteStyle.paragraph(line: 0.1)
+            }
             if reading.bodyStart + index == reading.plannerHeading, let count = reading.plannerCount {
                 // The planner's own tasks; the calendar's lines are not counted.
                 base[.noteAside] = count
@@ -1081,11 +1114,12 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             for (row, index) in rows.enumerated() {
                 let range = ranges[index]
                 let paragraph = NSRange(location: range.location, length: min(range.length + 1, storage.length - range.location))
-                // A task's 4 pt above and below each row, and the same 8 pt
-                // more above the first row as below the last.
+                // A task's 4 pt above and below each row; the first row starts
+                // where a paragraph would (council round 5), the last keeps
+                // 8 pt more below it.
                 let style = delimiter[row]
                     ? NoteStyle.paragraph(line: 9)
-                    : NoteStyle.paragraph(before: row == 0 ? 12 : 4, after: row == rows.count - 1 ? 12 : 4)
+                    : NoteStyle.paragraph(before: row == 0 ? 0 : 4, after: row == rows.count - 1 ? 12 : 4)
                 let tabbed = (style.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
                 tabbed.tabStops = stops
                 tabbed.defaultTabInterval = 0

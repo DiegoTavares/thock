@@ -56,23 +56,29 @@ struct CaptureSheet: View {
             }
             // Where it goes sits right above the words, not down an empty
             // sheet away from them (council round 3).
-            HStack(spacing: 8) {
+            HStack(spacing: 2) {
                 ForEach(CaptureDestination.allCases, id: \.self) { option in
                     Button {
                         choose(option)
                     } label: {
                         Text(option == .reminder ? (due?.chipText(today: .today()) ?? option.title) : option.title)
                             .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(destination == option ? Theme.amberInk : Theme.muted)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(destination == option ? Theme.amber : .clear, in: Capsule())
-                            .overlay(Capsule().stroke(destination == option ? Theme.amber : Theme.rule, lineWidth: 1))
+                            .foregroundStyle(destination == option ? Theme.amber : Theme.muted)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            // Plain words like the chip row's; the chosen one
+                            // takes the keyboard bar's lit state, not a solid
+                            // fill (council round 5).
+                            .background(destination == option ? Theme.amberSoft : .clear, in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(destination == option ? .isSelected : [])
                 }
             }
+            // The first word on the margin; its band reaches past it.
+            .padding(.leading, -12)
             Text(hint)
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.muted)

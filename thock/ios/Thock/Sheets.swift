@@ -99,7 +99,7 @@ struct ReceiptsScreen: View {
                     groupLabel("Filed")
                 }
                 ForEach(done, id: \.record.id) { receipt in
-                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), onEdit: nil)
+                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), onEdit: nil, isLog: true)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .listRowInsets(Self.rowInsets)
@@ -132,9 +132,10 @@ struct ReceiptsScreen: View {
         VStack(alignment: .leading, spacing: 0) {
             Hairline()
                 .padding(.top, 10)
+            // The note's section label itself (council round 5).
             Text(title.uppercased())
-                .font(Theme.label())
-                .tracking(0.9)
+                .font(Font(NoteStyle.label()))
+                .tracking(1.1)
                 .foregroundStyle(Theme.muted)
                 .padding(.top, 14)
                 .padding(.bottom, 2)
@@ -169,15 +170,21 @@ struct ReceiptsScreen: View {
         return " · \(day.formatted("MMM D"))"
     }
 
+    /// Where a dealt-with note went: the one emphasised part of its row,
+    /// so the Filed group reads as a log, not as dimmed buttons.
+    private func outcome(_ words: String) -> Text {
+        Text(words).foregroundColor(Theme.ink).fontWeight(.medium)
+    }
+
     private func detail(for record: CaptureRecord, state: ReceiptState) -> Text {
         let kind = record.kind == .link ? "Link" : "Idea"
         switch state {
         case .waiting:
             return Text("\(kind) · \(when(record.madeAt))")
         case .filed(let destination, let day):
-            return Text(destination + when(day))
+            return outcome(destination) + Text(when(day))
         case .discarded(let day):
-            return Text("Discarded at the desk" + when(day))
+            return outcome("Discarded at the desk") + Text(when(day))
         case .addedToToday:
             return Text("\(kind) · \(when(record.madeAt)) · added to Today")
         case .addedToBacklog:
@@ -185,7 +192,7 @@ struct ReceiptsScreen: View {
         case .addedToReminders:
             return Text("Reminder · \(when(record.madeAt)) · waits in Reminders")
         case .archived(let day):
-            return Text("Archived" + when(day))
+            return outcome("Archived") + Text(when(day))
         case .gone:
             return Text("\(kind) · \(when(record.madeAt)) · no longer in the inbox")
         }
@@ -196,16 +203,17 @@ struct ReceiptRow: View {
     var title: String
     var detail: Text
     var onEdit: (() -> Void)?
+    /// A row of what the desk dealt with: its title steps back to the
+    /// metadata's grey and the destination carries the row (council round 5).
+    var isLog = false
 
     var body: some View {
         let row = VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
-                    // A filed row is as legible as a waiting one: only its
-                    // metadata is muted, in one grey (council round 4).
                     Text(title)
                         .font(.system(size: 17))
-                        .foregroundStyle(Theme.ink)
+                        .foregroundStyle(isLog ? Theme.muted : Theme.ink)
                         .lineLimit(2)
                     detail
                         .font(.system(size: 13))
