@@ -61,6 +61,14 @@ struct CalendarSheet: View {
             }
             .padding(.horizontal, 22)
 
+            // A caption under the grid, not a third control on the footer's
+            // line (council round 8).
+            Text("A dot is a day with a note.")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22)
+
             Hairline(color: Theme.ruleSoft)
                 .padding(.horizontal, 22)
             HStack {
@@ -70,10 +78,6 @@ struct CalendarSheet: View {
                 Button("Today") { model.go(to: today) }
                     .disabled(showingToday)
                     .opacity(showingToday ? 0.4 : 1)
-                Spacer()
-                Text("a dot is a day with a note")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.muted)
                 Spacer()
                 Button("This week") { model.go(to: .current()) }
             }
@@ -115,7 +119,7 @@ struct CalendarSheet: View {
             model.go(to: week)
         } label: {
             Text("\(week.week)")
-                .font(Theme.mono(11, weight: isCurrent ? .medium : .regular))
+                .font(Theme.mono(12, weight: isCurrent ? .semibold : .medium))
                 .foregroundStyle(isCurrent ? Theme.amber : (hasNote ? Theme.ink : Theme.muted))
                 .frame(width: 28, height: 34)
                 .background(isSelected ? Theme.amberSoft : .clear, in: RoundedRectangle(cornerRadius: 7))
@@ -147,8 +151,10 @@ struct CalendarSheet: View {
                     .foregroundStyle(isToday ? Theme.amberInk : (inMonth ? Theme.ink : Theme.dim))
                 if hasNote {
                     Circle()
-                        .fill(isToday ? Theme.amberInk : Theme.cal)
-                        .frame(width: 4, height: 4)
+                        // The page's colour punched through the amber, which
+                        // the ink beside the digits nearly lost (council round 8).
+                        .fill(isToday ? Theme.ground : Theme.cal)
+                        .frame(width: 5, height: 5)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .padding(.bottom, 3)
                 }

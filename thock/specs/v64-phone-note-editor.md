@@ -59,7 +59,8 @@ queued, so the desk ends with exactly the text the phone shows.
   the note's lines (round 3). The whole date line, margin to margin and at least 44 pt tall, opens
   the calendar; the eyebrow and the chevron take the section labels' muted colour, and the `…` is
   drawn larger (council round 4), centred on the title's first line, level with its chevron; the
-  title keeps 8 pt clear for it, so the longest title still fits at 27 pt (council round 7). On any day but today, and on the week, the chip row is the same
+  title's chevron stays at least 24 pt clear of the dots, so the two never read as one cluster
+  (council rounds 7 and 8). On any day but today, and on the week, the chip row is the same
   with an amber *Today* chip last, so something on screen always returns to today, the header
   keeps its shape and the other chips keep their places (council rounds 5 and 6). *Today* has no
   trailing chevron: it goes back, it opens no list. It leads with the Backlog's back chevron
@@ -77,9 +78,9 @@ queued, so the desk ends with exactly the text the phone shows.
   no room, so the first rule is as far under the chips as a label is under its rule (council
   rounds 2 and 5). On the week the row sits as close under the day strip as under a day's title
   (council round 6).
-- The title has one size (27) for every day, sized so the longest weekday and month fit on one line;
-  only a large text size makes it smaller (23), then it wraps, with the chevron on its last line
-  (council round 2).
+- The title is 27 pt; a date too long to keep its chevron 24 pt clear of the `…` steps down to
+  25 (council round 8). Only a large text size makes it smaller (23), then it wraps, with the
+  chevron on its last line (council round 2).
 - The compose dock stays while the keyboard is down; while editing, the keyboard bar replaces it.
   The pill's outline is its only edge: no hairline across the screen and no tinted bar behind it
   (council round 4). The pill is filled with the page colour and a 12 pt fade of the page above
@@ -87,7 +88,10 @@ queued, so the desk ends with exactly the text the phone shows.
   clipped, never dimmed whole so a live task looks disabled. The note's bottom inset still scrolls
   its last line clear of it (council rounds 5, 6 and 7).
   It offers what the note doesn't: *Capture an idea, save a clip, or ask.* It names no journal,
-  because the note is where the day is written (council round 1).
+  because the note is where the day is written (council round 1). The words between the links take
+  the muted tone of the hint lines, so the sentence that explains them reads (council round 8).
+- A tap in the blank area under the note's last line, above the dock, puts the caret on a new line
+  at the end of the last section (checked in council round 8).
 
 ## 4. Rendering (`NoteSyntax`, pure, in ThockKit)
 
@@ -98,7 +102,7 @@ stands for it). The app turns those into attributes; it never parses Markdown it
 
 | Source | Rendered |
 | --- | --- |
-| `# x` / `## x` / `### x` | Petrona 22 / the card label (small caps, hairline above, the muted colour, with more room between the hairline and the label than between the label and its first line, council round 6) / the group name in its palette colour (`Calendar` blue). `#`s are syntax: shown dim on the active line |
+| `# x` / `## x` / `### x` | Petrona 22 / the card label (small caps, hairline above, the muted colour, with more room between the hairline and the label than between the label and its first line, council round 6) / the group name in its palette colour (`Calendar` blue), with more room above it than below and the blank line under it closed up while the caret is elsewhere, so it binds to its own rows (council round 8). `#`s are syntax: shown dim on the active line |
 | `- [ ] x`, `- [x] x` | checkbox in the gutter; `- [ ] ` is a marker; done is muted and its words struck, the strike ending at the last word so a trailing emoji is not crossed out (council round 4) |
 | `- [ ] ~~x~~` (every word struck, not ticked) | a dash in the box and muted text: set aside, not a done line missing its tick. VoiceOver says *Skipped*, and it counts in neither side of "n of m" |
 | time after a checkbox | `Theme.mono(13)` amber, calendar blue under `### Calendar`, muted and not struck when done |
@@ -295,8 +299,10 @@ and *Remind me…* or *Reschedule…*; *Move to Soon* and *Remove* are in the li
 menu, council round 3; link, and the bar shows note names while one is open) · `⇤ ⇥` (*Outdent*
 and *Indent* by two spaces as two buttons in one group, shown only on a list line that can change
 depth: Outdent appears beside Indent while the line is nested, and Indent is dimmed unless the
-line sits under an item at least as deep, council round 4) · pictures; set apart on the right: `↶` undo,
-`⌄` hide the keyboard.
+line sits under an item at least as deep, council round 4; the arrow-to-line symbols, which read
+better at the bar's size than the list-with-triangle ones, council round 8) · pictures; set apart on the right: `↶` undo,
+`⌄` hide the keyboard. The groups sit 8 pt apart in both bars (`BarStyle.groupSpacing`, council
+round 8).
 
 On the note, the text style menu has *Heading* (`##`), *Subheading* (`###`), *Body*, and *Bold* and
 *Italic* for a selection. In the capture editor (`RichTextEditor`) it has *Heading*, *Quote*,
@@ -343,10 +349,15 @@ only on a device with one), which replace the capture sheet's picture tiles (cou
   does, with its chevron after the count, so every label starts on the margin; a category's count
   is muted, under its section's amber one, and a section label sits low in its target, nearer its
   first row than the rule above (council rounds 5 and 6). A category's tasks sit on the same column
-  as the section's other tasks: its label already groups them (council round 7).
+  as the section's other tasks: its label already groups them (council round 7). A category's
+  label is a control, so it is body size in its palette colour, the whole row its target, and sits
+  nearer its own rows than the ones above; task rows share the note's pitch, about 31 pt (council
+  round 8).
 - The calendar sheet's day letters, week numbers and legend use the section labels' muted colour.
   The week numbers have no tick beside them, and *Today* dims (amber at 40 %, disabled) while
-  today is already open (council round 7).
+  today is already open (council round 7). The legend is a caption on its own line under the grid,
+  so the footer holds only *Today* and *This week*, at one size; the week numbers are 12 pt
+  medium, and today's dot is the page colour, a little larger (council round 8).
 - The capture editor's heading no longer makes the next line bold.
 - Follow-up, not in V64: writing on a future day (*plan tomorrow tonight*). The editor already
   creates today's note from its template on the first keystroke. Doing the same for days ahead

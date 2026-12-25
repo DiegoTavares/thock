@@ -299,7 +299,10 @@ enum NoteStyle {
                 bodyFont = font(13, weight: .semibold)
                 let name = String(line.text.drop { $0 == "#" || $0 == " " })
                 textColor = line.role == .calendar ? Theme.calUI : line.role == .reminders ? Theme.amberUI : groupColor(name)
-                base[.paragraphStyle] = paragraph(indent: indent, before: 6, after: 2)
+                // More room above than below, so the label binds to its
+                // rows; the blank line under it is closed up too (council
+                // round 8).
+                base[.paragraphStyle] = paragraph(indent: indent, before: 12, after: 4)
             default:
                 size = 15
                 weight = .semibold
@@ -1045,6 +1048,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             }
             var base = styled.base
             if index < silent, !active.contains(index) {
+                base[.paragraphStyle] = NoteStyle.paragraph(line: 0.1)
+            }
+            if line.kind == .blank, !active.contains(index), index > 0, body[index - 1].kind == .heading(level: 3) {
                 base[.paragraphStyle] = NoteStyle.paragraph(line: 0.1)
             }
             if reading.bodyStart + index == reading.plannerHeading, let count = reading.plannerCount {
@@ -2199,7 +2205,7 @@ final class NoteBar: UIInputView {
         addSubview(rule)
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 8
+        stack.spacing = BarStyle.groupSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
         scroll.showsHorizontalScrollIndicator = false

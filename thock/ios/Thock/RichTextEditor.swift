@@ -664,8 +664,10 @@ enum BarAction: CaseIterable {
         case .style: "textformat"
         case .time: "clock"
         case .link: "link"
-        case .outdent: "decrease.indent"
-        case .indent: "increase.indent"
+        // Arrows to the line's edge: the list-with-triangle glyphs read as a
+        // playlist at the bar's size (council round 8).
+        case .outdent: "arrow.left.to.line"
+        case .indent: "arrow.right.to.line"
         case .photo: "photo"
         case .camera: "camera"
         case .undo: "arrow.uturn.backward"
@@ -694,6 +696,8 @@ enum BarAction: CaseIterable {
 /// icon buttons in rounded groups, with the same glyph for the same action.
 enum BarStyle {
     static let height: CGFloat = 56
+    /// The gap between groups, the same in both bars.
+    static let groupSpacing: CGFloat = 8
 
     /// The one bar both editors draw (council round 2): writing marks, the
     /// line's time and links, its depth, pictures; Undo and the dismissal
@@ -800,7 +804,7 @@ final class FormatBar: UIInputView {
 
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 10
+        stack.spacing = BarStyle.groupSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 

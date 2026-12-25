@@ -225,7 +225,7 @@ struct ComposeDock: View {
         ForEach(text.split(separator: " ").map(String.init), id: \.self) { piece in
             Text(piece)
                 .font(Theme.serif(17))
-                .foregroundStyle(Theme.dim)
+                .foregroundStyle(Theme.muted)
                 .accessibilityHidden(true)
         }
     }
@@ -254,7 +254,7 @@ struct ComposeDock: View {
             .accessibilityLabel(title.capitalized)
             Text(punctuation)
                 .font(Theme.serif(17))
-                .foregroundStyle(Theme.dim)
+                .foregroundStyle(Theme.muted)
                 .accessibilityHidden(true)
         }
     }
@@ -405,20 +405,21 @@ struct NoteHeader: View {
                     .font(Theme.label())
                     .tracking(0.9)
                     .foregroundStyle(Theme.muted)
-                // One size for every day, the longest weekday and month
-                // included, so the title never changes size between days;
-                // only a large text size makes it smaller, then wrap. The
+                // 27 pt, one step smaller for the longest dates; only a large
+                // text size makes it smaller still, then wrap. The
                 // chevron is part of the text, held to the last word by a
                 // no-break space, so a title that still wraps carries it.
                 ViewThatFits(in: .horizontal) {
                     titleText(size: 27).lineLimit(1)
+                    titleText(size: 25).lineLimit(1)
                     titleText(size: 23).lineLimit(1)
                     titleText(size: 27)
                 }
-                // Room for the "•••" that sits level with this line: the
-                // longest title still fits at 27 pt, with its chevron about
-                // 11 pt clear of the dots.
-                .padding(.trailing, 8)
+                // The chevron stays at least 24 pt clear of the "•••" level
+                // with this line, so the two never read as one cluster: the
+                // dots' glyph starts about 22 pt inside the margin. A long date
+                // steps down to 25 pt rather than crowd them (council round 8).
+                .padding(.trailing, 46)
             }
             // The whole date line, margin to margin, is the target, not
             // only the words and the chevron (council round 4).

@@ -192,17 +192,21 @@ struct BacklogScreen: View {
             // The chevron after the count, so the name starts on the margin
             // like every label; the count in the label grey, under the
             // section's amber one (council round 6).
-            HStack(alignment: .center, spacing: 6) {
+            // Body size, as the control it is, and nearer its own rows than
+            // the ones above, so it binds to its group (council round 8).
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(group.name ?? "")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(PlannerPalette.color(for: group.name ?? ""))
                 Text("\(group.openTasks.count)")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Theme.muted)
                 disclosure(expanded: !isCollapsed)
                 Spacer()
             }
-            .frame(minHeight: 44)
+            .frame(minHeight: 34, alignment: .bottom)
+            .padding(.top, 10)
+            .padding(.bottom, 2)
             .contentShape(Rectangle())
             .onTapGesture { toggle(key) }
             .accessibilityElement(children: .combine)
@@ -248,7 +252,7 @@ struct BacklogScreen: View {
                         .foregroundStyle(Theme.muted)
                 }
             }
-            .padding(.vertical, 7)
+            .padding(.vertical, 5)
             .accessibilityElement(children: .combine)
         }
     }
@@ -388,8 +392,9 @@ struct BacklogRow: View {
             }
         }
         // A category's tasks share the other tasks' column: its label
-        // already groups them (council round 7).
-        .padding(.vertical, 7)
+        // already groups them (council round 7). The note's task pitch
+        // (council round 8).
+        .padding(.vertical, 5)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Inline.plainText(task.label))
         .accessibilityValue(group.name.map { "in \($0)" } ?? "")
