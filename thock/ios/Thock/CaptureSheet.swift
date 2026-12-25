@@ -17,6 +17,8 @@ struct CaptureSheet: View {
     @State private var choosingTime = false
     @State private var blocks: [Block] = []
     @State private var images: [ImageAttachment] = []
+    @State private var choosingPhoto = false
+    @State private var takingPicture = false
     @State private var handle = EditorHandle()
     @State private var finished = false
     @State private var initial: [Block] = []
@@ -45,46 +47,71 @@ struct CaptureSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SheetHeader(leading: "Cancel", title: "New capture", trailing: "Done", trailingEnabled: !isEmpty) {
+            SheetHeader(leading: "Cancel", title: entry == "idea" ? "New idea" : "New capture", trailing: "Done", trailingEnabled: !isEmpty) {
                 finished = true
                 dismiss()
             } onTrailing: {
                 save()
                 dismiss()
             }
-            RichTextEditor(initial: initial, handle: handle, placeholder: "What's on your mind?", fontSize: 19) { query in
-                model.session?.noteTitles(matching: query) ?? []
-            } onChange: { blocks = $0 }
-            .id(initial.isEmpty ? 0 : 1)
-            .frame(maxHeight: .infinity)
-
-            AttachmentStrip(images: $images)
-
+            // Where it goes sits right above the words, not down an empty
+            // sheet away from them (council round 3).
             HStack(spacing: 8) {
                 ForEach(CaptureDestination.allCases, id: \.self) { option in
+                    let chosen = destination == option
                     Button {
                         choose(option)
                     } label: {
                         Text(option == .reminder ? (due?.chipText(today: .today()) ?? option.title) : option.title)
                             .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(destination == option ? Theme.amberInk : Theme.muted)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 7)
-                            .background(destination == option ? Theme.amber : .clear, in: Capsule())
-                            .overlay(Capsule().stroke(destination == option ? Theme.amber : Theme.rule, lineWidth: 1))
+                            .foregroundStyle(chosen ? Theme.amber : Theme.muted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            // One box for every destination, so the gaps stay
+                            // equal whichever is lit and the unlit ones read
+                            // as choices, not a caption: an outline, and the
+                            // keyboard bar's lit state for the chosen one
+                            // (council round 6).
+                            .background(chosen ? Theme.amberSoft : .clear, in: Capsule())
+                            // Drawn inside the edge, a full point on whole
+                            // pixels: a centred stroke split across two
+                            // pixels came out fainter than the section rules
+                            // it matches (council round 7).
+                            .overlay(Capsule().strokeBorder(chosen ? .clear : Theme.rule, lineWidth: 1))
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(destination == option ? .isSelected : [])
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
                 }
             }
-            Text(hint)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.dim)
-                // Every hint gets two lines so switching chips never shifts them.
-                .lineLimit(2, reservesSpace: true)
-                .padding(.bottom, 10)
+            // The hint sits right on the words it describes, nearer them than
+            // the capsules, so the two read as one group; a two-line hint
+            // moves the words down rather than every hint reserving an
+            // empty second line between them (council round 9).
+            VStack(alignment: .leading, spacing: 2) {
+                Text(hint)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                RichTextEditor(initial: initial, handle: handle, placeholder: "What's on your mind?", fontSize: 19) { query in
+                    model.session?.noteTitles(matching: query) ?? []
+                } onChange: { blocks = $0 } onPhoto: {
+                    if images.count < AttachmentStrip.limit { choosingPhoto = true }
+                } onCamera: {
+                    if images.count < AttachmentStrip.limit { takingPicture = true }
+                }
+                .id(initial.isEmpty ? 0 : 1)
+                .frame(maxHeight: .infinity)
+            }
+            .animation(.snappy, value: hint)
+
+            AttachmentStrip(images: $images, choosingPhoto: $choosingPhoto, takingPicture: $takingPicture)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .sheet(isPresented: $choosingTime, onDismiss: {
             // Closed without a time: the capture goes where it was going.
             if due == nil {

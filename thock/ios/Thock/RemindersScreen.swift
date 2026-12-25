@@ -44,7 +44,7 @@ struct RemindersScreen: View {
             header(Self.counts(index, today: today, dateOnlyAt: dateOnlyAt))
             List {
                 if open.allSatisfy({ $0.1.isEmpty }), noDay.isEmpty {
-                    Text("Nothing due. A capture with the Reminder chip, or Remind me… on a line, sets one.")
+                    Text("A capture with the Reminder chip, or Remind me… on a line, sets one.")
                         .font(.system(size: 16))
                         .foregroundStyle(Theme.dim)
                         .padding(.vertical, 12)
@@ -66,27 +66,30 @@ struct RemindersScreen: View {
                         row(reminder, today: today)
                     }
                 }
-                Button {
-                    withAnimation(.snappy) { showingDone.toggle() }
-                } label: {
-                    HStack(alignment: .firstTextBaseline) {
-                        CardLabel(title: "Done", note: Self.doneNote(done, today: today))
-                        Image(systemName: showingDone ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.dim)
+                // Nothing finished yet: no row to open onto nothing.
+                if !done.isEmpty {
+                    Button {
+                        withAnimation(.snappy) { showingDone.toggle() }
+                    } label: {
+                        HStack(alignment: .firstTextBaseline) {
+                            CardLabel(title: "Done", note: Self.doneNote(done, today: today))
+                            Image(systemName: showingDone ? "chevron.down" : "chevron.right")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(Theme.dim)
+                        }
+                        .padding(.top, 22)
+                        .padding(.bottom, 6)
+                        .overlay(alignment: .bottom) { Hairline() }
+                        .contentShape(Rectangle())
                     }
-                    .padding(.top, 22)
-                    .padding(.bottom, 6)
-                    .overlay(alignment: .bottom) { Hairline() }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .plainRow()
-                .accessibilityLabel("Done, \(done.count)")
-                .accessibilityHint(showingDone ? "Hides the finished reminders" : "Shows the finished reminders")
-                if showingDone {
-                    ForEach(done, id: \.entryLine) { reminder in
-                        row(reminder, today: today)
+                    .buttonStyle(.plain)
+                    .plainRow()
+                    .accessibilityLabel("Done, \(done.count)")
+                    .accessibilityHint(showingDone ? "Hides the finished reminders" : "Shows the finished reminders")
+                    if showingDone {
+                        ForEach(done, id: \.entryLine) { reminder in
+                            row(reminder, today: today)
+                        }
                     }
                 }
                 Color.clear.frame(height: 24).plainRow()
@@ -267,44 +270,6 @@ struct ReminderRow: View {
 
     private var home: String {
         Reminders.noteLink(reminder.home)
-    }
-}
-
-/// *REMINDERS · 2 overdue · 3 today ›* under the planner card on Today.
-struct RemindersRowOnToday: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let _ = model.revision
-        let today = VaultDay.today()
-        let counts = model.session.map { session in
-            RemindersScreen.counts(session.reminderIndex(), today: today, dateOnlyAt: session.config.reminders.dateOnlyAt)
-        } ?? "nothing due"
-        Button {
-            model.openReminders()
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Hairline()
-                HStack(alignment: .firstTextBaseline) {
-                    Text("REMINDERS")
-                        .font(Theme.label())
-                        .tracking(1.1)
-                        .foregroundStyle(Theme.dim)
-                    Spacer()
-                    Text(counts)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(counts.contains("overdue") ? Theme.warn : (counts == "nothing due" ? Theme.dim : Theme.amber))
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.dim)
-                }
-                .padding(.top, 10)
-                .padding(.bottom, 2)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Reminders, \(counts)")
     }
 }
 

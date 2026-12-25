@@ -30,8 +30,6 @@ struct RootView: View {
                 switch sheet {
                 case .capture(let entry, let preset):
                     CaptureSheet(entry: entry, preset: preset)
-                case .journal(let day, let entry):
-                    JournalScreen(day: day, entryLine: entry)
                 case .clip:
                     InAppClipSheet()
                 case .ask:
@@ -42,9 +40,6 @@ struct RootView: View {
                     YouSheet()
                 case .calendar:
                     CalendarSheet()
-                        .presentationDetents([.height(430)])
-                case .section(let note, let key, let editing):
-                    SectionScreen(note: note, key: key, editingLine: editing)
                 case .healthCheckIn(let day, let stepTwo):
                     HealthCheckInSheet(day: day, stepTwo: stepTwo)
                 case .energy:

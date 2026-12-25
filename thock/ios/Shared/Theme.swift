@@ -157,6 +157,11 @@ struct SheetHeader: View {
     var onLeading: () -> Void
     var onTrailing: () -> Void
 
+    /// Set by the app at launch: a disabled primary action keeps its amber,
+    /// faded, so it never reads as the quiet one beside it (council round 4).
+    /// The share extension, which is not to change, leaves it off.
+    @MainActor static var fadesDisabledAction = false
+
     var body: some View {
         VStack(spacing: 10) {
             Capsule().fill(Theme.rule).frame(width: 44, height: 5)
@@ -167,7 +172,7 @@ struct SheetHeader: View {
                 Spacer()
                 Button(trailing, action: onTrailing)
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(trailingEnabled ? Theme.amber : Theme.dim)
+                    .foregroundStyle(trailingEnabled ? Theme.amber : Self.fadesDisabledAction ? Theme.amber.opacity(0.4) : Theme.dim)
                     .disabled(!trailingEnabled)
             }
             .overlay {
