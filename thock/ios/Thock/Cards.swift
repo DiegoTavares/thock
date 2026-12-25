@@ -8,7 +8,8 @@ struct Checkbox: View {
     var body: some View {
         RoundedRectangle(cornerRadius: size * 0.3)
             .fill(checked ? Theme.amber : .clear)
-            .overlay(RoundedRectangle(cornerRadius: size * 0.3).stroke(checked ? Theme.amber : Theme.muted, lineWidth: 1.5))
+            // Inside the frame, so the box's edge sits on the text margin.
+            .overlay(RoundedRectangle(cornerRadius: size * 0.3).strokeBorder(checked ? Theme.amber : Theme.muted, lineWidth: 1.5))
             .overlay {
                 if checked {
                     Image(systemName: "checkmark")

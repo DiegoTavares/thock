@@ -652,7 +652,7 @@ extension EditorInline {
 
 /// Every action a keyboard bar can offer, with its one glyph and name.
 enum BarAction: CaseIterable {
-    case task, list, style, time, link, indent, photo, camera, undo, hide
+    case task, list, style, time, link, outdent, indent, photo, camera, undo, hide
 
     var symbol: String {
         switch self {
@@ -661,6 +661,7 @@ enum BarAction: CaseIterable {
         case .style: "textformat"
         case .time: "clock"
         case .link: "link"
+        case .outdent: "decrease.indent"
         case .indent: "increase.indent"
         case .photo: "photo"
         case .camera: "camera"
@@ -676,7 +677,8 @@ enum BarAction: CaseIterable {
         case .style: "Text style"
         case .time: "Time"
         case .link: "Link to a note"
-        case .indent: "Indent or outdent"
+        case .outdent: "Outdent"
+        case .indent: "Indent"
         case .photo: "Add a picture from your photos"
         case .camera: "Take a picture"
         case .undo: "Undo"
@@ -693,7 +695,7 @@ enum BarStyle {
     /// The one bar both editors draw (council round 2): writing marks, the
     /// line's time and links, its depth, pictures; Undo and the dismissal
     /// apart on the right. An editor leaves out only what can't apply there.
-    static let leadingGroups: [[BarAction]] = [[.task, .list, .style], [.time, .link], [.indent], [.photo, .camera]]
+    static let leadingGroups: [[BarAction]] = [[.task, .list, .style], [.time, .link], [.outdent, .indent], [.photo, .camera]]
     static let trailingGroups: [[BarAction]] = [[.undo], [.hide]]
 
     /// Fills `stack` with the bar's groups, from the buttons an editor has.

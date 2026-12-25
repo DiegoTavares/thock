@@ -19,6 +19,9 @@ extension NSAttributedString.Key {
     static let noteAgent = NSAttributedString.Key("thock.note.agent")
     /// Words drawn at the right end of the paragraph's first line.
     static let noteAside = NSAttributedString.Key("thock.note.aside")
+    /// The aside counts things still waiting, so it takes amber; a complete
+    /// count and the agent's label take the section label's grey.
+    static let noteAsideWaiting = NSAttributedString.Key("thock.note.asideWaiting")
     /// A reminder's chip, drawn after the paragraph's last word (`NoteChipBox`).
     static let noteChip = NSAttributedString.Key("thock.note.chip")
     /// A tap target on a line that is not being edited: a time or a link.
@@ -165,14 +168,23 @@ enum NoteStyle {
         return (from..<min(to, units.count)).first { units[$0] == 124 }
     }
 
+    /// The face of a shown list marker: the file's own characters, condensed
+    /// so `- [ ]` fits the checkbox's column without squeezing a hyphen into
+    /// a dash or the space out of the brackets (council round 4).
+    static func leadFont() -> UIFont {
+        UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 15, weight: .regular, width: .condensed))
+    }
+
     /// The kerning that makes a shown lead (`  - [ ] `) exactly as wide as
     /// what it stands in for: the nesting, then the marker's column, the
-    /// marker's own characters drawn narrower when they would not fit with a
-    /// gap before the words.
+    /// marker drawn at its own widths when it fits with a gap before the
+    /// words, and narrower only when it would not.
     static func leadKerns(_ lead: String, column: CGFloat, total: CGFloat, font: UIFont) -> [(NSRange, CGFloat)] {
         let units = Array(lead.utf16)
         guard !units.isEmpty else { return [] }
-        let advance = ("0" as NSString).size(withAttributes: [.font: font]).width
+        let widths = units.map { unit in
+            (String(utf16CodeUnits: [unit], count: 1) as NSString).size(withAttributes: [.font: font]).width
+        }
         let isSpace: (UInt16) -> Bool = { $0 == 32 || $0 == 9 }
         let leading = units.prefix(while: isSpace).count
         let visibleEnd = (units.lastIndex { !isSpace($0) } ?? (leading - 1)) + 1
@@ -181,23 +193,43 @@ enum NoteStyle {
         let markerColumn = min(column, total)
         var kerns: [(NSRange, CGFloat)] = []
         if leading > 0 {
-            kerns.append((NSRange(location: 0, length: leading), max(total - markerColumn, 0) / CGFloat(leading) - advance))
+            let target = max(total - markerColumn, 0) / CGFloat(leading)
+            for offset in 0..<leading {
+                kerns.append((NSRange(location: offset, length: 1), target - widths[offset]))
+            }
         }
         let gap: CGFloat = trailing > 0 ? 6 : 0
-        let visibleWidth = min(CGFloat(visible) * advance, markerColumn - gap)
+        let room = max(markerColumn - gap, 0)
+        var drawn: CGFloat = 0
         if visible > 0 {
-            // When the marker must narrow, its inner spaces give way first,
-            // so `[ ]` stays legible at the planner times' size.
-            let spaces = units[leading..<(leading + visible)].filter(isSpace).count
-            let glyphs = visible - spaces
-            let spaceWidth = glyphs > 0 && spaces > 0 ? min(advance, max(visibleWidth - CGFloat(glyphs) * advance, CGFloat(spaces) * 2) / CGFloat(spaces)) : visibleWidth / CGFloat(visible)
-            let glyphWidth = glyphs > 0 ? (visibleWidth - spaceWidth * CGFloat(spaces)) / CGFloat(glyphs) : 0
-            for offset in leading..<(leading + visible) {
-                kerns.append((NSRange(location: offset, length: 1), (isSpace(units[offset]) ? spaceWidth : glyphWidth) - advance))
+            let marker = leading..<(leading + visible)
+            let natural = marker.reduce(0) { $0 + widths[$1] }
+            var scale: (glyph: CGFloat, space: CGFloat) = (1, 1)
+            let spaceWidth = marker.filter { isSpace(units[$0]) }.reduce(0) { $0 + widths[$1] }
+            if natural < room, spaceWidth > 0 {
+                // A condensed space is a sliver; spare room in the column goes
+                // to the spaces, up to twice their width, so `[ ]` reads open.
+                scale.space = min((spaceWidth + room - natural) / spaceWidth, 2)
+            } else if natural > room {
+                // When the marker must narrow, its inner spaces give way first.
+                let glyphs = natural - spaceWidth
+                let spaceRoom = max(room - glyphs, min(spaceWidth, 2))
+                scale.space = spaceWidth > 0 ? min(spaceRoom / spaceWidth, 1) : 1
+                scale.glyph = glyphs > 0 ? max(room - spaceWidth * scale.space, 0) / glyphs : 1
+            }
+            for offset in marker {
+                let width = widths[offset] * (isSpace(units[offset]) ? scale.space : scale.glyph)
+                drawn += width
+                if width != widths[offset] {
+                    kerns.append((NSRange(location: offset, length: 1), width - widths[offset]))
+                }
             }
         }
         if trailing > 0 {
-            kerns.append((NSRange(location: units.count - trailing, length: trailing), (markerColumn - max(visibleWidth, 0)) / CGFloat(trailing) - advance))
+            let target = max(markerColumn - drawn, 0) / CGFloat(trailing)
+            for offset in (units.count - trailing)..<units.count {
+                kerns.append((NSRange(location: offset, length: 1), target - widths[offset]))
+            }
         }
         return kerns
     }
@@ -212,8 +244,8 @@ enum NoteStyle {
         let hasStamp = line.spans.contains { $0.style == .stamp }
         let revealsLead = showsSyntax && line.contentStart > 0 && (line.kind.isListItem || line.kind == .quote || hasStamp)
         let leadAttributes: [NSAttributedString.Key: Any] = hasStamp
-            ? [.foregroundColor: Theme.dimUI]
-            : [.font: mono(14), .foregroundColor: Theme.mutedUI]
+            ? [.foregroundColor: Theme.mutedUI]
+            : [.font: leadFont(), .foregroundColor: Theme.mutedUI]
         var base: [NSAttributedString.Key: Any] = [.font: font(17), .foregroundColor: Theme.inkUI]
         var runs: [(NSRange, [NSAttributedString.Key: Any])] = []
         let length = line.text.utf16.count
@@ -276,7 +308,7 @@ enum NoteStyle {
                     let units = Array(line.text.utf16)
                     while start < units.count, units[start] == 32 { start += 1 }
                 }
-                runs.append((NSRange(location: start, length: max(length - start, 0)), [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: Theme.mutedUI]))
+                runs.append((NSRange(location: start, length: max(line.strikeEnd - start, 0)), [.strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: Theme.mutedUI]))
             }
         case .bullet:
             indent += bulletIndent + CGFloat(line.depth) * nest
@@ -368,7 +400,9 @@ enum NoteStyle {
                 let color = done ? Theme.mutedUI : (line.role == .calendar || line.text.contains("<!--gcal:") ? Theme.calUI : Theme.amberUI)
                 runs.append((range, [.font: mono(14, weight: .medium), .foregroundColor: color, .noteTap: "time" as NSString]))
             case .stamp:
-                runs.append((range, [.font: font(13, weight: .semibold), .foregroundColor: Theme.dimUI, .kern: 0.4]))
+                // The smallest text takes the section label's grey: dim is too
+                // faint at 13 pt in the dark (council round 4).
+                runs.append((range, [.font: font(13, weight: .semibold), .foregroundColor: Theme.mutedUI, .kern: 0.4]))
                 // The ` · ` after it is hidden; the gap is drawn as spacing.
                 if !revealsLead {
                     runs.append((NSRange(location: range.location + range.length - 1, length: 1), [.kern: 9]))
@@ -393,7 +427,7 @@ enum NoteStyle {
             case .quote: column = 14
             default: column = gutter
             }
-            for (range, kern) in leadKerns(lead, column: column, total: style.headIndent - agentInset, font: mono(14)) {
+            for (range, kern) in leadKerns(lead, column: column, total: style.headIndent - agentInset, font: leadFont()) {
                 runs.append((range, [.kern: kern]))
             }
             copy.firstLineHeadIndent = agentInset
@@ -538,7 +572,7 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             }
             if let aside = attributes[.noteAside] as? String {
                 let font = UIFont.systemFont(ofSize: 13, weight: .medium)
-                let color = attributes[.noteAgent] != nil ? Theme.amberUI.withAlphaComponent(0.8) : Theme.amberUI
+                let color = attributes[.noteAsideWaiting] != nil ? Theme.amberUI : Theme.mutedUI
                 let text = NSAttributedString(string: aside, attributes: [.font: font, .foregroundColor: color])
                 let size = text.size()
                 // The agent's label ends on the column's edge, as the planner's
@@ -963,6 +997,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             if reading.bodyStart + index == reading.plannerHeading, let count = reading.plannerCount {
                 // The planner's own tasks; the calendar's lines are not counted.
                 base[.noteAside] = count
+                if !reading.plannerComplete { base[.noteAsideWaiting] = true }
             }
             // A table or code block keeps its padding clear of the lines around it.
             if line.kind == .table || line.kind == .code, let style = base[.paragraphStyle] as? NSParagraphStyle,
@@ -1139,6 +1174,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         guard index < body.count else { return [.font: NoteStyle.font(17), .foregroundColor: Theme.inkUI] }
         var attributes = NoteStyle.attributes(for: body[index], active: true) { PlannerPalette.uiColor(for: $0) }.base
         attributes.removeValue(forKey: .noteAside)
+        attributes.removeValue(forKey: .noteAsideWaiting)
         attributes.removeValue(forKey: .noteRule)
         return attributes
     }
@@ -2067,6 +2103,7 @@ final class NoteBar: UIInputView {
     private var undo: UIButton?
     private var style: UIButton?
     private var indent: UIButton?
+    private var outdent: UIButton?
     private var indentGroup: UIView?
 
     init(controller: NoteEditorController) {
@@ -2135,10 +2172,12 @@ final class NoteBar: UIInputView {
         let style = button(.style) { _ in }
         style.showsMenuAsPrimaryAction = true
         self.style = style
-        // Indent and outdent are one control.
-        let indent = button(.indent) { _ in }
-        indent.showsMenuAsPrimaryAction = true
+        // Outdent shows beside Indent while the line is nested, not in a
+        // menu behind it (council round 4).
+        let indent = button(.indent) { $0.indent(true) }
         self.indent = indent
+        let outdent = button(.outdent) { $0.indent(false) }
+        self.outdent = outdent
         let undo = button(.undo) { $0.undo() }
         self.undo = undo
         let groups = BarStyle.fill(stack, with: [
@@ -2149,6 +2188,7 @@ final class NoteBar: UIInputView {
             .link: button(.link) { controller in
                 controller.replace(controller.textView.selectedRange, with: "[[", cursor: controller.textView.selectedRange.location + 2)
             },
+            .outdent: outdent,
             .indent: indent,
             .undo: undo,
             .hide: button(.hide) { $0.textView.resignFirstResponder() },
@@ -2189,17 +2229,8 @@ final class NoteBar: UIInputView {
         if let controller, let line = controller.currentSyntax, line.kind.isListItem || line.kind == .quote, !line.isProtected,
            controller.canIndent || line.text.hasPrefix("  ")
         {
-            let nested = line.text.hasPrefix("  ")
-            indent?.menu = UIMenu(children: [
-                UIAction(title: "Indent", image: UIImage(systemName: "increase.indent"), attributes: controller.canIndent ? [] : .disabled) { [weak self] _ in
-                    self?.controller?.indent(true)
-                    self?.refresh()
-                },
-                UIAction(title: "Outdent", image: UIImage(systemName: "decrease.indent"), attributes: nested ? [] : .disabled) { [weak self] _ in
-                    self?.controller?.indent(false)
-                    self?.refresh()
-                },
-            ])
+            outdent?.isHidden = !line.text.hasPrefix("  ")
+            indent?.isEnabled = controller.canIndent
             indentGroup?.isHidden = false
         } else {
             indentGroup?.isHidden = true

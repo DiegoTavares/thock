@@ -131,6 +131,24 @@ public struct SyntaxLine: Equatable, Sendable {
         return struck
     }
 
+    /// Where a done line's strike ends: after the last word, so a trailing
+    /// emoji is only dimmed, never crossed out (council round 4). UTF-16.
+    public var strikeEnd: Int {
+        let end = min(wordsEnd ?? text.utf16.count, text.utf16.count)
+        var offset = 0
+        var last = contentStart
+        for character in text {
+            let width = character.utf16.count
+            defer { offset += width }
+            guard offset >= contentStart, offset + width <= end else { continue }
+            if character.isWhitespace || character.isEmoji { continue }
+            if syntax.contains(where: { offset >= $0.start && offset < $0.end }) { continue }
+            if spans.contains(where: { $0.style == .comment && offset >= $0.range.start && offset < $0.range.end }) { continue }
+            last = offset + width
+        }
+        return last
+    }
+
     /// The line as it reads off the cursor, with every hidden character
     /// gone: what VoiceOver says.
     public var visibleText: String {
@@ -181,17 +199,20 @@ public struct NoteReading: Equatable, Sendable {
     /// meetings or the desk's reminder copies.
     public var plannerDone = 0
     public var plannerTotal = 0
-    /// Tasks set aside (`- [ ] ~~Gym~~`): counted apart, so a past day's
-    /// "3 of 3" over four rows says why.
+    /// Tasks set aside (`- [ ] ~~Gym~~`): neither open nor done, named
+    /// apart in the count.
     public var plannerSkipped = 0
 
     /// The planner's (or the goals') count as the heading shows it: "n of m",
-    /// with the set-aside ones named when there are any.
+    /// with the set-aside ones named when there are any. `m` counts every
+    /// row, so "3 of 4 · 1 skipped" over four rows adds up (council round 4).
     public var plannerCount: String? {
         guard plannerTotal + plannerSkipped > 0 else { return nil }
-        let count = "\(plannerDone) of \(plannerTotal)"
+        let count = "\(plannerDone) of \(plannerTotal + plannerSkipped)"
         return plannerSkipped > 0 ? count + " · \(plannerSkipped) skipped" : count
     }
+    /// Every open row is done or set aside: nothing is still waiting.
+    public var plannerComplete: Bool { plannerTotal + plannerSkipped > 0 && plannerDone == plannerTotal }
     /// The file line of the planner's (or the goals') heading.
     public var plannerHeading: Int?
 
@@ -791,5 +812,15 @@ public enum NoteProtection {
             if run.upperBound == old.count, cursor != new.count { return false }
         }
         return true
+    }
+}
+
+extension Character {
+    /// Drawn as a picture: `📖`, `☎️`, `🧑‍🦯`. A digit or `#`, emoji only with
+    /// a keycap after it, is not.
+    var isEmoji: Bool {
+        let scalars = unicodeScalars
+        guard let first = scalars.first, first.properties.isEmoji else { return false }
+        return first.properties.isEmojiPresentation || scalars.contains { $0.value == 0xFE0F || $0.value == 0x200D }
     }
 }

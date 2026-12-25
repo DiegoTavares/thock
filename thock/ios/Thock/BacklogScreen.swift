@@ -180,7 +180,7 @@ struct BacklogScreen: View {
             VStack(spacing: 0) {
                 Hairline()
                 HStack(alignment: .center, spacing: 0) {
-                    CardLabel(title: section.title, note: section.openCount == 0 ? nil : "\(section.openCount)")
+                    sectionLabel(section.title, count: section.openCount, countColor: Theme.amber)
                     if !model.isReadOnly {
                         addButton(section.looseGroup, label: "Add a task to \(section.title)")
                     }
@@ -227,10 +227,10 @@ struct BacklogScreen: View {
                 VStack(spacing: 0) {
                     Hairline()
                     HStack(alignment: .firstTextBaseline) {
-                        CardLabel(title: "Done", note: count == 0 ? nil : "\(count)")
+                        sectionLabel("Done", count: count, countColor: Theme.muted)
                         Image(systemName: showingDone ? "chevron.down" : "chevron.right")
                             .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.dim)
+                            .foregroundStyle(Theme.muted)
                     }
                     .frame(minHeight: 44)
                 }
@@ -252,7 +252,7 @@ struct BacklogScreen: View {
                 if let date = task.completedOn {
                     Text(date)
                         .font(Theme.mono(12))
-                        .foregroundStyle(Theme.dim)
+                        .foregroundStyle(Theme.muted)
                 }
             }
             .padding(.vertical, 7)
@@ -260,15 +260,34 @@ struct BacklogScreen: View {
         }
     }
 
+    /// The note's section label (`NoteStyle.label()`, the heading's grey)
+    /// with its count right after it, as a category's (council round 4).
+    /// Amber counts what still waits; the Done count is the label's grey.
+    private func sectionLabel(_ title: String, count: Int, countColor: Color) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(Font(NoteStyle.label()))
+                .tracking(1.1)
+                .foregroundStyle(Theme.muted)
+            if count > 0 {
+                Text("\(count)")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(countColor)
+            }
+            Spacer(minLength: 8)
+        }
+    }
+
     private func addButton(_ group: BacklogGroup, label: String) -> some View {
         // A 44 pt target whose glyph sits on the right margin, under the
-        // header's + and over the Done row's chevron.
+        // header's + and over the Done row's chevron. Quieter than the
+        // header's +, which is the screen's one primary action.
         Button {
             adding = group
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.amber)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Theme.muted)
                 .frame(width: 44, height: 44, alignment: .trailing)
                 .contentShape(Rectangle())
         }

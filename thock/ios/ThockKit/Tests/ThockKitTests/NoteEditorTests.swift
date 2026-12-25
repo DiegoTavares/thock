@@ -98,14 +98,29 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertFalse(read("- [ ] Gym").isDropped)
     }
 
+    func testADoneLinesStrikeEndsAtItsLastWord() {
+        func end(_ text: String) -> String {
+            let line = NoteSyntax.line(text, role: .planner, isHeading: false)
+            return String(decoding: Array(text.utf16)[line.contentStart..<line.strikeEnd], as: UTF16.self)
+        }
+        XCTAssertEqual(end("- [x] 08:00 - 08:30 Morning walk 🧑‍🦯"), "08:00 - 08:30 Morning walk")
+        XCTAssertEqual(end("- [x] Call the dentist ☎️"), "Call the dentist")
+        XCTAssertEqual(end("- [x] Read 20 pages"), "Read 20 pages", "digits are words")
+        XCTAssertEqual(end("- [x] Standup <!--gcal:9f2c1ab4e7d0-->"), "Standup", "the comment is not struck")
+        XCTAssertEqual(end("- [x] 🎂 cake"), "🎂 cake", "only a trailing emoji is left out")
+    }
+
     func testADroppedTaskIsNotCountedAsOpen() {
         let note = Self.note.replacingOccurrences(of: "- [ ] Read 20 pages", with: "- [ ] ~~Read 20 pages~~")
         let reading = NoteSyntax.read(note, config: config)
         XCTAssertEqual(reading.plannerTotal, 2, "set aside is neither open nor done")
         XCTAssertEqual(reading.plannerDone, 1)
         XCTAssertEqual(reading.plannerSkipped, 1)
-        XCTAssertEqual(reading.plannerCount, "1 of 2 · 1 skipped")
+        XCTAssertEqual(reading.plannerCount, "1 of 3 · 1 skipped", "every row counts in m")
+        XCTAssertFalse(reading.plannerComplete)
         XCTAssertEqual(NoteSyntax.read(Self.note, config: config).plannerCount, "1 of 3", "nothing skipped, nothing named")
+        let finished = note.replacingOccurrences(of: "- [ ] ", with: "- [x] ").replacingOccurrences(of: "- [x] ~~", with: "- [ ] ~~")
+        XCTAssertTrue(NoteSyntax.read(finished, config: config).plannerComplete, "done or set aside is complete")
     }
 
     func testInlineSyntaxIsHiddenNotRemoved() throws {

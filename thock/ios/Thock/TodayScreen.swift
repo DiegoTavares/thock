@@ -88,7 +88,7 @@ struct YouButton: View {
             model.sheet = .you
         } label: {
             Image(systemName: "ellipsis")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 20, weight: .bold))
                 .foregroundStyle(Theme.muted)
                 .frame(width: 44, height: 44)
                 .overlay(alignment: .topTrailing) {
@@ -172,7 +172,6 @@ struct ComposeDock: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Hairline()
             WordFlow(spacing: 4.5, lineSpacing: 2) {
                 glue("Capture an")
                 word("idea", then: ",") { model.open(.idea) }
@@ -193,7 +192,9 @@ struct ComposeDock: View {
             .padding(.top, 12)
             .padding(.bottom, bottomPadding)
         }
-        .background(Theme.surface.ignoresSafeArea(edges: .bottom))
+        // The pill's outline is its only edge: no rule, no tinted bar
+        // (council round 4). The ground keeps the note from showing through.
+        .background(Theme.ground.ignoresSafeArea(edges: .bottom))
     }
 
     private func glue(_ text: String) -> some View {
@@ -331,7 +332,8 @@ struct DayCanvas: View {
 }
 
 /// The day's eyebrow and title, and on today the chips to the places that
-/// are not the note (V64 §3).
+/// are not the note (V64 §3); on another day, the way back to today in
+/// their place.
 struct DayHeader: View {
     var day: VaultDay
 
@@ -348,18 +350,18 @@ struct DayHeader: View {
     }
 
     var body: some View {
-        // The chips' 44 pt targets reach up into the title's spacing, so the
-        // first rule sits as far under them as it does under a past day's
+        // The chips' and the link's 44 pt targets reach up into the title's
+        // spacing, so the first rule sits as far under them as under the
         // title (council round 2).
-        let today = day == .today()
-        VStack(alignment: .leading, spacing: today ? -10 : 4) {
+        VStack(alignment: .leading, spacing: -10) {
             NoteHeader(eyebrow: eyebrow, title: day.formatted("dddd, MMMM D"))
                 .padding(.horizontal, 22)
-            if today {
+            if day == .today() {
                 TodayChips()
+            } else {
+                TodayLink()
             }
         }
-        .padding(.bottom, today ? 0 : 4)
         .frame(maxWidth: .infinity, alignment: .leading)
         // Part of the header, so it scrolls away with the date instead of
         // floating over the note's lines (V64 §3).
@@ -382,7 +384,7 @@ struct NoteHeader: View {
                 Text(eyebrow.uppercased())
                     .font(Theme.label())
                     .tracking(0.9)
-                    .foregroundStyle(Theme.dim)
+                    .foregroundStyle(Theme.muted)
                 // One size for every day, the longest weekday and month
                 // included, so the title never changes size between days;
                 // only a large text size makes it smaller, then wrap. The
@@ -394,6 +396,9 @@ struct NoteHeader: View {
                     titleText(size: 27)
                 }
             }
+            // The whole date line, margin to margin, is the target, not
+            // only the words and the chevron (council round 4).
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -405,10 +410,33 @@ struct NoteHeader: View {
 
     private func titleText(size: CGFloat) -> Text {
         let chevron = Text(Image(systemName: "chevron.down"))
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Theme.dim)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(Theme.muted)
         return Text("\(Text(title).foregroundStyle(Theme.ink))\u{00A0}\u{00A0}\(chevron)")
             .font(Theme.serif(size, style: .title1))
+    }
+}
+
+/// On a day that is not today, where today's chips sit: the one way back
+/// to today on screen (council round 4).
+struct TodayLink: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        Button {
+            model.go(to: .today())
+        } label: {
+            Text("Today")
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(Theme.amber)
+                .padding(.horizontal, 6)
+                .padding(.bottom, 4)
+                .frame(height: 44, alignment: .bottom)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 16)
+        .accessibilityLabel("Back to today")
     }
 }
 
@@ -536,7 +564,7 @@ struct TodayChips: View {
                 }
                 let backlog = model.session?.backlog()
                 let soon = backlog.map { $0.soon.exists ? $0.soon.openCount : 0 } ?? 0
-                Chip(title: "Backlog", value: soon == 0 ? nil : "\(soon)", tone: Theme.muted,
+                Chip(title: "Backlog", value: soon == 0 ? nil : "\(soon)", tone: Theme.amber,
                      spoken: backlog.map { BacklogScreen.counts($0) }) {
                     model.openBacklog()
                 }

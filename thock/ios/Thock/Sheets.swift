@@ -72,8 +72,7 @@ struct ReceiptsScreen: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(Self.rowInsets)
                 }
-                // What still waits for the desk, then what it has dealt with,
-                // quieter (council round 2).
+                // What still waits for the desk, then what it has dealt with.
                 let waiting = receipts.filter { $0.state == .waiting }
                 let done = receipts.filter { $0.state != .waiting }
                 if !waiting.isEmpty || !others.isEmpty {
@@ -81,7 +80,7 @@ struct ReceiptsScreen: View {
                 }
                 ForEach(waiting, id: \.record.id) { receipt in
                     let path = receipt.record.inboxPath
-                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), quiet: false,
+                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state),
                                onEdit: path.flatMap(edit(_:)))
                         .modifier(InboxGestures(path: path, enabled: !model.isReadOnly, onEdit: path.flatMap(edit(_:))))
                         .listRowBackground(Color.clear)
@@ -89,7 +88,7 @@ struct ReceiptsScreen: View {
                         .listRowInsets(Self.rowInsets)
                 }
                 ForEach(others, id: \.path) { note in
-                    ReceiptRow(title: note.title, detail: Text(sourceName(note.source)), quiet: false,
+                    ReceiptRow(title: note.title, detail: Text(sourceName(note.source)),
                                onEdit: edit(note.path))
                         .modifier(InboxGestures(path: note.path, enabled: !model.isReadOnly, onEdit: edit(note.path)))
                         .listRowBackground(Color.clear)
@@ -100,7 +99,7 @@ struct ReceiptsScreen: View {
                     groupLabel("Filed")
                 }
                 ForEach(done, id: \.record.id) { receipt in
-                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), quiet: true, onEdit: nil)
+                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), onEdit: nil)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .listRowInsets(Self.rowInsets)
@@ -127,14 +126,20 @@ struct ReceiptsScreen: View {
         return { editing = InboxEdit(path: path, text: text) }
     }
 
+    /// A section label under a hairline, with no rules between its rows: the
+    /// note's and the Backlog's pattern (council round 4).
     private func groupLabel(_ title: String) -> some View {
-        Text(title.uppercased())
-            .font(Theme.label())
-            .tracking(0.9)
-            .foregroundStyle(Theme.muted)
-            .padding(.top, 14)
-            .padding(.bottom, 2)
-            .accessibilityAddTraits(.isHeader)
+        VStack(alignment: .leading, spacing: 0) {
+            Hairline()
+                .padding(.top, 10)
+            Text(title.uppercased())
+                .font(Theme.label())
+                .tracking(0.9)
+                .foregroundStyle(Theme.muted)
+                .padding(.top, 14)
+                .padding(.bottom, 2)
+                .accessibilityAddTraits(.isHeader)
+        }
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(Self.rowInsets)
@@ -166,20 +171,19 @@ struct ReceiptsScreen: View {
 
     private func detail(for record: CaptureRecord, state: ReceiptState) -> Text {
         let kind = record.kind == .link ? "Link" : "Idea"
-        let emphasis = Theme.muted
         switch state {
         case .waiting:
             return Text("\(kind) · \(when(record.madeAt))")
         case .filed(let destination, let day):
-            return Text(destination).foregroundStyle(emphasis) + Text(when(day))
+            return Text(destination + when(day))
         case .discarded(let day):
             return Text("Discarded at the desk" + when(day))
         case .addedToToday:
-            return Text("\(kind) · \(when(record.madeAt)) · ") + Text("added to Today").foregroundStyle(emphasis)
+            return Text("\(kind) · \(when(record.madeAt)) · added to Today")
         case .addedToBacklog:
-            return Text("\(kind) · \(when(record.madeAt)) · ") + Text("added to Backlog · Soon").foregroundStyle(emphasis)
+            return Text("\(kind) · \(when(record.madeAt)) · added to Backlog · Soon")
         case .addedToReminders:
-            return Text("Reminder · \(when(record.madeAt)) · ") + Text("waits in Reminders").foregroundStyle(emphasis)
+            return Text("Reminder · \(when(record.madeAt)) · waits in Reminders")
         case .archived(let day):
             return Text("Archived" + when(day))
         case .gone:
@@ -191,23 +195,21 @@ struct ReceiptsScreen: View {
 struct ReceiptRow: View {
     var title: String
     var detail: Text
-    /// A row the desk has dealt with: drawn quieter than one still waiting.
-    var quiet: Bool
     var onEdit: (() -> Void)?
 
     var body: some View {
         let row = VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 3) {
+                    // A filed row is as legible as a waiting one: only its
+                    // metadata is muted, in one grey (council round 4).
                     Text(title)
-                        .font(.system(size: quiet ? 16 : 17))
-                        .foregroundStyle(quiet ? Theme.muted : Theme.ink)
+                        .font(.system(size: 17))
+                        .foregroundStyle(Theme.ink)
                         .lineLimit(2)
-                    // A waiting row's source and time read at the labels'
-                    // contrast; a filed row stays quieter.
                     detail
                         .font(.system(size: 13))
-                        .foregroundStyle(quiet ? Theme.dim : Theme.muted)
+                        .foregroundStyle(Theme.muted)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if onEdit != nil {
@@ -218,7 +220,6 @@ struct ReceiptRow: View {
                 }
             }
             .padding(.vertical, 11)
-            Hairline(color: Theme.ruleSoft)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
