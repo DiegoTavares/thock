@@ -387,8 +387,9 @@ struct BacklogRow: View {
                     .foregroundStyle(Theme.dim)
             }
         }
+        // A category's tasks share the other tasks' column: its label
+        // already groups them (council round 7).
         .padding(.vertical, 7)
-        .padding(.leading, group.isCategory ? 10 : 0)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Inline.plainText(task.label))
         .accessibilityValue(group.name.map { "in \($0)" } ?? "")

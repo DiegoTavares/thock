@@ -83,6 +83,16 @@ struct TodayScreen: View {
 struct YouButton: View {
     @Environment(AppModel.self) private var model
 
+    /// Centred on the title's first line, level with its chevron, not
+    /// floating between the eyebrow and the title (council round 7): the
+    /// header's top padding, the eyebrow's line and spacing, then half the
+    /// title's line, less half the 44 pt target.
+    @MainActor static var top: CGFloat {
+        let eyebrow = UIFont.systemFont(ofSize: 12, weight: .semibold).lineHeight
+        let title = Theme.serifUI(27, style: .title1).lineHeight
+        return max(0, 14 + eyebrow + 4 + title / 2 - 22)
+    }
+
     var body: some View {
         Button {
             model.sheet = .you
@@ -98,7 +108,7 @@ struct YouButton: View {
                 }
         }
         .padding(.trailing, 10)
-        .padding(.top, 2)
+        .padding(.top, Self.top)
         .accessibilityLabel(model.waitingForDesk > 0 ? "You, \(model.waitingForDesk) waiting for the desk" : "You")
     }
 }
@@ -159,8 +169,10 @@ struct NoticeBar: View {
 /// dock names no journal (council round 1).
 struct ComposeDock: View {
     @Environment(AppModel.self) private var model
-    /// About one and a half of the note's lines.
-    static let fade: CGFloat = 40
+    /// About half a line: a row above the dock is either clear or clearly
+    /// clipped, never dimmed whole so a live task looks disabled (council
+    /// round 7).
+    static let fade: CGFloat = 12
 
     /// The field reaches into the home indicator's band (the window's inset,
     /// which leaves the keyboard out), so it has about as much room below it
@@ -197,19 +209,11 @@ struct ComposeDock: View {
         // The pill's outline is its only edge: no rule, no tinted bar
         // (council round 4). The ground keeps the note from showing through,
         // and a short fade above lets the note's last line go under it
-        // instead of being cut at the pill (council round 5). The fade is
-        // taller than a line and eased, so no line looks sliced through its
-        // glyphs; the note's bottom inset still scrolls its last line clear
-        // of it (council round 6).
+        // instead of being cut at the pill (council round 5). The note's
+        // bottom inset scrolls its last line clear of it.
         .background(Theme.ground.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) {
-            LinearGradient(stops: [
-                .init(color: Theme.ground.opacity(0), location: 0),
-                .init(color: Theme.ground.opacity(0.12), location: 0.3),
-                .init(color: Theme.ground.opacity(0.45), location: 0.6),
-                .init(color: Theme.ground.opacity(0.85), location: 0.85),
-                .init(color: Theme.ground, location: 1),
-            ], startPoint: .top, endPoint: .bottom)
+            LinearGradient(colors: [Theme.ground.opacity(0), Theme.ground], startPoint: .top, endPoint: .bottom)
                 .frame(height: Self.fade)
                 .offset(y: -Self.fade)
                 .allowsHitTesting(false)
@@ -411,6 +415,10 @@ struct NoteHeader: View {
                     titleText(size: 23).lineLimit(1)
                     titleText(size: 27)
                 }
+                // Room for the "•••" that sits level with this line: the
+                // longest title still fits at 27 pt, with its chevron about
+                // 11 pt clear of the dots.
+                .padding(.trailing, 8)
             }
             // The whole date line, margin to margin, is the target, not
             // only the words and the chevron (council round 4).
@@ -586,11 +594,11 @@ struct TodayChips: View {
                      spoken: overdue > 0 || due > 0 ? [overdue > 0 ? "\(overdue) overdue" : nil, due > 0 ? "\(due) today" : nil].compactMap { $0 }.joined(separator: ", ") : "nothing due") {
                     model.openReminders()
                 }
-                // Last, so the other chips keep their places on every note,
-                // and with no chevron: it goes back, it opens no list
-                // (council round 6).
+                // Last, so the other chips keep their places on every note.
+                // It goes back, so it leads with the Backlog's back chevron
+                // and opens no list (council rounds 6 and 7).
                 if showsToday {
-                    Chip(title: "Today", value: nil, tone: Theme.amber, titleTone: Theme.amber, spoken: nil, opensList: false) {
+                    Chip(title: "Today", value: nil, tone: Theme.amber, titleTone: Theme.amber, spoken: nil, opensList: false, goesBack: true) {
                         model.go(to: .today())
                     }
                 }
@@ -635,11 +643,19 @@ struct Chip: View {
     var spoken: String?
     /// The chevron, for a chip that opens a list; the way back has none.
     var opensList = true
+    /// A leading back chevron, so the way back never reads as a status.
+    var goesBack = false
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
+                if goesBack {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(titleTone)
+                        .padding(.trailing, -1)
+                }
                 Text(title)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(titleTone)

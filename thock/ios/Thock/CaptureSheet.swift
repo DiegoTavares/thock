@@ -75,7 +75,11 @@ struct CaptureSheet: View {
                             // keyboard bar's lit state for the chosen one
                             // (council round 6).
                             .background(chosen ? Theme.amberSoft : .clear, in: Capsule())
-                            .overlay(Capsule().stroke(chosen ? .clear : Theme.rule, lineWidth: 1))
+                            // Drawn inside the edge, a full point on whole
+                            // pixels: a centred stroke split across two
+                            // pixels came out fainter than the section rules
+                            // it matches (council round 7).
+                            .overlay(Capsule().strokeBorder(chosen ? .clear : Theme.rule, lineWidth: 1))
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }

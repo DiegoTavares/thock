@@ -77,12 +77,13 @@ final class NoteLinkBox: NSObject {
 
 enum NoteStyle {
     static let gutter: CGFloat = 30
-    /// The active paragraph's band: the raised surface in the dark, where it
-    /// reads; in the light the surface is too close to the ground to register,
-    /// so it takes the next token down (council round 3).
-    static let activeBand = UIColor { traits in
-        (traits.userInterfaceStyle == .light ? Theme.sunkenUI : Theme.surfaceUI).resolvedColor(with: traits)
-    }
+    /// The active paragraph's band: the soft rule's tone, the one token that
+    /// sits the same step (about 1.15:1) off the ground in both themes, so
+    /// the cue reads alike in the dark and the light (council round 7).
+    static let activeBand = Theme.ruleSoftUI
+    /// The one indent between the margin and a task's words: a bullet's
+    /// words, a quote's and the agent's body all start here, so the page
+    /// has three left edges (council round 7).
     static let bulletIndent: CGFloat = 22
     static let nest: CGFloat = 16
     /// How far above a section label's line its rule is drawn, inside the
@@ -174,8 +175,11 @@ enum NoteStyle {
     /// The face of a shown list marker: the file's own characters, condensed
     /// so `- [ ]` fits the checkbox's column without squeezing a hyphen into
     /// a dash or the space out of the brackets (council round 4).
+    /// Medium, so the shown marker holds its secondary grey: condensed
+    /// regular strokes thinned it to near nothing on the light band
+    /// (council round 7).
     static func leadFont() -> UIFont {
-        UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 15, weight: .regular, width: .condensed))
+        UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: 15, weight: .medium, width: .condensed))
     }
 
     /// The kerning that makes a shown lead (`  - [ ] `) exactly as wide as
@@ -252,7 +256,7 @@ enum NoteStyle {
         var base: [NSAttributedString.Key: Any] = [.font: font(17), .foregroundColor: Theme.inkUI]
         var runs: [(NSRange, [NSAttributedString.Key: Any])] = []
         let length = line.text.utf16.count
-        let agentInset: CGFloat = line.role == .agent ? 12 : 0
+        let agentInset: CGFloat = line.role == .agent ? bulletIndent : 0
         var indent = agentInset
         var textColor = Theme.inkUI
         var size: CGFloat = 17
@@ -330,7 +334,7 @@ enum NoteStyle {
             base[.paragraphStyle] = paragraph(indent: indent, before: 2, after: 2)
             base[.noteGutter] = NoteGutterBox(.number(marker))
         case .quote:
-            indent += 14 + CGFloat(line.depth) * nest
+            indent += bulletIndent + CGFloat(line.depth) * nest
             textColor = Theme.mutedUI
             base[.paragraphStyle] = paragraph(indent: indent)
             base[.noteGutter] = NoteGutterBox(.quote)
@@ -434,8 +438,7 @@ enum NoteStyle {
             let lead = (line.text as NSString).substring(to: min(line.contentStart, (line.text as NSString).length))
             let column: CGFloat
             switch line.kind {
-            case .bullet: column = bulletIndent
-            case .quote: column = 14
+            case .bullet, .quote: column = bulletIndent
             default: column = gutter
             }
             for (range, kern) in leadKerns(lead, column: column, total: style.headIndent - agentInset, font: leadFont()) {
@@ -632,7 +635,7 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                     area = area.union(usedRect)
                 }
                 Theme.ruleUI.setFill()
-                UIBezierPath(rect: CGRect(x: left - 14, y: origin.y + area.minY + 1, width: 2, height: area.height - 2)).fill()
+                UIBezierPath(rect: CGRect(x: left - NoteStyle.bulletIndent, y: origin.y + area.minY + 1, width: 2, height: area.height - 2)).fill()
             }
         }
     }

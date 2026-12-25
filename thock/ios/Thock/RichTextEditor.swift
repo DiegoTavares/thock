@@ -271,7 +271,10 @@ final class EditorTextView: UITextView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let indent: CGFloat = markers.trailingKind.isList ? EditorStyle.markerWidth : 0
+        // The caret sits on the text's first point; the placeholder starts
+        // just past it, so the caret never covers its first letter (council
+        // round 7).
+        let indent: CGFloat = (markers.trailingKind.isList ? EditorStyle.markerWidth : 0) + 3
         let width = bounds.width - indent
         let size = placeholder.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         placeholder.frame = CGRect(x: indent, y: textContainerInset.top, width: width, height: size.height)

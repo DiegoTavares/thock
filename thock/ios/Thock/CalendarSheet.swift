@@ -64,7 +64,12 @@ struct CalendarSheet: View {
             Hairline(color: Theme.ruleSoft)
                 .padding(.horizontal, 22)
             HStack {
+                // With today already open it would do nothing, so it says
+                // so, the way a disabled Done does (council round 7).
+                let showingToday = !model.showingWeek && model.selectedDay == today
                 Button("Today") { model.go(to: today) }
+                    .disabled(showingToday)
+                    .opacity(showingToday ? 0.4 : 1)
                 Spacer()
                 Text("a dot is a day with a note")
                     .font(.system(size: 12))
@@ -75,7 +80,9 @@ struct CalendarSheet: View {
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(Theme.amber)
             .padding(.horizontal, 22)
-            .padding(.bottom, 12)
+            // No padding below: the sheet's own bottom inset already leaves
+            // about as much room under the footer as above the month
+            // (council round 7).
         }
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
@@ -112,11 +119,6 @@ struct CalendarSheet: View {
                 .foregroundStyle(isCurrent ? Theme.amber : (hasNote ? Theme.ink : Theme.muted))
                 .frame(width: 28, height: 34)
                 .background(isSelected ? Theme.amberSoft : .clear, in: RoundedRectangle(cornerRadius: 7))
-                .overlay(alignment: .trailing) {
-                    if !isSelected {
-                        Rectangle().fill(Theme.ruleSoft).frame(width: 1).padding(.vertical, 6)
-                    }
-                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
