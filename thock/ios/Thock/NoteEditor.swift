@@ -85,6 +85,9 @@ enum NoteStyle {
     }
     static let bulletIndent: CGFloat = 22
     static let nest: CGFloat = 16
+    /// How far above a section label's line its rule is drawn, inside the
+    /// label's spacing before.
+    static let ruleAbove: CGFloat = 20
 
     static func font(_ size: CGFloat, weight: UIFont.Weight = .regular, italic: Bool = false, style: UIFont.TextStyle = .body) -> UIFont {
         var font = UIFont.systemFont(ofSize: size, weight: weight)
@@ -258,13 +261,18 @@ enum NoteStyle {
 
         switch line.kind {
         case .heading(let level):
+            // The agent's labels sit on the page margin under a rule, like any
+            // section's; only its body is set in beside its bar (council
+            // round 6).
+            if line.role == .agent { indent = 0 }
             switch level {
             case 1:
                 if line.role == .agent {
                     bodyFont = label()
                     textColor = Theme.mutedUI
                     base[.kern] = 1.1
-                    base[.paragraphStyle] = paragraph(indent: indent, before: 24, after: 4)
+                    base[.noteRule] = true
+                    base[.paragraphStyle] = paragraph(indent: indent, before: 26, after: 0)
                     base[.noteAside] = "written by Thock"
                 } else {
                     bodyFont = Theme.serifUI(22, weight: 600, style: .title2)
@@ -277,7 +285,10 @@ enum NoteStyle {
                 textColor = Theme.mutedUI
                 base[.kern] = 1.1
                 base[.noteRule] = true
-                base[.paragraphStyle] = paragraph(indent: indent, before: 16, after: 4)
+                // More room between the rule and the label than between the
+                // label and its first line: the label heads what follows
+                // (council round 6).
+                base[.paragraphStyle] = paragraph(indent: indent, before: 26, after: 0)
             case 3:
                 size = 13
                 weight = .semibold
@@ -361,16 +372,16 @@ enum NoteStyle {
         case .paragraph:
             base[.paragraphStyle] = paragraph(indent: indent)
         }
-        if line.role == .agent {
+        var isHeading = false
+        if case .heading = line.kind { isHeading = true }
+        if line.role == .agent, !isHeading {
             base[.noteAgent] = true
             if line.kind != .blank, let style = base[.paragraphStyle] as? NSParagraphStyle, let copy = style.mutableCopy() as? NSMutableParagraphStyle {
                 copy.paragraphSpacing = max(copy.paragraphSpacing, 10)
                 base[.paragraphStyle] = copy
             }
-            if case .heading = line.kind {} else {
-                size = 16
-                bodyFont = font(16)
-            }
+            size = 16
+            bodyFont = font(16)
         }
         base[.font] = bodyFont
         base[.foregroundColor] = textColor
@@ -568,7 +579,7 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             }
             if attributes[.noteRule] != nil {
                 Theme.ruleUI.setFill()
-                UIBezierPath(rect: CGRect(x: origin.x, y: origin.y + used.minY - 11, width: container.size.width, height: 1)).fill()
+                UIBezierPath(rect: CGRect(x: origin.x, y: origin.y + used.minY - NoteStyle.ruleAbove, width: container.size.width, height: 1)).fill()
             }
             if let aside = attributes[.noteAside] as? String {
                 let font = UIFont.systemFont(ofSize: 13, weight: .medium)
@@ -613,12 +624,15 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 let size = text.size()
                 text.draw(at: CGPoint(x: left - size.width - 8, y: centre - size.height / 2))
             case .quote:
-                var area = first
-                self.enumerateLineFragments(forGlyphRange: NSRange(location: anchor, length: max(NSMaxRange(glyphs) - anchor, 1))) { rect, _, _, _, _ in
-                    area = area.union(rect)
+                // The words' own lines, not the spacing below them: a bar
+                // reaching into the gap ran on into the line under the quote
+                // (council round 6).
+                var area = used
+                self.enumerateLineFragments(forGlyphRange: NSRange(location: anchor, length: max(NSMaxRange(glyphs) - anchor, 1))) { _, usedRect, _, _, _ in
+                    area = area.union(usedRect)
                 }
                 Theme.ruleUI.setFill()
-                UIBezierPath(rect: CGRect(x: left - 14, y: origin.y + area.minY + 3, width: 2, height: area.height - 6)).fill()
+                UIBezierPath(rect: CGRect(x: left - 14, y: origin.y + area.minY + 1, width: 2, height: area.height - 2)).fill()
             }
         }
     }
@@ -676,8 +690,10 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
         }
     }
 
-    /// The agent's sections as a quoted part of the file: the grey rule at
-    /// their left and the label, no ground of their own (council round 2).
+    /// The agent's sections as a quoted part of the file: a grey bar beside
+    /// the body, heavier than a quote's so the two don't read alike, and no
+    /// ground of their own (council rounds 2 and 6). The label above is a
+    /// section's, on the margin.
     private func drawAgentBlocks(in storage: NSTextStorage, container: NSTextContainer, origin: CGPoint) {
         var blocks: [CGRect] = []
         storage.enumerateAttribute(.noteAgent, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
@@ -688,11 +704,12 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             while start < NSMaxRange(range) - 1, storage.attribute(.noteHidden, at: start, effectiveRange: nil) != nil { start += 1 }
             let glyphs = self.glyphRange(forCharacterRange: NSRange(location: start, length: NSMaxRange(range) - start), actualCharacterRange: nil)
             var area: CGRect?
-            self.enumerateLineFragments(forGlyphRange: glyphs) { rect, used, _, _, _ in
-                guard used.height > 0 else { return }
-                // From above the first words to the paragraph spacing below the
-                // last: both inside the line fragments, so nothing is clipped.
-                let line = CGRect(x: 0, y: used.minY - 10, width: container.size.width, height: rect.maxY - used.minY + 10)
+            self.enumerateLineFragments(forGlyphRange: glyphs) { _, used, _, _, _ in
+                // A blank line at either end draws no bar of its own.
+                guard used.height > 0, used.width > 1 else { return }
+                // From the first words' line to the last's, clear of the
+                // label above it (council round 6).
+                let line = CGRect(x: 0, y: used.minY + 2, width: container.size.width, height: used.height - 2)
                 area = area.map { $0.union(line) } ?? line
             }
             if let area { blocks.append(area) }
@@ -702,7 +719,7 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
             // The section labels' grey, as its tag: amber is for actions and
             // what waits (council round 5).
             Theme.mutedUI.setFill()
-            UIBezierPath(rect: CGRect(x: rect.minX, y: rect.minY, width: 2, height: rect.height)).fill()
+            UIBezierPath(roundedRect: CGRect(x: rect.minX, y: rect.minY, width: 3, height: rect.height), cornerRadius: 1.5).fill()
         }
     }
 }
@@ -1040,6 +1057,16 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 if index + 1 >= body.count || body[index + 1].kind != line.kind { padded.paragraphSpacing += 12 }
                 base[.paragraphStyle] = padded
             }
+            // The line under a quote, once it is written on, sits a blank
+            // line's gap below it: a caret straight under the quote's bar read
+            // as the bar going on (council round 6).
+            if line.kind == .quote, let style = base[.paragraphStyle] as? NSParagraphStyle,
+               let spaced = style.mutableCopy() as? NSMutableParagraphStyle,
+               index + 1 >= body.count || (body[index + 1].kind != .quote && (body[index + 1].kind != .blank || active.contains(index + 1)))
+            {
+                spaced.paragraphSpacing = max(spaced.paragraphSpacing, 9)
+                base[.paragraphStyle] = spaced
+            }
             storage.setAttributes(base, range: paragraph)
             for (runRange, attributes) in styled.runs where runRange.location + runRange.length <= range.length {
                 storage.addAttributes(attributes, range: NSRange(location: range.location + runRange.location, length: runRange.length))
@@ -1205,11 +1232,20 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         let ranges = textView.lineRanges
         let index = textView.line(at: textView.selectedRange.location, in: ranges)
         let body = Array(reading.lines.dropFirst(reading.bodyStart))
-        guard index < body.count else { return [.font: NoteStyle.font(17), .foregroundColor: Theme.inkUI] }
-        var attributes = NoteStyle.attributes(for: body[index], active: true) { PlannerPalette.uiColor(for: $0) }.base
-        attributes.removeValue(forKey: .noteAside)
-        attributes.removeValue(forKey: .noteAsideWaiting)
-        attributes.removeValue(forKey: .noteRule)
+        var attributes: [NSAttributedString.Key: Any] = [.font: NoteStyle.font(17), .foregroundColor: Theme.inkUI]
+        if index < body.count {
+            attributes = NoteStyle.attributes(for: body[index], active: true) { PlannerPalette.uiColor(for: $0) }.base
+            attributes.removeValue(forKey: .noteAside)
+            attributes.removeValue(forKey: .noteAsideWaiting)
+            attributes.removeValue(forKey: .noteRule)
+        }
+        // An empty last line has no character to carry the quote's spacing
+        // below it; the typing attributes place that line (council round 6).
+        if ranges.indices.contains(index), ranges[index].length == 0, index > 0, body.indices.contains(index - 1), body[index - 1].kind == .quote {
+            let style = ((attributes[.paragraphStyle] as? NSParagraphStyle) ?? NoteStyle.paragraph()).mutableCopy() as? NSMutableParagraphStyle
+            style?.paragraphSpacingBefore = 9
+            attributes[.paragraphStyle] = style
+        }
         return attributes
     }
 
@@ -1645,6 +1681,11 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         arrivedInJournal = syntax(activeLine ?? 0)?.role == .journal
         enteredText = syntax(activeLine ?? 0)?.text
         restyle()
+        // A finger's tap focuses the view and then asks for the closest
+        // position to the point, with no layout pass between: against the
+        // layout the restyle invalidated, that position was the note's end
+        // (council round 6).
+        self.textView.layout.ensureLayout(for: self.textView.textContainer)
     }
 
     func textViewDidEndEditing(_ textView: UITextView) {
@@ -2011,13 +2052,17 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         let ranges = textView.lineRanges
         let string = textView.textStorage.string as NSString
         guard let index = ranges.firstIndex(where: { string.substring(with: $0).hasPrefix(prefix) }), ranges[index].length > 0 else { return }
-        textView.becomeFirstResponder()
         textView.layoutIfNeeded()
         let last = NSRange(location: NSMaxRange(ranges[index]) - 1, length: 1)
         let glyphs = textView.layout.glyphRange(forCharacterRange: last, actualCharacterRange: nil)
         let rect = textView.layout.boundingRect(forGlyphRange: glyphs, in: textView.textContainer)
         let point = CGPoint(x: min(rect.maxX + 30 + textView.textContainerInset.left, textView.bounds.width - 8), y: rect.midY + textView.textContainerInset.top)
         textView.lastTouch = (point, Date())
+        // The point is taken from the note as drawn before the tap and the
+        // caret placed straight after focus, with no layout pass between,
+        // as UIKit does: the focus restyle once left the layout invalid and
+        // a tap on a task put the caret at the note's end (council round 6).
+        textView.becomeFirstResponder()
         if let position = textView.closestPosition(to: point) {
             textView.selectedTextRange = textView.textRange(from: position, to: position)
         }

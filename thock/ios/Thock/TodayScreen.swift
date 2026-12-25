@@ -159,6 +159,8 @@ struct NoticeBar: View {
 /// dock names no journal (council round 1).
 struct ComposeDock: View {
     @Environment(AppModel.self) private var model
+    /// About one and a half of the note's lines.
+    static let fade: CGFloat = 40
 
     /// The field reaches into the home indicator's band (the window's inset,
     /// which leaves the keyboard out), so it has about as much room below it
@@ -195,12 +197,21 @@ struct ComposeDock: View {
         // The pill's outline is its only edge: no rule, no tinted bar
         // (council round 4). The ground keeps the note from showing through,
         // and a short fade above lets the note's last line go under it
-        // instead of being cut at the pill (council round 5).
+        // instead of being cut at the pill (council round 5). The fade is
+        // taller than a line and eased, so no line looks sliced through its
+        // glyphs; the note's bottom inset still scrolls its last line clear
+        // of it (council round 6).
         .background(Theme.ground.ignoresSafeArea(edges: .bottom))
         .overlay(alignment: .top) {
-            LinearGradient(colors: [Theme.ground.opacity(0), Theme.ground], startPoint: .top, endPoint: .bottom)
-                .frame(height: 20)
-                .offset(y: -20)
+            LinearGradient(stops: [
+                .init(color: Theme.ground.opacity(0), location: 0),
+                .init(color: Theme.ground.opacity(0.12), location: 0.3),
+                .init(color: Theme.ground.opacity(0.45), location: 0.6),
+                .init(color: Theme.ground.opacity(0.85), location: 0.85),
+                .init(color: Theme.ground, location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+                .frame(height: Self.fade)
+                .offset(y: -Self.fade)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
@@ -342,7 +353,7 @@ struct DayCanvas: View {
 
 /// The day's eyebrow and title, and the chips to the places that are not
 /// the note (V64 §3), the same on every day; on another day the way back
-/// to today leads them.
+/// to today ends them.
 struct DayHeader: View {
     var day: VaultDay
 
@@ -470,8 +481,9 @@ struct WeekHeader: View {
 
     var body: some View {
         // The day's chip row, so the inbox, the backlog and the reminders
-        // are a tap away from the week too (council round 5).
-        VStack(alignment: .leading, spacing: 0) {
+        // are a tap away from the week too (council round 5), as close under
+        // the day strip as under a day's title (council round 6).
+        VStack(alignment: .leading, spacing: -10) {
             VStack(alignment: .leading, spacing: 14) {
                 NoteHeader(eyebrow: eyebrow, title: "Week \(week.week)")
                 DayStrip(week: week)
@@ -526,7 +538,7 @@ struct DayStrip: View {
 
 /// The places that are not the note, in one row under every note's title
 /// (V64 §3): a name and one count each, quiet beside the note. Away from
-/// today, the way back leads the row. The row fades at the edge when it
+/// today, the way back ends the row. The row fades at the edge when it
 /// runs past it.
 struct TodayChips: View {
     @Environment(AppModel.self) private var model
@@ -538,11 +550,6 @@ struct TodayChips: View {
             // No spacing: each target reaches halfway to the next, so a tap
             // between two words lands on one of them (council round 5).
             HStack(spacing: 0) {
-                if showsToday {
-                    Chip(title: "Today", value: nil, tone: Theme.amber, titleTone: Theme.amber, spoken: nil) {
-                        model.go(to: .today())
-                    }
-                }
                 if let offer = model.session?.checkInOffer() {
                     let value = offer.kind == .tonight ? "tonight" : "yesterday"
                     Chip(title: "Check-in", value: value, tone: Theme.amber, spoken: offer.kind == .tonight ? "How was today?" : "Yesterday?") {
@@ -578,6 +585,14 @@ struct TodayChips: View {
                      tone: overdue > 0 ? Theme.warn : Theme.amber,
                      spoken: overdue > 0 || due > 0 ? [overdue > 0 ? "\(overdue) overdue" : nil, due > 0 ? "\(due) today" : nil].compactMap { $0 }.joined(separator: ", ") : "nothing due") {
                     model.openReminders()
+                }
+                // Last, so the other chips keep their places on every note,
+                // and with no chevron: it goes back, it opens no list
+                // (council round 6).
+                if showsToday {
+                    Chip(title: "Today", value: nil, tone: Theme.amber, titleTone: Theme.amber, spoken: nil, opensList: false) {
+                        model.go(to: .today())
+                    }
                 }
             }
             .padding(.horizontal, 13)
@@ -618,6 +633,8 @@ struct Chip: View {
     var titleTone: Color = Theme.muted
     /// What VoiceOver says after the title, when the count alone is terse.
     var spoken: String?
+    /// The chevron, for a chip that opens a list; the way back has none.
+    var opensList = true
     var action: () -> Void
 
     var body: some View {
@@ -632,9 +649,11 @@ struct Chip: View {
                         .foregroundStyle(tone)
                 }
                 // The one cue that it goes somewhere, still plain text.
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Theme.dim)
+                if opensList {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.dim)
+                }
             }
             .padding(.horizontal, 9)
             // The words sit low in the target, which reaches up into the

@@ -137,8 +137,9 @@ struct ReceiptsScreen: View {
                 .font(Font(NoteStyle.label()))
                 .tracking(1.1)
                 .foregroundStyle(Theme.muted)
-                .padding(.top, 14)
-                .padding(.bottom, 2)
+                // More room above the label than below it, as in the note
+                // (council round 6).
+                .padding(.top, 20)
                 .accessibilityAddTraits(.isHeader)
         }
             .listRowBackground(Color.clear)
@@ -170,10 +171,11 @@ struct ReceiptsScreen: View {
         return " · \(day.formatted("MMM D"))"
     }
 
-    /// Where a dealt-with note went: the one emphasised part of its row,
-    /// so the Filed group reads as a log, not as dimmed buttons.
+    /// Where a dealt-with note went: the one part of its row in ink, so the
+    /// Filed group reads as a log, not as dimmed buttons. Regular weight, so
+    /// the Waiting titles stay the strongest words (council round 6).
     private func outcome(_ words: String) -> Text {
-        Text(words).foregroundColor(Theme.ink).fontWeight(.medium)
+        Text(words).foregroundColor(Theme.ink)
     }
 
     private func detail(for record: CaptureRecord, state: ReceiptState) -> Text {

@@ -182,23 +182,24 @@ struct BacklogScreen: View {
                 // No + per section: the header's is the screen's one way to
                 // add (council round 5).
                 sectionLabel(section.title, count: section.openCount, countColor: Theme.amber)
-                    .frame(minHeight: 44)
+                    .modifier(SectionLabelPlacement())
             }
             .padding(.top, 14)
             .accessibilityAddTraits(.isHeader)
         case .category(let group, let section):
             let key = key(group, in: section)
             let isCollapsed = collapsed.contains(key)
+            // The chevron after the count, so the name starts on the margin
+            // like every label; the count in the label grey, under the
+            // section's amber one (council round 6).
             HStack(alignment: .center, spacing: 6) {
-                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Theme.dim)
                 Text(group.name ?? "")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(PlannerPalette.color(for: group.name ?? ""))
                 Text("\(group.openTasks.count)")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.amber)
+                    .foregroundStyle(Theme.muted)
+                disclosure(expanded: !isCollapsed)
                 Spacer()
             }
             .frame(minHeight: 44)
@@ -220,16 +221,11 @@ struct BacklogScreen: View {
             } label: {
                 VStack(spacing: 0) {
                     Hairline()
-                    // Discloses as a category does, its chevron leading
-                    // (council round 5).
-                    HStack(alignment: .center, spacing: 6) {
-                        Image(systemName: showingDone ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(Theme.dim)
-                            .frame(width: 10)
-                        sectionLabel("Done", count: count, countColor: Theme.muted)
-                    }
-                    .frame(minHeight: 44)
+                    // Discloses as a category does, its chevron after the
+                    // count so the label keeps the others' edge (council
+                    // round 6).
+                    sectionLabel("Done", count: count, countColor: Theme.muted, expanded: showingDone)
+                        .modifier(SectionLabelPlacement())
                 }
                 .padding(.top, 18)
                 .contentShape(Rectangle())
@@ -260,7 +256,7 @@ struct BacklogScreen: View {
     /// The note's section label (`NoteStyle.label()`, the heading's grey)
     /// with its count right after it, as a category's (council round 4).
     /// Amber counts what still waits; the Done count is the label's grey.
-    private func sectionLabel(_ title: String, count: Int, countColor: Color) -> some View {
+    private func sectionLabel(_ title: String, count: Int, countColor: Color, expanded: Bool? = nil) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(title)
                 .font(Font(NoteStyle.label()))
@@ -271,8 +267,18 @@ struct BacklogScreen: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(countColor)
             }
+            if let expanded {
+                disclosure(expanded: expanded)
+            }
             Spacer(minLength: 8)
         }
+    }
+
+    private func disclosure(expanded: Bool) -> some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(Theme.dim)
+            .frame(width: 10)
     }
 
     private func toggle(_ key: String) {
@@ -324,6 +330,17 @@ extension BacklogView {
 
 /// One open task: the checkbox ticks, the words edit, a press-and-move anywhere
 /// on the row drags it, and a long press opens the menu with every move (V38 §5.2).
+/// A section label low in its 44 pt target: more room between it and the
+/// rule above than between it and its first row, so it reads as the head of
+/// what follows (council round 6).
+private struct SectionLabelPlacement: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.bottom, 6)
+            .frame(minHeight: 44, alignment: .bottom)
+    }
+}
+
 struct BacklogRow: View {
     @Environment(AppModel.self) private var model
     var task: BacklogTask

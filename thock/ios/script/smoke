@@ -362,7 +362,9 @@ type_into_today -thock-at "- [ ] 15:00 - 15:30 Call the dentist" -thock-type "\\
 wait_for "the line between the two at the practice desk" desk_lines "- [ ] 15:00 - 15:30 Call the dentist ☎️" "- [ ] Call Mum $token"
 
 step "note editor: a tap at the end of a middle task, return, type"
-# The watch's tick above has made the birthday card `[x]`.
+# The watch's tick above has made the birthday card `[x]`. The tap focuses
+# the note as a finger does, so a focus that leaves the layout stale puts the
+# caret (and these words) at the note's end (council round 6).
 type_into_today -thock-tap-end "- [ ] Call Mum $token" -thock-type "\\nWrap $token"
 wait_for "the new task between the two at the practice desk" desk_lines "- [ ] Call Mum $token" "- [ ] Wrap $token" "- [x] Buy a birthday card for Dad 🎂"
 
