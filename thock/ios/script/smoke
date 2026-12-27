@@ -15,8 +15,9 @@
 #   4. text typed into the capture editor is saved as the expected Markdown;
 #   5. text typed into today's note (a heading and a task, a loose time
 #      under the planner, a line between two planner lines, a journal entry
-#      from the dock) lands in the note's file as Markdown on the phone and
-#      at the practice desk;
+#      from the dock, words in an empty task and after a bare time on a desk
+#      template) lands in the note's file as Markdown on the phone and at the
+#      practice desk;
 #   6. the watch's requests (captures to today, the inbox and a reminder, and
 #      a tick), fed through the link's decoder and each sent twice, land once
 #      on the phone and at the practice desk;
@@ -449,6 +450,17 @@ step "note editor: a journal entry from the dock"
 type_into_today -thock-open journal -thock-type "$token resumed"
 wait_for "the stamped entry in today's note" file_has "daily/$today.md" "** · $token resumed"
 wait_for "the entry at the practice desk" desk_has "$token resumed"
+
+step "note editor: typing into an empty task and a bare time on a desk template"
+# The desk's own template (council round 11): an empty task, a task that is
+# only a time, and an agent sub-section inside the planner.
+xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
+xcrun simctl launch "$udid" "$bundle" -thock-script "desk-template" >/dev/null
+wait_for "the desk template on the phone" file_has "daily/$today.md" "## From your agents"
+type_into_today -thock-tap-end "- [ ] " -thock-type "Call the bank $token"
+wait_for "the empty task's words at the practice desk" desk_lines "- [ ] 09:00 - 11:40 " "- [ ] Call the bank $token" "" "## From your agents"
+type_into_today -thock-tap-end "- [ ] 09:00 - 11:40" -thock-type "Deep work $token"
+wait_for "the bare time's words at the practice desk" desk_lines "- [ ] 09:00 - 11:40 Deep work $token" "- [ ] Call the bank $token"
 
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 step "passed"

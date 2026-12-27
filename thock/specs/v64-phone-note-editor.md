@@ -41,7 +41,7 @@ queued, so the desk ends with exactly the text the phone shows.
 ```
  TODAY · WEEK 52                                        ···
  Thursday, December 24  ⌄
- Inbox 2 ›   Backlog 4 ›   Reminders 1 overdue ›            <- chips, fade at the edge
+ ( Inbox 2 ) ( Backlog 4 ) ( Reminders 1 overdue )         <- pills, fade at the edge
 
  JOURNAL ─────────────────────────────────────────────
  Slept badly, but the morning walk fixed it 🌤️. …
@@ -61,18 +61,22 @@ queued, so the desk ends with exactly the text the phone shows.
   drawn larger (council round 4), centred on the title's first line, level with its chevron; the
   title's chevron stays at least 24 pt clear of the dots, so the two never read as one cluster
   (council rounds 7 and 8). On any day but today, and on the week, the chip row is the same
-  with an amber *Today* chip last, so something on screen always returns to today, the header
-  keeps its shape and the other chips keep their places (council rounds 5 and 6). *Today* has no
-  trailing chevron: it goes back, it opens no list. It leads with the Backlog's back chevron
-  (*‹ Today*), so it never reads as a status beside the counts (council round 7).
+  with a *Today* pill last, so something on screen always returns to today, the header
+  keeps its shape and the other pills keep their places (council rounds 5 and 6). *Today* is the
+  row's one filled pill: the amber word on the soft amber fill, no outline and no chevron, so the
+  way back reads as an action, never as a status beside the counts (council round 11).
   The note's title line and front matter are not in the editor and are never written.
 - Health, Energy, Inbox, Backlog and Reminders leave the middle of the note and become one row of
-  chips under the header of every day and of the week, each with its old destination. A chip is a name and one
-  count (*Inbox 2*, *Backlog 4* for Soon, *Reminders 1 overdue*), plain text with no border, so
-  the row is quieter than the note; VoiceOver hears the full wording. The row scrolls sideways and
-  fades at the trailing edge when it runs past it (council round 1). Each chip ends in a small dim
-  chevron, the one cue that it goes somewhere. Its words sit low in a target at least 44 pt tall,
-  which reaches up into the title's spacing and down about halfway to the first rule; the chips'
+  pills under the header of every day and of the week, each with its old destination. A pill is a
+  name and one count (*Inbox 2*, *Backlog 4* for Soon, *Reminders 1 overdue*) in its own capsule:
+  a 1 pt hairline in the rule colour, no fill, the name in the muted tone and the count in amber
+  (an overdue count in the warning colour), 12 pt inside each end and 8 pt between pills, so the
+  row is quieter than the note; VoiceOver hears the full wording. No chevrons: a trailing one read
+  as a path divider (*Inbox › Backlog › Reminders*), and the capsule already says it can be tapped
+  (council round 11). The first pill's outline starts at the note's text margin. The row scrolls
+  sideways and fades at the trailing edge when it runs past it (council round 1). Each pill sits
+  low in a target at least 44 pt tall, its words on the centre line the plain chips had, the
+  target reaching up into the title's spacing and down about halfway to the first rule; the
   targets touch, each reaching halfway to the next, so a near miss never lands in the note. What
   draws nothing above the note's first drawn line (the blank and the `___` under the title) takes
   no room, so the first rule is as far under the chips as a label is under its rule (council
@@ -257,7 +261,9 @@ when the cursor leaves a line, 1.5 s after the last keystroke, on keyboard dismi
 to the background (the existing `setLeaving` hook). Same text, nothing sent.
 
 1. Diff `base` and the new text by line (`CollectionDifference`), into hunks, sliding a pure
-   insertion so it starts after a non-blank line.
+   insertion so it starts after a non-blank line. A hunk that keeps the same words in the same
+   order (blank lines added, removed or moved across a line, two neighbouring hunks joined when
+   only blank lines sit between them) is blank-only and writes nothing.
 2. For each hunk, in order, try candidates from the narrowest to the widest:
    - one line for one line → `replace_line` under the deepest enclosing heading;
    - lines only inserted → `append` with `after:` the line above (V46's anchor), or plain
@@ -271,8 +277,17 @@ to the background (the existing `setLeaving` hook). Same text, nothing sent.
 3. **A candidate is taken only if `SyncCore.apply` on the running text gives exactly the expected
    text, and `effectPresent` holds afterwards** (so a rebase or a desk re-apply never duplicates
    it). The applier is the one both ends share through the fixtures, so the desk lands where the
-   phone shows. A hunk no candidate can express (an edit above the first heading of a note with no
-   title) is not saved and the editor says so.
+   phone shows. **Last resort (council round 11):** a candidate whose result has every line with
+   words in order but not every blank line. No write can address a blank line, so words typed onto
+   the blank line beside a section's closing rule (a desk template's empty `# Journal`, a blank,
+   `___`) land with that blank line kept; the words may also go straight under the line with words
+   above (the rule, which only the whole file's scope can name). The hunks below are then placed by
+   the first line with words after it. A hunk no candidate can express (an edit above the first
+   heading of a note with no title) is not saved and the editor says so, once per stuck change and
+   naming its line (*"First and second line" can't be saved from the phone yet.*): a change that
+   only moved because a line was typed above it is not said again, and one with no words (an empty
+   `- [ ] ` typed where the note already has one, which `effectPresent` cannot tell apart) loses
+   nothing and is not said.
 4. When the note was drawn from its template, `noteFromTemplate` goes first (unchanged).
 
 **D2. No new write kinds.** V33 §14 lets the phone "replace one section's line range after
@@ -398,7 +413,14 @@ only on a device with one), which replace the capture sheet's picture tiles (cou
   (lands between them at the practice desk). `-thock-tap-end` places the caret the way a tap
   does (the closest position to a point right of the line), then: return and a new task between
   two tasks; backspace through a task, its marker and into the line above; a list then prose after
-  return-return (a blank line between); prose under an ended planner list stays prose.
+  return-return (a blank line between); prose under an ended planner list stays prose. On a desk
+  template's shape (`-thock-script desk-template`: an empty task, a bare time, an agent
+  sub-section in the planner), words typed into the empty task and after the bare time reach the
+  practice desk (council round 11).
+- `NoteEditorTests` on the desk template's shape: words in the empty task, after the bare time, a
+  new last task, a tick, and words, an indented note or a task under each task line are each
+  written byte for byte; the first Journal paragraph above its rule lands with its words in order
+  and the next save writes nothing; a stuck change is told once and named.
 
 ## 12. Decisions
 

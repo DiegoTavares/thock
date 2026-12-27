@@ -533,6 +533,102 @@ final class NoteEditorTests: XCTestCase {
         NoteDiff.plan(base: base, current: current, make: make).writes.map(\.kind)
     }
 
+    /// A desk template's shape (council round 11): the title is the
+    /// Journal, which a rule closes while it is empty; the planner holds an
+    /// empty task, a task that is only a time, and an agent sub-section.
+    static let deskTemplate = """
+    # Journal
+
+    ___
+
+    # Day planner
+
+    - [ ] Stretch
+    - [ ] Read a psalm
+    - [ ] 09:00 - 11:40\u{20}
+    - [ ]\u{20}
+
+    ## From your agents
+
+    - agent · one line
+
+    """
+
+    func testEveryPlannerEditOnTheDeskTemplateIsWritten() {
+        let base = Self.deskTemplate
+        let edits = [
+            base.replacingOccurrences(of: "- [ ] \n\n", with: "- [ ] Call the bank\n\n"),
+            base.replacingOccurrences(of: "11:40 \n", with: "11:40 Deep work\n"),
+            base.replacingOccurrences(of: "- [ ] \n\n", with: "- [ ] \n- [ ] Call the bank\n\n"),
+            base.replacingOccurrences(of: "- [ ] Stretch", with: "- [x] Stretch"),
+        ] + ["- [ ] Stretch\n", "- [ ] Read a psalm\n", "- [ ] 09:00 - 11:40 \n", "- [ ] \n"].flatMap { task in
+            ["a few words\n", "  a note under it\n", "- [ ] another task\n"].map { base.replacingOccurrences(of: task, with: task + $0) }
+        }
+        for current in edits {
+            assertRoundTrip(base, current, kinds: plannedKinds(base, current))
+            XCTAssertFalse(plannedKinds(base, current).isEmpty)
+        }
+    }
+
+    /// Words typed onto the blank line beside the Journal's closing rule land
+    /// with the blank line kept: no write can remove a blank line. The next
+    /// save then has nothing left to write.
+    func testTheFirstJournalParagraphAboveItsRule() {
+        let base = Self.deskTemplate
+        let words = { (text: String) in TextFile(text).lines.map(\.text).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty } }
+        for current in [
+            base.replacingOccurrences(of: "# Journal\n\n___", with: "# Journal\nSlept well.\n___"),
+            base.replacingOccurrences(of: "# Journal\n\n___", with: "# Journal\n\nSlept well.\n___"),
+            base.replacingOccurrences(of: "___\n\n# Day", with: "___\nSlept well.\n# Day"),
+            base.replacingOccurrences(of: "# Journal\n\n___", with: "# Journal\nSlept well.\n___").replacingOccurrences(of: "- [ ] \n\n", with: "- [ ] Call the bank\n\n"),
+        ] {
+            let plan = NoteDiff.plan(base: base, current: current, make: make)
+            XCTAssertEqual(plan.refused, [])
+            let landed = plan.writes.reduce(base) { SyncCore.apply(existing: $0, write: $1).text }
+            XCTAssertEqual(landed, plan.text)
+            XCTAssertEqual(words(landed), words(current))
+            let again = NoteDiff.plan(base: plan.text, current: current, make: make)
+            XCTAssertEqual(again.writes, [])
+            XCTAssertEqual(again.refused, [])
+        }
+    }
+
+    /// Short notes of blank lines, words and empty tasks, edited into one
+    /// another: a slid hunk can start inside the one before it, which once
+    /// trapped while joining blank-line moves (council round 11). Whatever
+    /// is written lands as the plan says.
+    func testShortNotesPlanIntoOneAnother() {
+        let pieces = ["", "a", "b", "- [ ] ", "- [ ] a"]
+        var seed: UInt64 = 11
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            return Int((seed >> 33) % UInt64(bound))
+        }
+        func note() -> String {
+            "# Day\n\n## Plan\n\n" + (0..<next(7)).map { _ in pieces[next(pieces.count)] + "\n" }.joined() + "## After\n\nz\n"
+        }
+        for _ in 0..<800 {
+            let base = note()
+            let current = note()
+            let plan = NoteDiff.plan(base: base, current: current, make: make)
+            let landed = plan.writes.reduce(base) { SyncCore.apply(existing: $0, write: $1).text }
+            XCTAssertEqual(landed, plan.text, "\(base.debugDescription) -> \(current.debugDescription)")
+        }
+    }
+
+    func testAStuckChangeIsToldOnceAndNamed() {
+        let stuck = NoteDiff.Hunk(start: 2, old: ["First line", "", "Second line"], new: ["First and second line"])
+        let first = NoteDiff.news(refused: [stuck], told: [])
+        XCTAssertEqual(first.sentence, "\u{201C}First and second line\u{201D} can't be saved from the phone yet.")
+        var moved = stuck
+        moved.start = 5
+        XCTAssertNil(NoteDiff.news(refused: [moved], told: first.told).sentence, "a line typed above moves it, and it is not said again")
+        let other = NoteDiff.Hunk(start: 9, old: ["Gone"], new: [])
+        XCTAssertEqual(NoteDiff.news(refused: [moved, other], told: first.told).sentence, "Removing \u{201C}Gone\u{201D} can't be saved from the phone yet.")
+        XCTAssertNil(NoteDiff.news(refused: [NoteDiff.Hunk(start: 1, old: [], new: ["- [ ] "])], told: []).sentence, "an empty task loses nothing")
+        XCTAssertEqual(NoteDiff.news(refused: [NoteDiff.Hunk(start: 1, old: [], new: ["- [ ] 09:00 - 11:40"])], told: []).sentence, "\u{201C}09:00 - 11:40\u{201D} can't be saved from the phone yet.")
+    }
+
     func testBlankOnlyChangesWriteNothing() {
         let current = Self.note.replacingOccurrences(of: "- [ ] Read 20 pages\n", with: "- [ ] Read 20 pages\n\n")
         let plan = NoteDiff.plan(base: Self.note, current: current, make: make)

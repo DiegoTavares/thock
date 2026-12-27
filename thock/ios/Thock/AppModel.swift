@@ -1614,6 +1614,10 @@ final class AppModel {
                     turn.sources = session.map { [$0.config.dailyPath(today)] } ?? []
                     try? store?.finishAskTurn(turn)
                 }
+            case "desk-template":
+                // The desk's own daily template, as on the owner's notes:
+                // an empty task, a time with no words, an agent sub-section.
+                await templateAtTheDesk()
             case "health-routine":
                 // The desk turns the Health Routine on (V59 §6).
                 await healthAtTheDesk()
@@ -2073,6 +2077,21 @@ final class AppModel {
             guard sync else { return }
             await engine?.sync()
             show("The desk added a line to today")
+        } catch {
+            show("The practice desk didn't respond.")
+        }
+    }
+
+    /// The practice desk replaces today's note with a desk template's shape
+    /// (council round 11).
+    func templateAtTheDesk() async {
+        guard let world, let store else { return }
+        let path = store.config.dailyPath(.today())
+        do {
+            try await world.desk.edit { disk in
+                disk[path] = "# Journal\n\n___\n\n# Day planner\n\n- [ ] Stretch\n- [ ] Read a psalm\n- [ ] 09:00 - 11:40 \n- [ ] \n\n## From your agents\n\n- agent · one line\n"
+            }
+            await engine?.sync()
         } catch {
             show("The practice desk didn't respond.")
         }

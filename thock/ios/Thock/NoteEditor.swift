@@ -921,9 +921,9 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     private var arrivedInJournal = false
     /// Where the caret was before this change of selection.
     private var lastCaret: Int?
-    /// The unsavable changes last told about: a new one is always said, the
-    /// same ones aren't said again on every save.
-    private var refusedTold: [NoteDiff.Hunk] = []
+    /// The unsavable changes already told about, by their lines: a new one
+    /// is said, one that only moved is not said again.
+    private var refusedTold: Set<[String]> = []
     private var bar: NoteBar?
 
     init(note: NoteID, model: AppModel) {
@@ -1739,10 +1739,11 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
         do {
             let plan = try session.saveNote(note, base: base, text: current)
             base = session.noteText(note) ?? plan.text
-            if !plan.refused.isEmpty, plan.refused != refusedTold {
-                model.show("Part of this can't be saved from the phone yet.", action: "")
+            let news = NoteDiff.news(refused: plan.refused, told: refusedTold)
+            if let sentence = news.sentence {
+                model.show(sentence, action: "")
             }
-            refusedTold = plan.refused
+            refusedTold = news.told
         } catch VaultSessionError.readOnly {
             model.show("This phone is read-only until Thock Plus is renewed.", action: "")
         } catch {
@@ -2085,10 +2086,13 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
     #if DEBUG
     /// A tap 30 points to the right of a line's last word, placed the way
     /// UIKit places a tap's caret (its closest position to the point).
+    /// A line that is exactly the prefix wins, so an empty task (`- [ ] `)
+    /// can be reached past the tasks it prefixes.
     func tap(rightOfLineStartingWith prefix: String) {
         let ranges = textView.lineRanges
         let string = textView.textStorage.string as NSString
-        guard let index = ranges.firstIndex(where: { string.substring(with: $0).hasPrefix(prefix) }), ranges[index].length > 0 else { return }
+        let exact = ranges.firstIndex { string.substring(with: $0) == prefix }
+        guard let index = exact ?? ranges.firstIndex(where: { string.substring(with: $0).hasPrefix(prefix) }), ranges[index].length > 0 else { return }
         textView.layoutIfNeeded()
         let last = NSRange(location: NSMaxRange(ranges[index]) - 1, length: 1)
         let glyphs = textView.layout.glyphRange(forCharacterRange: last, actualCharacterRange: nil)

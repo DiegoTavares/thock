@@ -20,7 +20,8 @@ public enum NoteDiff {
         /// Hunks no write could express exactly. Their lines stay in the
         /// editor and are tried again on the next save.
         public var refused: [Hunk]
-        /// Changes to blank lines only, which are not worth a write.
+        /// Changes to blank lines only (the same words in the same order),
+        /// which are not worth a write.
         public var blankOnly = 0
     }
 
@@ -30,24 +31,105 @@ public enum NoteDiff {
         let new = TextFile(current).lines.map(\.text)
         var plan = Plan(writes: [], text: base, refused: [])
         var offset = 0
-        for hunk in hunks(base: file.lines.map(\.text), current: new) {
-            if (hunk.old + hunk.new).allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
+        for hunk in joiningBlankMoves(hunks(base: file.lines.map(\.text), current: new), in: file.lines.map(\.text)) {
+            if hunk.old.filter({ !isBlank($0) }) == hunk.new.filter({ !isBlank($0) }) {
                 plan.blankOnly += 1
                 continue
             }
             let at = hunk.start + offset
             var expected = file.lines.map(\.text)
+            guard at >= 0, at + hunk.old.count <= expected.count, Array(expected[at..<(at + hunk.old.count)]) == hunk.old else {
+                plan.refused.append(hunk)
+                continue
+            }
             expected.replaceSubrange(at..<(at + hunk.old.count), with: hunk.new)
-            if let (writes, result) = express(Hunk(start: at, old: hunk.old, new: hunk.new), in: file, expected: expected, make: make) {
+            let placed = Hunk(start: at, old: hunk.old, new: hunk.new)
+            if let (writes, result) = express(placed, in: file, expected: expected, make: make) {
                 plan.writes += writes
                 file = result
                 offset += hunk.new.count - hunk.old.count
+            } else if let (writes, result) = expressLoosely(placed, in: file, expected: expected, make: make) {
+                plan.writes += writes
+                // The blank lines around the words differ from `expected`, so
+                // the hunks below are placed by the first line with words
+                // after this one, wherever the write left it.
+                let lines = result.lines.map(\.text)
+                let after = (at + hunk.new.count..<expected.count).first { !isBlank(expected[$0]) } ?? expected.count
+                let words = expected[..<after].filter { !isBlank($0) }.count
+                let landed = lines.indices.filter { !isBlank(lines[$0]) }.dropFirst(words).first ?? lines.count
+                offset += hunk.new.count - hunk.old.count + landed - after
+                file = result
             } else {
                 plan.refused.append(hunk)
             }
         }
         plan.text = file.text
         return plan
+    }
+
+    /// Two hunks with only blank lines between them that together keep the
+    /// same words are one blank-line move: a line with words taken out and
+    /// put back across a blank line (`A, ""` against `"", A`) is not a
+    /// removal and an insertion.
+    static func joiningBlankMoves(_ hunks: [Hunk], in base: [String]) -> [Hunk] {
+        var joined: [Hunk] = []
+        for hunk in hunks {
+            // A slid hunk can start inside the one before it; those stay apart.
+            if let last = joined.last, last.start + last.old.count <= hunk.start {
+                let gap = Array(base[(last.start + last.old.count)..<hunk.start])
+                let both = Hunk(start: last.start, old: last.old + gap + hunk.old, new: last.new + gap + hunk.new)
+                if gap.allSatisfy(isBlank), both.old.filter({ !isBlank($0) }) == both.new.filter({ !isBlank($0) }) {
+                    joined[joined.count - 1] = both
+                    continue
+                }
+            }
+            joined.append(hunk)
+        }
+        return joined
+    }
+
+    static func isBlank(_ line: String) -> Bool {
+        line.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    // MARK: Telling
+
+    /// What to tell the person about the hunks a save refused, once per stuck
+    /// change: `told` holds the changes already said, keyed by their lines,
+    /// so one that only moved (a line typed above it) is not said again
+    /// (council round 11). A change with no words (an empty task) loses
+    /// nothing and is not said.
+    public static func news(refused: [Hunk], told: Set<[String]>) -> (sentence: String?, told: Set<[String]>) {
+        let keys = refused.map { $0.old + ["\u{0}"] + $0.new }
+        let fresh = zip(refused, keys).filter { !told.contains($0.1) }.compactMap { hunk, _ in sentence(for: hunk) }
+        return (fresh.first, Set(keys))
+    }
+
+    static func sentence(for hunk: Hunk) -> String? {
+        // A task that is only a time (`- [ ] 09:00 - 11:40`) has no line
+        // identity but is still something the person wrote.
+        func shown(_ line: String) -> String? {
+            let identity = SyncCore.lineIdentity(line)
+            if !identity.isEmpty { return identity }
+            var rest = SyncCore.strippingListMarker(line.trimmingCharacters(in: .whitespaces)[...])
+            for checkbox in ["[ ] ", "[x] ", "[X] "] where rest.hasPrefix(checkbox) {
+                rest = rest.dropFirst(checkbox.count)
+            }
+            return TimePrefix.parse(rest).map(\.raw)
+        }
+        func words(_ lines: [String]) -> String? {
+            lines.lazy.compactMap(shown).first
+        }
+        func quoted(_ text: String) -> String {
+            "\u{201C}" + (text.count > 32 ? text.prefix(31).trimmingCharacters(in: .whitespaces) + "\u{2026}" : text) + "\u{201D}"
+        }
+        if let added = words(hunk.new) {
+            return quoted(added) + " can't be saved from the phone yet."
+        }
+        if let removed = words(hunk.old) {
+            return "Removing " + quoted(removed) + " can't be saved from the phone yet."
+        }
+        return nil
     }
 
     // MARK: Hunks
@@ -131,6 +213,38 @@ public enum NoteDiff {
         return nil
     }
 
+    /// The last resort: writes whose result has every line the person sees
+    /// in order but not every blank line between them. A blank line is not
+    /// addressable, so words typed onto the blank line beside a section's
+    /// closing rule (`# Journal`, a blank, `___`) can only land with the blank
+    /// line kept (council round 11). The editor's next save sees a
+    /// blank-only difference and writes nothing.
+    static func expressLoosely(_ hunk: Hunk, in file: TextFile, expected: [String], make: (WriteKind) -> WriteDocument) -> ([WriteDocument], TextFile)? {
+        var words = Array(hunk.new.drop(while: isBlank))
+        while let last = words.last, isBlank(last) { words.removeLast() }
+        guard !words.isEmpty else { return nil }
+        var candidates = [Hunk(start: hunk.start, old: hunk.old, new: words)]
+        if hunk.old.allSatisfy(isBlank) {
+            // The blank lines stay; the words go in on either side of them,
+            // or straight under the line with words above (a closing rule,
+            // which only the whole file's scope can name).
+            var under = hunk.start
+            while under > 0, isBlank(file.lines[under - 1].text) { under -= 1 }
+            candidates += [hunk.start, hunk.start + hunk.old.count, under].map { Hunk(start: $0, old: [], new: words) }
+        }
+        for candidate in candidates {
+            let scopes = self.scopes(above: candidate.start, in: file)
+            for scope in scopes {
+                for strategy in fineStrategies(candidate) {
+                    if let found = run(strategy, hunk: candidate, scope: scope, file: file, expected: expected, loose: true, make: make) {
+                        return found
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
     /// The heading the hunk sits under, then each heading that contains it,
     /// then the whole file (`nil`).
     static func scopes(above line: Int, in file: TextFile) -> [HeadingLine?] {
@@ -181,7 +295,7 @@ public enum NoteDiff {
         return [(0..<new).map(Step.replace) + Array(repeating: .remove, count: old - new), removeThenInsert]
     }
 
-    static func run(_ steps: [Step], hunk: Hunk, scope: HeadingLine?, file: TextFile, expected: [String], make: (WriteKind) -> WriteDocument) -> ([WriteDocument], TextFile)? {
+    static func run(_ steps: [Step], hunk: Hunk, scope: HeadingLine?, file: TextFile, expected: [String], loose: Bool = false, make: (WriteKind) -> WriteDocument) -> ([WriteDocument], TextFile)? {
         var text = file
         var writes: [WriteDocument] = []
         let start = hunk.start
@@ -234,7 +348,11 @@ public enum NoteDiff {
             text = TextFile(applied.text)
             writes.append(write)
         }
-        guard text.lines.map(\.text) == expected else { return nil }
+        if loose {
+            guard text.lines.map(\.text).filter({ !isBlank($0) }) == expected.filter({ !isBlank($0) }) else { return nil }
+        } else {
+            guard text.lines.map(\.text) == expected else { return nil }
+        }
         return (writes, text)
     }
 

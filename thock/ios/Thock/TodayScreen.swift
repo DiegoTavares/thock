@@ -569,10 +569,10 @@ struct DayStrip: View {
     }
 }
 
-/// The places that are not the note, in one row under every note's title
-/// (V64 §3): a name and one count each, quiet beside the note. Away from
-/// today, the way back ends the row. The row fades at the edge when it
-/// runs past it.
+/// The places that are not the note, in one row of outlined pills under
+/// every note's title (V64 §3): a name and one count each, quiet beside the
+/// note. Away from today, the way back ends the row, the one filled pill.
+/// The row fades at the edge when it runs past it.
 struct TodayChips: View {
     @Environment(AppModel.self) private var model
     var showsToday = false
@@ -581,7 +581,7 @@ struct TodayChips: View {
         let _ = model.revision
         ScrollView(.horizontal, showsIndicators: false) {
             // No spacing: each target reaches halfway to the next, so a tap
-            // between two words lands on one of them (council round 5).
+            // between two pills lands on one of them (council round 5).
             HStack(spacing: 0) {
                 if let offer = model.session?.checkInOffer() {
                     let value = offer.kind == .tonight ? "tonight" : "yesterday"
@@ -619,16 +619,17 @@ struct TodayChips: View {
                      spoken: overdue > 0 || due > 0 ? [overdue > 0 ? "\(overdue) overdue" : nil, due > 0 ? "\(due) today" : nil].compactMap { $0 }.joined(separator: ", ") : "nothing due") {
                     model.openReminders()
                 }
-                // Last, so the other chips keep their places on every note.
-                // It goes back, so it leads with the Backlog's back chevron
-                // and opens no list (council rounds 6 and 7).
+                // Last, so the other pills keep their places on every note.
+                // The way back is an action, so it is the filled one
+                // (council round 11).
                 if showsToday {
-                    Chip(title: "Today", value: nil, tone: Theme.amber, titleTone: Theme.amber, spoken: nil, opensList: false, goesBack: true) {
+                    Chip(title: "Today", value: nil, tone: Theme.amber, spoken: nil, filled: true) {
                         model.go(to: .today())
                     }
                 }
             }
-            .padding(.horizontal, 13)
+            // The first pill's outline starts at the note's text margin.
+            .padding(.horizontal, 22 - Chip.reach)
         }
         .mask {
             HStack(spacing: 0) {
@@ -662,45 +663,39 @@ struct Chip: View {
     var title: String
     var value: String?
     var tone: Color
-    /// Amber for the one chip that is an action, the way back to today.
-    var titleTone: Color = Theme.muted
     /// What VoiceOver says after the title, when the count alone is terse.
     var spoken: String?
-    /// The chevron, for a chip that opens a list; the way back has none.
-    var opensList = true
-    /// A leading back chevron, so the way back never reads as a status.
-    var goesBack = false
+    /// The one pill that is an action, the way back to today: amber on the
+    /// soft amber fill, with no outline.
+    var filled = false
     var action: () -> Void
+
+    /// How far a target reaches past its pill on each side: half the gap
+    /// between two pills.
+    static let reach: CGFloat = 4
 
     var body: some View {
         Button(action: action) {
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                if goesBack {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(titleTone)
-                        .padding(.trailing, -1)
-                }
                 Text(title)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(titleTone)
+                    .foregroundStyle(filled ? Theme.amber : Theme.muted)
                 if let value {
                     Text(value)
                         .font(.system(size: 14, weight: .semibold).monospacedDigit())
                         .foregroundStyle(tone)
                 }
-                // The one cue that it goes somewhere, still plain text.
-                if opensList {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.dim)
-                }
             }
-            .padding(.horizontal, 9)
-            // The words sit low in the target, which reaches up into the
-            // title's spacing and down about halfway to the first rule, so a
-            // near miss does not land in the note (council round 5).
-            .padding(.bottom, 10)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(filled ? Theme.amberSoft : .clear, in: Capsule())
+            .overlay(Capsule().strokeBorder(filled ? .clear : Theme.rule, lineWidth: 1))
+            .padding(.horizontal, Self.reach)
+            // The pill sits low in its 44 pt target, which reaches up into
+            // the title's spacing and down about halfway to the first rule,
+            // so a near miss does not land in the note (council round 5).
+            // The words keep the centre line the plain chips had.
+            .padding(.bottom, 4)
             .frame(height: 50, alignment: .bottom)
             .contentShape(Rectangle())
         }
