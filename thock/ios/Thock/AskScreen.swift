@@ -26,7 +26,7 @@ struct AskScreen: View {
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(leading: "", title: "Ask", trailing: "Done", onLeading: {}, onTrailing: { dismiss() })
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 22)
                 .padding(.bottom, 12)
 
             ScrollViewReader { proxy in
@@ -46,7 +46,7 @@ struct AskScreen: View {
                         Color.clear.frame(height: 1).id("end")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, 22)
                     .padding(.bottom, 16)
                 }
                 .scrollDismissesKeyboard(.interactively)

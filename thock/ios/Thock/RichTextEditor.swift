@@ -271,7 +271,10 @@ final class EditorTextView: UITextView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let indent: CGFloat = markers.trailingKind.isList ? EditorStyle.markerWidth : 0
+        // The caret sits on the text's first point; the placeholder starts
+        // just past it, so the caret never covers its first letter (council
+        // round 7).
+        let indent: CGFloat = (markers.trailingKind.isList ? EditorStyle.markerWidth : 0) + 3
         let width = bounds.width - indent
         let size = placeholder.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
         placeholder.frame = CGRect(x: indent, y: textContainerInset.top, width: width, height: size.height)
@@ -432,6 +435,9 @@ struct RichTextEditor: UIViewRepresentable {
     var cursor: Int?
     var suggestions: (String) -> [String] = { _ in [] }
     var onChange: ([Block]) -> Void = { _ in }
+    /// The bar's picture buttons, shown only when set.
+    var onPhoto: (() -> Void)?
+    var onCamera: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -488,6 +494,8 @@ struct RichTextEditor: UIViewRepresentable {
             view.invalidateIntrinsicContentSize()
             updateSuggestions(view)
             parent.onChange(view.blocks)
+            // The undo group closes at the end of this turn of the run loop.
+            DispatchQueue.main.async { [weak self] in self?.bar?.refresh() }
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -499,6 +507,12 @@ struct RichTextEditor: UIViewRepresentable {
             var inline = view.inlineAtCursor
             // A link ends where its text ends; typing after it is plain.
             inline.link = nil
+            // A new last paragraph has no character of its own yet; what
+            // UIKit carried over is the previous line's newline, which after
+            // a heading is in the heading's bold face.
+            if view.isInTrailingEmptyParagraph {
+                inline = EditorInline()
+            }
             if paragraph.length > 0, view.selectedRange.location == paragraph.location {
                 let string = view.textStorage.string as NSString
                 let first = string.substring(with: NSRange(location: paragraph.location, length: 1))
@@ -639,21 +653,147 @@ extension EditorInline {
     }
 }
 
-/// The bar above the keyboard: bold, italic, list, task, link. Heading and
-/// quote hide behind a long press, because a capture rarely needs them.
+/// Every action a keyboard bar can offer, with its one glyph and name.
+enum BarAction: CaseIterable {
+    case task, list, style, time, link, outdent, indent, photo, camera, undo, hide
+
+    var symbol: String {
+        switch self {
+        case .task: "checkmark.square"
+        case .list: "list.bullet"
+        case .style: "textformat"
+        case .time: "clock"
+        case .link: "link"
+        // Arrows to the line's edge: the list-with-triangle glyphs read as a
+        // playlist at the bar's size (council round 8).
+        case .outdent: "arrow.left.to.line"
+        case .indent: "arrow.right.to.line"
+        case .photo: "photo"
+        case .camera: "camera"
+        case .undo: "arrow.uturn.backward"
+        case .hide: "keyboard.chevron.compact.down"
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .task: "Task"
+        case .list: "List"
+        case .style: "Text style"
+        case .time: "Time"
+        case .link: "Link to a note"
+        case .outdent: "Outdent"
+        case .indent: "Indent"
+        case .photo: "Add a picture from your photos"
+        case .camera: "Take a picture"
+        case .undo: "Undo"
+        case .hide: "Hide keyboard"
+        }
+    }
+}
+
+/// The look both keyboard bars share, the note's and the capture's: 44 pt
+/// icon buttons in rounded groups, with the same glyph for the same action.
+enum BarStyle {
+    static let height: CGFloat = 56
+    /// The gap between groups, the same in both bars.
+    static let groupSpacing: CGFloat = 8
+
+    /// The one bar both editors draw (council round 2): writing marks, the
+    /// line's time and links, its depth, pictures; Undo and the dismissal
+    /// apart on the right. An editor leaves out only what can't apply there.
+    static let leadingGroups: [[BarAction]] = [[.task, .list, .style], [.time, .link], [.outdent, .indent], [.photo, .camera]]
+    static let trailingGroups: [[BarAction]] = [[.undo], [.hide]]
+
+    /// Fills `stack` with the bar's groups, from the buttons an editor has.
+    /// Returns each action's group, so one that stops applying can hide.
+    @discardableResult
+    static func fill(_ stack: UIStackView, with buttons: [BarAction: UIView]) -> [BarAction: UIView] {
+        var groups: [BarAction: UIView] = [:]
+        func build(_ definition: [[BarAction]]) -> [UIView] {
+            definition.compactMap { actions in
+                let present = actions.compactMap { buttons[$0] }
+                guard !present.isEmpty else { return nil }
+                let view = group(present)
+                for action in actions where buttons[action] != nil { groups[action] = view }
+                return view
+            }
+        }
+        fill(stack, leading: build(leadingGroups), trailing: build(trailingGroups))
+        return groups
+    }
+
+    static func image(_ symbol: String) -> UIImage? {
+        UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 16, weight: .medium))
+    }
+
+    static func button(_ action: BarAction, handler: @escaping () -> Void) -> MenuButton {
+        button(action.symbol, label: action.label, action: handler)
+    }
+
+    static func button(_ symbol: String, label: String, action: @escaping () -> Void) -> MenuButton {
+        var configuration = UIButton.Configuration.plain()
+        configuration.image = image(symbol)
+        configuration.contentInsets = .zero
+        configuration.background.cornerRadius = 10
+        configuration.baseForegroundColor = Theme.mutedUI
+        let button = MenuButton(configuration: configuration, primaryAction: UIAction { _ in action() })
+        button.accessibilityLabel = label
+        button.translatesAutoresizingMaskIntoConstraints = false
+        let width = button.widthAnchor.constraint(equalToConstant: 44)
+        width.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            width,
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            button.heightAnchor.constraint(equalToConstant: 44),
+        ])
+        return button
+    }
+
+    static func group(_ buttons: [UIView]) -> UIStackView {
+        let group = UIStackView(arrangedSubviews: buttons)
+        group.axis = .horizontal
+        group.spacing = 0
+        group.backgroundColor = Theme.sunkenUI
+        group.layer.cornerRadius = 10
+        group.setContentHuggingPriority(.required, for: .horizontal)
+        return group
+    }
+
+    /// What lights a button that describes the text at the cursor.
+    static func setOn(_ button: UIButton, _ on: Bool) {
+        button.configuration?.background.backgroundColor = on ? Theme.amberSoftUI : .clear
+        button.configuration?.baseForegroundColor = on ? Theme.amberUI : Theme.mutedUI
+        button.accessibilityTraits = on ? [.button, .selected] : .button
+    }
+
+    /// The groups from the leading edge, then the trailing ones pushed right.
+    static func fill(_ stack: UIStackView, leading: [UIView], trailing: [UIView]) {
+        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        leading.forEach { stack.addArrangedSubview($0) }
+        let spacer = UIView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        spacer.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        stack.addArrangedSubview(spacer)
+        trailing.forEach { stack.addArrangedSubview($0) }
+    }
+}
+
+/// The bar above the keyboard, the note bar's own definition (`BarStyle`):
+/// task and list, the text style menu (heading, quote, bold, italic), link,
+/// pictures where the editor takes them, Undo and Hide keyboard.
 final class FormatBar: UIInputView {
     private weak var textView: EditorTextView?
     private weak var coordinator: RichTextEditor.Coordinator?
     private let stack = UIStackView()
     private let scroll = UIScrollView()
     private let chips = UIStackView()
-    private var showingMore = false
-    private var buttons: [String: UIButton] = [:]
+    private var buttons: [BarAction: MenuButton] = [:]
 
     init(textView: EditorTextView, coordinator: RichTextEditor.Coordinator) {
         self.textView = textView
         self.coordinator = coordinator
-        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 50), inputViewStyle: .keyboard)
+        super.init(frame: CGRect(x: 0, y: 0, width: 320, height: BarStyle.height), inputViewStyle: .keyboard)
         allowsSelfSizing = false
         backgroundColor = Theme.surfaceUI
 
@@ -663,8 +803,8 @@ final class FormatBar: UIInputView {
         addSubview(rule)
 
         stack.axis = .horizontal
-        stack.distribution = .fillEqually
-        stack.spacing = 6
+        stack.alignment = .center
+        stack.spacing = BarStyle.groupSpacing
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
@@ -682,10 +822,9 @@ final class FormatBar: UIInputView {
             rule.leadingAnchor.constraint(equalTo: leadingAnchor),
             rule.trailingAnchor.constraint(equalTo: trailingAnchor),
             rule.heightAnchor.constraint(equalToConstant: 1),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
-            stack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             scroll.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             scroll.topAnchor.constraint(equalTo: topAnchor, constant: 8),
@@ -696,8 +835,7 @@ final class FormatBar: UIInputView {
             chips.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
             chips.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
-        addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(longPressed(_:))))
-        rebuild()
+        build()
     }
 
     @available(*, unavailable)
@@ -705,40 +843,36 @@ final class FormatBar: UIInputView {
         fatalError("init(coder:) is not used")
     }
 
-    private func button(_ title: String, font: UIFont, label: String, action: @escaping () -> Void) -> UIButton {
-        var configuration = UIButton.Configuration.plain()
-        configuration.attributedTitle = AttributedString(title, attributes: AttributeContainer([.font: font]))
-        configuration.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10)
-        configuration.background.backgroundColor = Theme.sunkenUI
-        configuration.background.cornerRadius = 9
-        configuration.baseForegroundColor = Theme.mutedUI
-        let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
-            action()
+    private func button(_ action: BarAction, handler: @escaping () -> Void) -> MenuButton {
+        let button = BarStyle.button(action) { [weak self] in
+            handler()
             self?.refresh()
-        })
-        button.accessibilityLabel = label
-        buttons[label] = button
+        }
+        buttons[action] = button
         return button
     }
 
-    private func rebuild() {
-        stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+    /// Time and depth don't apply to a capture: it has no planner and no
+    /// nesting. Pictures only where the editor takes them.
+    private func build() {
         buttons = [:]
-        let regular = UIFont.systemFont(ofSize: 15, weight: .medium)
-        if showingMore {
-            stack.addArrangedSubview(button("Heading", font: Theme.serifUI(16, weight: 600), label: "Heading") { [weak self] in self?.toggleKind(.heading) })
-            stack.addArrangedSubview(button("Quote", font: regular, label: "Quote") { [weak self] in self?.toggleKind(.quote) })
-            stack.addArrangedSubview(button("Back", font: regular, label: "Back to formatting") { [weak self] in
-                self?.showingMore = false
-                self?.rebuild()
-            })
-        } else {
-            stack.addArrangedSubview(button("B", font: .systemFont(ofSize: 16, weight: .bold), label: "Bold") { [weak self] in self?.textView?.toggle(\.bold) })
-            stack.addArrangedSubview(button("I", font: .italicSystemFont(ofSize: 16), label: "Italic") { [weak self] in self?.textView?.toggle(\.italic) })
-            stack.addArrangedSubview(button("• List", font: regular, label: "List") { [weak self] in self?.toggleKind(.bullet) })
-            stack.addArrangedSubview(button("☐ Task", font: regular, label: "Task") { [weak self] in self?.toggleKind(.task) })
-            stack.addArrangedSubview(button("[[ Link", font: regular, label: "Link to a note") { [weak self] in self?.startLink() })
+        button(.task) { [weak self] in self?.toggleKind(.task) }
+        button(.list) { [weak self] in self?.toggleKind(.bullet) }
+        button(.style) {}.showsMenuAsPrimaryAction = true
+        button(.link) { [weak self] in self?.startLink() }
+        if let onPhoto = coordinator?.parent.onPhoto {
+            button(.photo) { onPhoto() }
         }
+        if let onCamera = coordinator?.parent.onCamera, UIImagePickerController.isSourceTypeAvailable(.camera) {
+            button(.camera) { onCamera() }
+        }
+        button(.undo) { [weak self] in
+            guard let textView = self?.textView else { return }
+            textView.undoManager?.undo()
+            self?.coordinator?.textViewDidChange(textView)
+        }
+        button(.hide) { [weak self] in self?.textView?.resignFirstResponder() }
+        BarStyle.fill(stack, with: buttons)
         refresh()
     }
 
@@ -755,28 +889,38 @@ final class FormatBar: UIInputView {
         textView.insertText("[[")
     }
 
-    @objc private func longPressed(_ recognizer: UILongPressGestureRecognizer) {
-        guard recognizer.state == .began, scroll.isHidden else { return }
-        showingMore.toggle()
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        rebuild()
-    }
-
-    /// Lights the buttons that describe the text at the cursor.
+    /// Lights the buttons that describe the text at the cursor, and sets
+    /// the text style menu's ticks.
     func refresh() {
         guard let textView else { return }
         let inline = textView.inlineAtCursor
         let kind = textView.kindAtCursor
-        let active: [String: Bool] = [
-            "Bold": inline.bold, "Italic": inline.italic, "List": kind == .bullet,
-            "Task": kind == .task || kind == .taskDone, "Heading": kind == .heading, "Quote": kind == .quote,
+        let active: [BarAction: Bool] = [
+            .list: kind == .bullet, .task: kind == .task || kind == .taskDone,
+            .style: kind == .heading || kind == .quote || inline.bold || inline.italic,
         ]
-        for (label, button) in buttons {
-            let on = active[label] ?? false
-            button.configuration?.background.backgroundColor = on ? Theme.amberSoftUI : Theme.sunkenUI
-            button.configuration?.baseForegroundColor = on ? Theme.amberUI : Theme.mutedUI
-            button.accessibilityTraits = on ? [.button, .selected] : .button
+        for (action, button) in buttons {
+            BarStyle.setOn(button, active[action] ?? false)
         }
+        buttons[.undo]?.isEnabled = textView.undoManager?.canUndo ?? false
+        buttons[.style]?.menu = UIMenu(children: [
+            UIAction(title: "Heading", image: UIImage(systemName: "textformat.size.larger"), state: kind == .heading ? .on : .off) { [weak self] _ in
+                self?.toggleKind(.heading)
+                self?.refresh()
+            },
+            UIAction(title: "Quote", image: UIImage(systemName: "text.quote"), state: kind == .quote ? .on : .off) { [weak self] _ in
+                self?.toggleKind(.quote)
+                self?.refresh()
+            },
+            UIAction(title: "Bold", image: UIImage(systemName: "bold"), state: inline.bold ? .on : .off) { [weak self] _ in
+                self?.textView?.toggle(\.bold)
+                self?.refresh()
+            },
+            UIAction(title: "Italic", image: UIImage(systemName: "italic"), state: inline.italic ? .on : .off) { [weak self] _ in
+                self?.textView?.toggle(\.italic)
+                self?.refresh()
+            },
+        ])
     }
 
     /// While a `[[` is open the bar offers note names instead of formatting.

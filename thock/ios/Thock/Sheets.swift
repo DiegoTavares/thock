@@ -48,7 +48,7 @@ struct ReceiptsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var editing: InboxEdit?
 
-    private static let rowInsets = EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
+    private static let rowInsets = EdgeInsets(top: 0, leading: 22, bottom: 0, trailing: 22)
 
     var body: some View {
         let _ = model.revision
@@ -58,20 +58,10 @@ struct ReceiptsScreen: View {
         let mine = Set(receipts.compactMap(\.record.inboxPath))
         let others = (model.store?.waitingInboxNotes() ?? []).filter { !mine.contains($0.path) && !model.isBeingTriaged($0.path) }
         VStack(alignment: .leading, spacing: 0) {
-            SheetHeader(leading: "", title: "", trailing: "Done", onLeading: {}, onTrailing: { dismiss() })
-                .padding(.horizontal, 20)
+            // The sheets' one header, as the capture's (council round 3).
+            SheetHeader(leading: "", title: "Inbox", trailing: "Done", onLeading: {}, onTrailing: { dismiss() })
+                .padding(.horizontal, 22)
                 .padding(.bottom, 4)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("INBOX")
-                    .font(Theme.label())
-                    .tracking(0.9)
-                    .foregroundStyle(Theme.dim)
-                Text("Waiting for the desk")
-                    .font(Theme.serif(28, style: .title1))
-                    .foregroundStyle(Theme.ink)
-            }
-            .padding(.horizontal, 20)
-            .padding(.bottom, 14)
             List {
                 if receipts.isEmpty, others.isEmpty {
                     Text("Nothing in the inbox. The field at the bottom of today is the fastest way in.")
@@ -82,19 +72,34 @@ struct ReceiptsScreen: View {
                         .listRowSeparator(.hidden)
                         .listRowInsets(Self.rowInsets)
                 }
-                ForEach(receipts, id: \.record.id) { receipt in
-                    let waiting = receipt.state == .waiting ? receipt.record.inboxPath : nil
-                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), dot: dot(for: receipt.state), muted: receipt.state == .gone,
-                               onEdit: waiting.flatMap(edit(_:)))
-                        .modifier(InboxGestures(path: waiting, enabled: !model.isReadOnly, onEdit: waiting.flatMap(edit(_:))))
+                // What still waits for the desk, then what it has dealt with.
+                let waiting = receipts.filter { $0.state == .waiting }
+                let done = receipts.filter { $0.state != .waiting }
+                if !waiting.isEmpty || !others.isEmpty {
+                    groupLabel("Waiting")
+                }
+                ForEach(waiting, id: \.record.id) { receipt in
+                    let path = receipt.record.inboxPath
+                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state),
+                               onEdit: path.flatMap(edit(_:)))
+                        .modifier(InboxGestures(path: path, enabled: !model.isReadOnly, onEdit: path.flatMap(edit(_:))))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .listRowInsets(Self.rowInsets)
                 }
                 ForEach(others, id: \.path) { note in
-                    ReceiptRow(title: note.title, detail: Text(sourceName(note.source) + " · ") + Text("waiting for the desk").foregroundStyle(Theme.muted), dot: Theme.dim, muted: false,
+                    ReceiptRow(title: note.title, detail: Text(sourceName(note.source)),
                                onEdit: edit(note.path))
                         .modifier(InboxGestures(path: note.path, enabled: !model.isReadOnly, onEdit: edit(note.path)))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(Self.rowInsets)
+                }
+                if !done.isEmpty {
+                    groupLabel("Filed")
+                }
+                ForEach(done, id: \.record.id) { receipt in
+                    ReceiptRow(title: receipt.record.title, detail: detail(for: receipt.record, state: receipt.state), onEdit: nil)
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                         .listRowInsets(Self.rowInsets)
@@ -121,11 +126,25 @@ struct ReceiptsScreen: View {
         return { editing = InboxEdit(path: path, text: text) }
     }
 
-    private func dot(for state: ReceiptState) -> Color {
-        switch state {
-        case .filed, .addedToToday, .addedToBacklog, .addedToReminders, .archived: return Theme.good
-        default: return Theme.dim
+    /// A section label under a hairline, with no rules between its rows: the
+    /// note's and the Backlog's pattern (council round 4).
+    private func groupLabel(_ title: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Hairline()
+                .padding(.top, 10)
+            // The note's section label itself (council round 5).
+            Text(title.uppercased())
+                .font(Font(NoteStyle.label()))
+                .tracking(1.1)
+                .foregroundStyle(Theme.muted)
+                // More room above the label than below it, as in the note
+                // (council round 6).
+                .padding(.top, 20)
+                .accessibilityAddTraits(.isHeader)
         }
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
+            .listRowInsets(Self.rowInsets)
     }
 
     private func sourceName(_ source: String?) -> String {
@@ -154,20 +173,19 @@ struct ReceiptsScreen: View {
 
     private func detail(for record: CaptureRecord, state: ReceiptState) -> Text {
         let kind = record.kind == .link ? "Link" : "Idea"
-        let emphasis = Theme.muted
         switch state {
         case .waiting:
-            return Text("\(kind) · \(when(record.madeAt)) · ") + Text("waiting for the desk").foregroundStyle(emphasis)
+            return Text("\(kind) · \(when(record.madeAt))")
         case .filed(let destination, let day):
-            return Text("Filed · ") + Text(destination).foregroundStyle(emphasis) + Text(when(day))
+            return Text(destination + when(day))
         case .discarded(let day):
             return Text("Discarded at the desk" + when(day))
         case .addedToToday:
-            return Text("\(kind) · \(when(record.madeAt)) · ") + Text("added to Today").foregroundStyle(emphasis)
+            return Text("\(kind) · \(when(record.madeAt)) · added to Today")
         case .addedToBacklog:
-            return Text("\(kind) · \(when(record.madeAt)) · ") + Text("added to Backlog · Soon").foregroundStyle(emphasis)
+            return Text("\(kind) · \(when(record.madeAt)) · added to Backlog · Soon")
         case .addedToReminders:
-            return Text("Reminder · \(when(record.madeAt)) · ") + Text("waits in Reminders").foregroundStyle(emphasis)
+            return Text("Reminder · \(when(record.madeAt)) · waits in Reminders")
         case .archived(let day):
             return Text("Archived" + when(day))
         case .gone:
@@ -179,22 +197,19 @@ struct ReceiptsScreen: View {
 struct ReceiptRow: View {
     var title: String
     var detail: Text
-    var dot: Color
-    var muted: Bool
     var onEdit: (() -> Void)?
 
     var body: some View {
         let row = VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 12) {
-                Circle().fill(dot).frame(width: 9, height: 9).padding(.top, 7)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title)
                         .font(.system(size: 17))
-                        .foregroundStyle(muted ? Theme.dim : Theme.ink)
+                        .foregroundStyle(Theme.ink)
                         .lineLimit(2)
                     detail
                         .font(.system(size: 13))
-                        .foregroundStyle(Theme.dim)
+                        .foregroundStyle(Theme.muted)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if onEdit != nil {
@@ -205,7 +220,6 @@ struct ReceiptRow: View {
                 }
             }
             .padding(.vertical, 11)
-            Hairline(color: Theme.ruleSoft)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
@@ -272,6 +286,8 @@ struct InboxEditSheet: View {
 
     @State private var blocks: [Block] = []
     @State private var images: [ImageAttachment] = []
+    @State private var choosingPhoto = false
+    @State private var takingPicture = false
     @State private var handle = EditorHandle()
     @State private var finished = false
 
@@ -292,15 +308,19 @@ struct InboxEditSheet: View {
             }
             RichTextEditor(initial: Blocks.parse(edit.text), handle: handle, placeholder: "What's on your mind?", fontSize: 19) { query in
                 model.session?.noteTitles(matching: query) ?? []
-            } onChange: { blocks = $0 }
+            } onChange: { blocks = $0 } onPhoto: {
+                if images.count < AttachmentStrip.limit { choosingPhoto = true }
+            } onCamera: {
+                if images.count < AttachmentStrip.limit { takingPicture = true }
+            }
             .frame(maxHeight: .infinity)
-            AttachmentStrip(images: $images)
+            AttachmentStrip(images: $images, choosingPhoto: $choosingPhoto, takingPicture: $takingPicture)
             Text("The first line is its title. It stays in your inbox for triage.")
                 .font(.system(size: 13))
                 .foregroundStyle(Theme.dim)
                 .padding(.bottom, 10)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .onAppear { blocks = Blocks.parse(edit.text) }
         .onDisappear(perform: save)
     }
@@ -479,7 +499,7 @@ struct YouSheet: View {
             }
             .disabled(busy)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .confirmationDialog(model.isPractice ? "Close the practice notebook?" : "Disconnect this phone?", isPresented: $confirmingDisconnect, titleVisibility: .visible) {
             Button(model.isPractice ? "Close it" : "Disconnect", role: .destructive) {
                 Task { await model.disconnect() }
@@ -663,7 +683,7 @@ struct ReportProblemSheet: View {
             }
             .disabled(sending)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .onAppear { focused = true }
         .onChange(of: picks) { _, items in
             guard !items.isEmpty else { return }
@@ -770,7 +790,7 @@ struct SetTimeSheet: View {
         }
         .font(.system(size: 17))
         .foregroundStyle(Theme.ink)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .environment(\.locale, Locale(identifier: "en_GB"))
         .onAppear {
             if let time = item.time {
@@ -801,6 +821,8 @@ struct RemindMeSheet: View {
     /// The words the reminder is about, shown under the title.
     var subject: String
     var initial: ReminderDue?
+    /// *Reschedule* when the line already carries a reminder.
+    var title = "Remind me"
     var onPick: (ReminderDue) -> Void
 
     @State private var day = Date()
@@ -837,7 +859,7 @@ struct RemindMeSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SheetHeader(leading: "Cancel", title: "Remind me", trailing: "Done", trailingEnabled: pickedIsAhead) {
+            SheetHeader(leading: "Cancel", title: title, trailing: "Done", trailingEnabled: pickedIsAhead) {
                 dismiss()
             } onTrailing: {
                 guard pickedIsAhead else { return }
@@ -886,7 +908,7 @@ struct RemindMeSheet: View {
         }
         .font(.system(size: 17))
         .foregroundStyle(Theme.ink)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         // 24-hour time, as the vault writes it.
         .environment(\.locale, Locale(identifier: "en_GB"))
         .task { await model.askToRing() }
@@ -917,40 +939,5 @@ struct RemindMeSheet: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("\(title), \(detail)")
-    }
-}
-
-struct EditLineSheet: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.dismiss) private var dismiss
-    var item: PlannerItem
-    var note: NoteID
-
-    @State private var text = ""
-    @FocusState private var focused: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            SheetHeader(leading: "Cancel", title: "Edit this line", trailing: "Done", trailingEnabled: !text.trimmingCharacters(in: .whitespaces).isEmpty) {
-                dismiss()
-            } onTrailing: {
-                model.perform { try $0.editText(item, text: text, note: note) }
-                dismiss()
-            }
-            TextField("The line", text: $text, axis: .vertical)
-                .font(.system(size: 19))
-                .foregroundStyle(Theme.ink)
-                .lineLimit(1...4)
-                .focused($focused)
-            Text("Its checkbox and time stay as they are.")
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.dim)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 20)
-        .onAppear {
-            text = TaskLineParts(item.raw)?.text ?? item.label
-            focused = true
-        }
     }
 }

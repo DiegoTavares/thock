@@ -10,6 +10,7 @@ struct ThockApp: App {
 
     init() {
         Theme.registerFonts()
+        SheetHeader.fadesDisabledAction = true
     }
 
     private var model: AppModel { AppDelegate.model }

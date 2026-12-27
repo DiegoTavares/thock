@@ -751,74 +751,7 @@ public struct PhoneWrites: Sendable {
         return PlannedWrite(document: write, seed: dailySeed(today))
     }
 
-    /// Replaces one earlier paragraph. A one-line paragraph is a single-line
-    /// replacement; a wrapped one needs the section's lines rewritten around
-    /// it, guarded by the section's hash.
-    public func journalReplace(entry: JournalEntry, newText: String, day: VaultDay, note: String, journal: Journal) -> PlannedWrite? {
-        let prefix = entry.time.map { "**\($0)** · " } ?? ""
-        return replaceParagraph(at: entry.line, source: entry.source, with: prefix + newText, heading: journal.heading, path: config.dailyPath(day), note: note)
-    }
-
     // MARK: Prose
-
-    /// Replaces one paragraph of a user's section in place (V37 §6, §8). A
-    /// one-line paragraph is a single-line replacement; a wrapped one needs
-    /// the section's lines rewritten around it, guarded by the section's
-    /// hash, so a desk edit in between becomes a conflict, never a loss.
-    public func replaceParagraph(at line: Int, source: [String], with newText: String, heading: HeadingRef, path: String, note: String) -> PlannedWrite? {
-        let newLines = newText.components(separatedBy: "\n")
-        if source.count == 1, newLines.count == 1 {
-            guard !SyncCore.lineIdentity(source[0]).isEmpty else { return nil }
-            var write = document(.replaceLine, path: path)
-            write.heading = heading
-            write.lineHash = SyncCore.lineHash(source[0])
-            write.ordinal = ordinal(of: line, hash: SyncCore.lineHash(source[0]), in: note, heading: heading)
-            write.newLine = newLines[0]
-            return PlannedWrite(document: write)
-        }
-        let file = TextFile(note)
-        guard let found = file.resolve(heading) else { return nil }
-        let section = file.section(of: found)
-        var body = file.lines[section.body].map(\.text)
-        // The lines the editor opened may have moved since (a sync landed
-        // while it was open): find them again by what they say, or write
-        // nothing rather than replace whatever sits there now. Of two copies
-        // of the same words, the one nearer where it was opened is it.
-        let current = body
-        let opened = line - section.start
-        let fits = { (start: Int) in start >= 0 && start + source.count <= current.count && Array(current[start..<(start + source.count)]) == source }
-        guard let start = current.indices.filter(fits).min(by: { abs($0 - opened) < abs($1 - opened) }) else { return nil }
-        var write = document(.replaceSection, path: path)
-        write.heading = heading
-        write.baseHash = SyncCore.sectionHash(lines: body)
-        body.replaceSubrange(start..<(start + source.count), with: newLines)
-        write.lines = body
-        return PlannedWrite(document: write)
-    }
-
-    /// Replaces the paragraph drawn as `block` in a note's prose section.
-    public func replaceParagraph(_ block: Block, with newText: String, heading: HeadingRef, note: NoteID, text: String) -> PlannedWrite? {
-        replaceParagraph(at: block.line, source: block.source, with: newText, heading: heading, path: config.path(note), note: text)
-    }
-
-    /// Appends what the editor holds at the end of a prose section, before
-    /// the next heading. The note is created from its template when missing.
-    public func appendParagraph(blocks: [Block], heading: HeadingRef, placement: Placement = .end, note: NoteID) -> PlannedWrite? {
-        let content = blocks.filter { $0.kind != .blank }.map { block -> Block in
-            var block = block
-            block.touched = true
-            return block
-        }
-        let lines = EditorDocument(blocks: content).lines()
-        guard !lines.joined().trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
-        var write = document(.append, path: config.path(note))
-        write.heading = heading
-        write.placement = placement
-        write.lines = lines
-        write.blankLineBefore = true
-        write.createFromTemplate = true
-        return PlannedWrite(document: write, seed: seed(for: note))
-    }
 
     func ordinal(of line: Int, hash: String, in note: String, heading: HeadingRef) -> Int {
         let file = TextFile(note)

@@ -471,20 +471,10 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(view.planner.items.map(\.label), ["Ship the sync status dot", "Read 100 pages"])
         XCTAssertEqual(view.planner.doneCount, 1)
         XCTAssertFalse(view.journal.exists)
-        // Only the user's own text is editable: not the preamble, not the
-        // agent's text, not its checklist.
-        let notes = try XCTUnwrap(view.cards.first { $0.title == "Notes" })
-        let paragraph = try XCTUnwrap(notes.blocks.first { $0.kind == .paragraph })
-        XCTAssertTrue(view.isEditable(paragraph, in: notes))
-        let preamble = view.cards[0]
-        XCTAssertFalse(view.isEditable(try XCTUnwrap(preamble.blocks.first { $0.kind == .paragraph }), in: preamble))
-        let agent = view.cards[4]
-        XCTAssertFalse(view.isEditable(try XCTUnwrap(agent.blocks.first { $0.kind == .paragraph }), in: agent))
-        // The template's prompt is drawn, not replaced: a tap on it starts a paragraph.
+        // The template's prompt is drawn, never replaced.
         let review = try XCTUnwrap(view.cards.first { $0.title == "Week review" })
         let prompt = try XCTUnwrap(review.blocks.first { $0.kind == .paragraph })
         XCTAssertTrue(NoteView.isPrompt(prompt))
-        XCTAssertFalse(view.isEditable(prompt, in: review))
         // A daily note is unchanged by the weekly rules: its goals, if any, are prose.
         XCTAssertEqual(NoteView(text: weekly, config: config).planner.exists, false)
     }
@@ -526,51 +516,6 @@ final class VaultTests: XCTestCase {
 
         // The agent's checklist is not the week's goals.
         XCTAssertFalse(view.planner.items.contains { $0.label == "The Sunday idea" })
-    }
-
-    func testAParagraphIsReplacedOrAddedInPlace() throws {
-        let builder = writes()
-        let week = NoteID.week(VaultWeek(day))
-        let view = NoteView(text: weekly, config: config, kind: .weekly)
-        let notes = try XCTUnwrap(view.cards.first { $0.title == "Notes" })
-        let wrapped = try XCTUnwrap(notes.blocks.first { $0.kind == .paragraph })
-        XCTAssertEqual(wrapped.source.count, 2)
-
-        // A wrapped paragraph rewrites its section, guarded by the section's hash.
-        let replaced = try XCTUnwrap(builder.replaceParagraph(wrapped, with: "A lighter week on purpose.", heading: try XCTUnwrap(notes.heading), note: week, text: weekly))
-        XCTAssertEqual(replaced.document.kind, .replaceSection)
-        var change = changedLines(weekly, SyncCore.apply(existing: weekly, write: replaced.document).text)
-        XCTAssertEqual(change.removed, ["Thursday is the only full day."])
-        XCTAssertEqual(change.added, [])
-
-        // A one-line paragraph is a single-line replacement.
-        let review = try XCTUnwrap(view.cards.first { $0.title == "Week review" })
-        let prompt = try XCTUnwrap(review.blocks.first { $0.kind == .paragraph })
-        let fixed = try XCTUnwrap(builder.replaceParagraph(prompt, with: "Good week for shipping.", heading: try XCTUnwrap(review.heading), note: week, text: weekly))
-        XCTAssertEqual(fixed.document.kind, .replaceLine)
-        change = changedLines(weekly, SyncCore.apply(existing: weekly, write: fixed.document).text)
-        XCTAssertEqual(change.removed, ["_How did it go?_"])
-        XCTAssertEqual(change.added, ["Good week for shipping."])
-
-        // An added paragraph lands at the end of its section, before the next heading.
-        let appended = try XCTUnwrap(builder.appendParagraph(blocks: Blocks.parse("Keep Friday afternoon free."), heading: try XCTUnwrap(review.heading), note: week))
-        XCTAssertEqual(appended.seed?.kind, .weekly)
-        let after = SyncCore.apply(existing: weekly, write: appended.document).text
-        XCTAssertEqual(changedLines(weekly, after).added.filter { !$0.isEmpty }, ["Keep Friday afternoon free."])
-        XCTAssertEqual(changedLines(weekly, after).removed, [])
-        XCTAssertTrue(after.contains("_How did it go?_\n\nKeep Friday afternoon free.\n\n# AI Week Review"))
-        XCTAssertNil(builder.appendParagraph(blocks: Blocks.parse("   "), heading: try XCTUnwrap(review.heading), note: week))
-
-        // The same on a day's prose section.
-        let dayView = NoteView(text: planner, config: config)
-        let personal = try XCTUnwrap(dayView.cards.first { $0.title == "Personal" })
-        let text = try XCTUnwrap(personal.blocks.first { $0.kind == .paragraph })
-        XCTAssertTrue(dayView.isEditable(text, in: personal))
-        let edited = try XCTUnwrap(builder.replaceParagraph(text, with: "Text, edited.", heading: try XCTUnwrap(personal.heading), note: .day(day), text: planner))
-        XCTAssertEqual(edited.document.path, "daily/2026-10-02.md")
-        change = changedLines(planner, SyncCore.apply(existing: planner, write: edited.document).text)
-        XCTAssertEqual(change.removed, ["Text"])
-        XCTAssertEqual(change.added, ["Text, edited."])
     }
 
     // V37 §8: the structure is the note's; the text in it is the user's.
@@ -649,41 +594,6 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(dayView.planner.items.map(\.label), ["Morning walk", "Deep work", "Buy a card", "Lunch with Ana"])
         let ticked = SyncCore.apply(existing: dayNote, write: try XCTUnwrap(builder.tick(personal.items[0], note: .day(day))).document).text
         XCTAssertEqual(changedLines(dayNote, ticked).added, ["- [x] Call Mum"])
-    }
-
-    func testAnyTextInAUsersSectionIsEditedInPlace() throws {
-        let builder = writes()
-        let week = NoteID.week(VaultWeek(day))
-        let view = NoteView(text: plan, config: config, kind: .weekly)
-        let planCard = try XCTUnwrap(view.cards.first { $0.title == "Plan" })
-        let bullet = try XCTUnwrap(planCard.blocks.first { $0.kind == .bullet })
-        let nested = try XCTUnwrap(planCard.blocks.first { $0.kind == .bullet && !$0.indent.isEmpty })
-        let quote = try XCTUnwrap(planCard.blocks.first { $0.kind == .quote })
-        let numbered = try XCTUnwrap(planCard.blocks.first { if case .numbered = $0.kind { return true } else { return false } })
-        let task = try XCTUnwrap(planCard.blocks.first { if case .task = $0.kind { return true } else { return false } })
-        XCTAssertTrue(view.isEditable(bullet, in: planCard))
-        XCTAssertTrue(view.isEditable(nested, in: planCard))
-        XCTAssertTrue(view.isEditable(quote, in: planCard))
-        XCTAssertFalse(view.isEditable(numbered, in: planCard), "the editor would write it back as a bullet")
-        XCTAssertFalse(view.isEditable(task, in: planCard), "a checklist line has its own moves")
-        let agent = try XCTUnwrap(view.cards.last)
-        XCTAssertFalse(view.isEditable(try XCTUnwrap(agent.blocks.first { $0.kind == .paragraph }), in: agent))
-
-        // A bullet comes back as a bullet, with its indent; the text passed
-        // is what the editor writes for the block, marker included.
-        let heading = try XCTUnwrap(planCard.heading)
-        var edited = Block(id: 0, kind: nested.kind, text: "A nested one, kept", indent: nested.indent, touched: true)
-        let replaced = try XCTUnwrap(builder.replaceParagraph(nested, with: edited.markdownLines().joined(separator: "\n"), heading: heading, note: week, text: plan))
-        XCTAssertEqual(replaced.document.kind, .replaceLine)
-        var change = changedLines(plan, SyncCore.apply(existing: plan, write: replaced.document).text)
-        XCTAssertEqual(change.removed, ["  - A nested one"])
-        XCTAssertEqual(change.added, ["  - A nested one, kept"])
-
-        edited = Block(id: 0, kind: .quote, text: "Keep Fridays light, Mondays too", touched: true)
-        let requoted = try XCTUnwrap(builder.replaceParagraph(quote, with: edited.markdownLines().joined(separator: "\n"), heading: heading, note: week, text: plan))
-        change = changedLines(plan, SyncCore.apply(existing: plan, write: requoted.document).text)
-        XCTAssertEqual(change.removed, ["> Keep Fridays light"])
-        XCTAssertEqual(change.added, ["> Keep Fridays light, Mondays too"])
     }
 
     func testATickKeepsEverythingElseOnTheLine() throws {
@@ -810,36 +720,6 @@ final class VaultTests: XCTestCase {
         XCTAssertEqual(captured.record.destination, .backlog)
     }
 
-    func testAJournalEntryIsATimestampedParagraph() throws {
-        let builder = writes()
-        let today = try XCTUnwrap(SampleVault.make(today: day).files["daily/2026-10-02.md"])
-        var view = NoteView(text: today, config: config)
-        let write = try XCTUnwrap(builder.journalAppend(blocks: Blocks.parse("Walked past the bakery."), journal: view.journal))
-        XCTAssertEqual(write.document.lines, ["**21:14** · Walked past the bakery."])
-        let after = SyncCore.apply(existing: today, write: write.document).text
-        view = NoteView(text: after, config: config)
-        XCTAssertEqual(view.journal.written.map(\.time), [nil, "13:02", "21:14"])
-        XCTAssertEqual(view.journal.written.last?.text, "Walked past the bakery.")
-
-        // Fixing a typo in a one-line entry is one line replaced.
-        let entry = try XCTUnwrap(view.journal.written.last)
-        let fix = try XCTUnwrap(builder.journalReplace(entry: entry, newText: "Walked past the bakery again.", day: day, note: after, journal: view.journal))
-        XCTAssertEqual(fix.document.kind, .replaceLine)
-        let fixed = SyncCore.apply(existing: after, write: fix.document).text
-        XCTAssertEqual(changedLines(after, fixed).added, ["**21:14** · Walked past the bakery again."])
-
-        // A hard-wrapped paragraph from the desk needs its section's lines.
-        let wrapped = try XCTUnwrap(view.journal.written.first)
-        XCTAssertEqual(wrapped.source.count, 2)
-        let rewrite = try XCTUnwrap(builder.journalReplace(entry: wrapped, newText: "Slept well.", day: day, note: after, journal: view.journal))
-        XCTAssertEqual(rewrite.document.kind, .replaceSection)
-        let rewritten = SyncCore.apply(existing: after, write: rewrite.document)
-        XCTAssertEqual(rewritten.outcome, .applied)
-        let change = changedLines(after, rewritten.text)
-        XCTAssertEqual(change.removed.count, 2)
-        XCTAssertEqual(change.added, ["Slept well."])
-    }
-
     func testAClipIsALinkNotePlusTheReadableText() throws {
         let builder = writes()
         let clip = PhoneWrites.Clip(title: "Ship It: a practical guide to shipping", url: "https://example.com/essays/ship-it",
@@ -938,114 +818,9 @@ final class VaultTests: XCTestCase {
     func testOnlyTheAgentsOwnHeadingsAreItsVoice() throws {
         let view = NoteView(text: ownSections, config: config)
         XCTAssertEqual(view.cards.map(\.kind), [.preamble, .journal, .planner, .prose, .agent])
-        let prep = try XCTUnwrap(view.cards.first { $0.title == "Interview prep" })
-        let questions = try XCTUnwrap(prep.blocks.first { $0.kind == .paragraph })
-        XCTAssertTrue(view.isEditable(questions, in: prep))
         XCTAssertTrue(config.isAgentHeading("AI Week Review"))
         XCTAssertTrue(config.isAgentHeading(PhoneWrites.keptHeading))
         XCTAssertFalse(config.isAgentHeading("Interview prep"))
-
-        let heading = try XCTUnwrap(prep.heading)
-        let section = try XCTUnwrap(view.section(.card(heading)))
-        XCTAssertTrue(section.isEditable(questions))
-        let edited = try XCTUnwrap(writes().replaceParagraph(questions, with: "Questions to ask:", heading: section.heading, note: .day(day), text: ownSections))
-        let change = changedLines(ownSections, SyncCore.apply(existing: ownSections, write: edited.document).text)
-        XCTAssertEqual(change.removed, ["Questions:"])
-        XCTAssertEqual(change.added, ["Questions to ask:"])
-    }
-
-    func testAJournalEntryKeepsTheListUnderIt() throws {
-        let view = NoteView(text: ownSections, config: config)
-        let entries = view.journal.written
-        XCTAssertEqual(entries.map(\.time), ["11:31", "12:05"])
-        XCTAssertEqual(entries[0].attached.map(\.text), ["Get to know yourself", "A safe place to write"])
-        XCTAssertEqual(entries[0].source, ["**11:31** · What's my purpose?", "", "- Get to know yourself", "- A safe place to write"])
-        XCTAssertTrue(entries[0].contains(line: try XCTUnwrap(entries[0].attached.last).line))
-        XCTAssertTrue(entries[1].attached.isEmpty, "a checklist line keeps its own moves")
-
-        let blocks = [
-            Block(id: 0, kind: .paragraph, text: "What's my purpose for Thock?", touched: true),
-            Block(id: 1, kind: .bullet, text: "Get to know yourself", touched: true),
-            Block(id: 2, kind: .bullet, text: "A safe place to write your thoughts", touched: true),
-        ]
-        let newText = EditorDocument(blocks: blocks).lines().joined(separator: "\n")
-        let write = try XCTUnwrap(writes().journalReplace(entry: entries[0], newText: newText, day: day, note: ownSections, journal: view.journal))
-        XCTAssertEqual(write.document.kind, .replaceSection)
-        let applied = SyncCore.apply(existing: ownSections, write: write.document)
-        XCTAssertEqual(applied.outcome, .applied)
-        XCTAssertTrue(applied.text.contains("**11:31** · What's my purpose for Thock?\n\n- Get to know yourself\n- A safe place to write your thoughts\n\n**12:05** · Lunch."))
-        XCTAssertTrue(applied.text.contains("- [ ] Not part of it"))
-
-        // The phone's own entry, a line and a list, reads back as one.
-        let today = try XCTUnwrap(SampleVault.make(today: day).files["daily/2026-10-02.md"])
-        let appended = try XCTUnwrap(writes().journalAppend(blocks: [blocks[0]] + blocks[1...], journal: NoteView(text: today, config: config).journal))
-        let after = NoteView(text: SyncCore.apply(existing: today, write: appended.document).text, config: config)
-        XCTAssertEqual(after.journal.written.last?.attached.count, 2)
-    }
-
-    func testAMovedEntryIsFoundAgainOrLeftAlone() throws {
-        let view = NoteView(text: ownSections, config: config)
-        let entry = view.journal.written[0]
-        // A line landed above the entry after the editor opened it.
-        let moved = ownSections.replacingOccurrences(of: "## Journal\n\n", with: "## Journal\n\nFrom the desk.\n\n")
-        let write = try XCTUnwrap(writes().journalReplace(entry: entry, newText: "Changed.", day: day, note: moved, journal: view.journal))
-        let text = SyncCore.apply(existing: moved, write: write.document).text
-        XCTAssertTrue(text.contains("From the desk.\n\n**11:31** · Changed.\n\n**12:05**"))
-        // The entry itself changed at the desk: nothing is written over it.
-        let rewritten = ownSections.replacingOccurrences(of: "- A safe place to write", with: "- Somewhere else")
-        XCTAssertNil(writes().journalReplace(entry: entry, newText: "Changed.", day: day, note: rewritten, journal: view.journal))
-
-        // Of two copies of the same words, the one nearer where the editor
-        // opened it is replaced.
-        let twins = "## Notes\n\nSame\nwrapped\n\nmiddle\n\nSame\nwrapped\n"
-        let shifted = twins.replacingOccurrences(of: "## Notes\n\n", with: "## Notes\n\nFrom the desk.\n\n")
-        let second = try XCTUnwrap(writes().replaceParagraph(at: 7, source: ["Same", "wrapped"], with: "Changed.", heading: HeadingRef(text: "Notes"), path: "a.md", note: shifted))
-        XCTAssertEqual(SyncCore.apply(existing: shifted, write: second.document).text,
-                       "## Notes\n\nFrom the desk.\n\nSame\nwrapped\n\nmiddle\n\nChanged.\n")
-    }
-
-    func testTheTextAboveTheSectionsEditsUnderTheTitle() throws {
-        let view = NoteView(text: ownSections, config: config)
-        let preamble = try XCTUnwrap(view.cards.first)
-        XCTAssertEqual(preamble.heading, HeadingRef(text: "Friday", level: 1))
-        let line = try XCTUnwrap(preamble.blocks.first { $0.kind == .paragraph })
-        XCTAssertTrue(view.isEditable(line, in: preamble))
-        let section = try XCTUnwrap(view.section(.preamble))
-        XCTAssertEqual(section.placement, .beforeChildren)
-
-        let replaced = try XCTUnwrap(writes().replaceParagraph(line, with: "A line above, edited.", heading: section.heading, note: .day(day), text: ownSections))
-        XCTAssertEqual(changedLines(ownSections, SyncCore.apply(existing: ownSections, write: replaced.document).text).added, ["A line above, edited."])
-
-        let added = try XCTUnwrap(writes().appendParagraph(blocks: Blocks.parse("Another line."), heading: section.heading, placement: section.placement, note: .day(day)))
-        XCTAssertTrue(SyncCore.apply(existing: ownSections, write: added.document).text.hasPrefix("# Friday\n\nA line above the sections.\n\nAnother line.\n\n## Journal"))
-
-        // Without a title there is no heading to write under.
-        let untitled = NoteView(text: "Loose text\n\n## Journal\n\nfoo\n", config: config)
-        let loose = try XCTUnwrap(untitled.cards.first)
-        XCTAssertEqual(loose.kind, .preamble)
-        XCTAssertFalse(untitled.isEditable(try XCTUnwrap(loose.blocks.first), in: loose))
-        XCTAssertNil(untitled.section(.preamble))
-    }
-
-    func testANewTaskLandsUnderTheLastTaskNotTheText() throws {
-        let view = NoteView(text: ownSections, config: config)
-        let top = try XCTUnwrap(view.planner.groups.first)
-        XCTAssertEqual(top.notes.map(\.text), ["An idea from the phone."])
-        let note = try XCTUnwrap(top.notes.first)
-
-        let added = try XCTUnwrap(writes().addLine("Buy a card", group: nil, planner: view.planner, note: .day(day), noteText: ownSections))
-        XCTAssertEqual(added.document.after, LineAnchor(lineHash: SyncCore.lineHash("- [ ] Walk"), ordinal: 0))
-        let text = SyncCore.apply(existing: ownSections, write: added.document).text
-        XCTAssertTrue(text.contains("- [ ] Walk\n  - around the park\n- [ ] Buy a card\n\nAn idea from the phone."))
-
-        // The text among the tasks opens in the section editor, and a new
-        // note lands with it, above the calendar.
-        let section = try XCTUnwrap(view.section(.plannerGroup(view.planner.heading)))
-        XCTAssertEqual(section.editable, [note.line])
-        let appended = try XCTUnwrap(writes().appendParagraph(blocks: Blocks.parse("Another idea."), heading: section.heading, placement: section.placement, note: .day(day)))
-        XCTAssertTrue(SyncCore.apply(existing: ownSections, write: appended.document).text.contains("An idea from the phone.\n\nAnother idea.\n\n### Calendar"))
-        let calendar = try XCTUnwrap(view.planner.groups.first { $0.isCalendar }?.heading)
-        XCTAssertNil(view.section(.plannerGroup(calendar)), "the calendar is the desk's to write")
     }
 
     func testAResumePointKnowsHome() throws {
@@ -1059,7 +834,7 @@ final class VaultTests: XCTestCase {
         draft.markdown = "A thought"
         draft.destination = .backlog
         draft.images = [ImageAttachment(name: "photo", bytes: Data([1, 2, 3]), fileExtension: "jpg")]
-        let point = ResumePoint(canvas: .week(VaultWeek(today)), sheet: .section(note: .day(today), section: .plannerGroup(HeadingRef(text: "Day planner")), editing: LineKey(hash: "abc", ordinal: 1)), draft: draft, cursor: 4, leftOn: today)
+        let point = ResumePoint(canvas: .week(VaultWeek(today)), sheet: .receipts, draft: draft, cursor: 4, leftOn: today)
         let decoded = try JSONDecoder().decode(ResumePoint.self, from: JSONEncoder().encode(point))
         XCTAssertEqual(decoded, point)
         XCTAssertTrue(decoded.needsUnlock)

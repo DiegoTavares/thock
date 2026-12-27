@@ -950,27 +950,6 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(harness.store.waitingForDeskCount, 1)
     }
 
-    func testTheJournalContinuesAParagraphWithinTenMinutes() async throws {
-        let harness = try Harness()
-        try await harness.pair()
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = TimeZone(identifier: "UTC")!
-        let session = VaultSession(store: harness.store, calendar: calendar)
-        let now = Date(timeIntervalSince1970: 1_790_975_640)
-
-        XCTAssertNil(session.journalEntryToContinue(now: now))
-        XCTAssertTrue(try session.journalAppend(blocks: Blocks.parse("Walked past the bakery."), now: now))
-        let entry = try XCTUnwrap(session.journalEntryToContinue(now: now.addingTimeInterval(300)))
-        XCTAssertEqual(entry.time, "21:14")
-        XCTAssertEqual(entry.text, "Walked past the bakery.")
-        XCTAssertNil(session.journalEntryToContinue(now: now.addingTimeInterval(601)))
-
-        try session.journalReplace(entry: entry, newText: "Walked past the bakery and thought again.", day: harness.day, now: now.addingTimeInterval(300))
-        XCTAssertTrue(harness.store.content(harness.todayPath)?.contains("**21:14** · Walked past the bakery and thought again.") ?? false)
-        XCTAssertEqual(session.journalEntryToContinue(now: now.addingTimeInterval(800))?.text, "Walked past the bakery and thought again.")
-        XCTAssertFalse(try session.journalAppend(blocks: Blocks.parse("   "), now: now))
-    }
-
     func testAReadOnlyPhoneWritesNothing() async throws {
         let harness = try Harness()
         try await harness.pair()

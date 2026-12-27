@@ -150,20 +150,18 @@ struct BacklogScreen: View {
                         Image(systemName: "plus")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(Theme.amber)
-                            .frame(width: 44, height: 44)
+                            .frame(width: 44, height: 44, alignment: .trailing)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Add a task to Soon")
                 }
             }
             .padding(.top, 6)
+            // The counts are on each section's row; no subtitle repeats them.
             Text("Backlog")
                 .font(Theme.serif(30, style: .title1))
                 .foregroundStyle(Theme.ink)
-            Text(Self.counts(view).uppercased())
-                .font(Theme.label())
-                .tracking(0.9)
-                .foregroundStyle(Theme.dim)
                 .padding(.bottom, 6)
         }
         .padding(.horizontal, 22)
@@ -178,34 +176,38 @@ struct BacklogScreen: View {
     private func rowView(_ row: Row, view: BacklogView, rows: [Row]) -> some View {
         switch row {
         case .section(let section):
-            HStack(alignment: .firstTextBaseline) {
-                CardLabel(title: section.title, note: section.openCount == 0 ? nil : "\(section.openCount)")
-                if !model.isReadOnly {
-                    addButton(section.looseGroup, label: "Add a task to \(section.title)")
-                }
+            // The note's section header: the rule above the label (council round 3).
+            VStack(spacing: 0) {
+                Hairline()
+                // No + per section: the header's is the screen's one way to
+                // add (council round 5).
+                sectionLabel(section.title, count: section.openCount, countColor: Theme.amber)
+                    .modifier(SectionLabelPlacement())
             }
-            .padding(.top, 18)
-            .padding(.bottom, 6)
-            .overlay(alignment: .bottom) { Hairline() }
+            .padding(.top, 14)
             .accessibilityAddTraits(.isHeader)
         case .category(let group, let section):
             let key = key(group, in: section)
             let isCollapsed = collapsed.contains(key)
+            // The chevron after the count, so the name starts on the margin
+            // like every label; the count in the label grey, under the
+            // section's amber one (council round 6).
+            // The note's sub-group label, as the planner's "Calendar" is,
+            // so it sits under the section's label rather than outranking
+            // it; the whole row stays the target (council round 9). Nearer
+            // its own rows than the ones above, so it binds to its group
+            // (council round 8).
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Theme.dim)
                 Text(group.name ?? "")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(Font(NoteStyle.font(13, weight: .semibold)))
                     .foregroundStyle(PlannerPalette.color(for: group.name ?? ""))
                 Text("\(group.openTasks.count)")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.dim)
+                    .font(Font(NoteStyle.font(13, weight: .medium)).monospacedDigit())
+                    .foregroundStyle(Theme.muted)
+                disclosure(expanded: !isCollapsed)
                 Spacer()
-                if !model.isReadOnly {
-                    addButton(group, label: "Add a task to \(group.name ?? "")")
-                }
             }
+            .frame(minHeight: 34, alignment: .bottom)
             .padding(.top, 10)
             .padding(.bottom, 2)
             .contentShape(Rectangle())
@@ -224,24 +226,24 @@ struct BacklogScreen: View {
             Button {
                 withAnimation(.snappy) { showingDone.toggle() }
             } label: {
-                HStack(alignment: .firstTextBaseline) {
-                    CardLabel(title: "Done", note: count == 0 ? nil : "\(count)")
-                    Image(systemName: showingDone ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.dim)
+                VStack(spacing: 0) {
+                    Hairline()
+                    // Discloses as a category does, its chevron after the
+                    // count so the label keeps the others' edge (council
+                    // round 6).
+                    sectionLabel("Done", count: count, countColor: Theme.muted, expanded: showingDone)
+                        .modifier(SectionLabelPlacement())
                 }
-                .padding(.top, 22)
-                .padding(.bottom, 6)
-                .overlay(alignment: .bottom) { Hairline() }
+                .padding(.top, 18)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Done, \(count)")
             .accessibilityHint(showingDone ? "Hides the completed tasks" : "Shows the completed tasks")
         case .completed(let task):
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Checkbox(checked: true, size: 18)
-                    .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+            HStack(alignment: .firstTextBaseline, spacing: Checkbox.gap) {
+                Checkbox(checked: true)
+                    .alignmentGuide(.firstTextBaseline) { Checkbox.baseline($0) }
                 Text(Rich.text(Inline.parse(task.label)))
                     .font(.system(size: 17))
                     .foregroundStyle(Theme.dim)
@@ -250,25 +252,40 @@ struct BacklogScreen: View {
                 if let date = task.completedOn {
                     Text(date)
                         .font(Theme.mono(12))
-                        .foregroundStyle(Theme.dim)
+                        .foregroundStyle(Theme.muted)
                 }
             }
-            .padding(.vertical, 7)
+            .padding(.vertical, 5)
             .accessibilityElement(children: .combine)
         }
     }
 
-    private func addButton(_ group: BacklogGroup, label: String) -> some View {
-        Button {
-            adding = group
-        } label: {
-            Text("+")
-                .font(Theme.mono(15))
-                .foregroundStyle(Theme.dim)
-                .frame(width: 28, height: 28)
+    /// The note's section label (`NoteStyle.label()`, the heading's grey)
+    /// with its count right after it, as a category's (council round 4).
+    /// Amber counts what still waits; the Done count is the label's grey.
+    private func sectionLabel(_ title: String, count: Int, countColor: Color, expanded: Bool? = nil) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(Font(NoteStyle.label()))
+                .tracking(1.1)
+                .foregroundStyle(Theme.muted)
+            if count > 0 {
+                Text("\(count)")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(countColor)
+            }
+            if let expanded {
+                disclosure(expanded: expanded)
+            }
+            Spacer(minLength: 8)
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
+    }
+
+    private func disclosure(expanded: Bool) -> some View {
+        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 10, weight: .bold))
+            .foregroundStyle(Theme.dim)
+            .frame(width: 10)
     }
 
     private func toggle(_ key: String) {
@@ -318,8 +335,19 @@ extension BacklogView {
     }
 }
 
-/// One open task: the circle ticks, the words edit, a press-and-move anywhere
+/// One open task: the checkbox ticks, the words edit, a press-and-move anywhere
 /// on the row drags it, and a long press opens the menu with every move (V38 §5.2).
+/// A section label low in its 44 pt target: more room between it and the
+/// rule above than between it and its first row, so it reads as the head of
+/// what follows (council round 6).
+private struct SectionLabelPlacement: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.bottom, 6)
+            .frame(minHeight: 44, alignment: .bottom)
+    }
+}
+
 struct BacklogRow: View {
     @Environment(AppModel.self) private var model
     var task: BacklogTask
@@ -339,18 +367,17 @@ struct BacklogRow: View {
 
     var body: some View {
         let editable = !model.isReadOnly
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        // The note's checkbox, the words on the note's column.
+        HStack(alignment: .firstTextBaseline, spacing: Checkbox.gap) {
             Button {
                 model.backlogTick(task)
             } label: {
-                Circle()
-                    .stroke(Theme.muted, lineWidth: 1.5)
-                    .frame(width: 20, height: 20)
-                    .contentShape(Circle())
+                Checkbox(checked: false)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!editable)
-            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+            .alignmentGuide(.firstTextBaseline) { Checkbox.baseline($0) }
             .accessibilityLabel("Tick")
             (Text(Rich.text(Inline.parse(task.label))) + chip)
                 .font(.system(size: 17))
@@ -367,8 +394,10 @@ struct BacklogRow: View {
                     .foregroundStyle(Theme.dim)
             }
         }
-        .padding(.vertical, 7)
-        .padding(.leading, group.isCategory ? 10 : 0)
+        // A category's tasks share the other tasks' column: its label
+        // already groups them (council round 7). The note's task pitch
+        // (council round 8).
+        .padding(.vertical, 5)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Inline.plainText(task.label))
         .accessibilityValue(group.name.map { "in \($0)" } ?? "")
@@ -417,42 +446,6 @@ struct BacklogRow: View {
     }
 }
 
-/// The Backlog row on today's canvas (V38 §4): the counts, and the way in.
-struct BacklogRowOnToday: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let _ = model.revision
-        let view = model.session?.backlog()
-        let counts = view.map(BacklogScreen.counts) ?? "empty"
-        Button {
-            model.openBacklog()
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Hairline()
-                HStack(alignment: .firstTextBaseline) {
-                    Text("BACKLOG")
-                        .font(Theme.label())
-                        .tracking(1.1)
-                        .foregroundStyle(Theme.dim)
-                    Spacer()
-                    Text(counts)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.dim)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Theme.dim)
-                }
-                .padding(.top, 10)
-                .padding(.bottom, 2)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Backlog, \(counts)")
-    }
-}
-
 /// Editing or adding one task: the words only.
 struct BacklogLineSheet: View {
     @Environment(\.dismiss) private var dismiss
@@ -482,7 +475,7 @@ struct BacklogLineSheet: View {
                 .foregroundStyle(Theme.dim)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .presentationDetents([.medium])
         .presentationBackground(Theme.surface)
         .presentationCornerRadius(26)

@@ -74,7 +74,7 @@ struct HealthCheckInSheet: View {
                 Spacer()
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
         .onChange(of: error) { _, text in
             // Said each time it changes, not only when it first appears.
             if let text { UIAccessibility.post(notification: .announcement, argument: text) }
@@ -177,54 +177,6 @@ struct HealthCheckInSheet: View {
     }
 }
 
-/// The check-in on the Today canvas (V59 §11.2): from bedtime until
-/// answered, and the missed day once.
-struct HealthRowOnToday: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let _ = model.revision
-        if let offer = model.session?.checkInOffer() {
-            Button {
-                if offer.kind == .missed {
-                    model.session?.dismissMissedCheckIn(offer.day)
-                }
-                model.openCheckIn(day: offer.day)
-            } label: {
-                VStack(alignment: .leading, spacing: 0) {
-                    Hairline()
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("CHECK-IN")
-                            .font(Theme.label())
-                            .tracking(1.1)
-                            .foregroundStyle(Theme.dim)
-                        Spacer()
-                        Text(offer.kind == .tonight ? "How was today?" : "Check in for yesterday?")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.amber)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.dim)
-                    }
-                    .padding(.top, 10)
-                    .padding(.bottom, 2)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .contextMenu {
-                if offer.kind == .missed {
-                    Button("Not now") {
-                        model.session?.dismissMissedCheckIn(offer.day)
-                        model.revision += 1
-                    }
-                }
-            }
-            .accessibilityLabel(offer.kind == .tonight ? "Check-in, how was today?" : "Check in for yesterday")
-        }
-    }
-}
-
 /// The five energy levels as large buttons (V63 §10): one tap writes. Used
 /// by the picker sheet and the Today row.
 struct EnergyButtons: View {
@@ -295,49 +247,7 @@ struct EnergySheet: View {
             .accessibilityHidden(true)
             Spacer()
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 22)
     }
 }
 
-/// The energy prompt on the Today canvas (V63 §10): while a slot is open and
-/// unanswered in the phone's copy, the five levels inline. Also the way in
-/// when notifications are denied.
-struct EnergyRowOnToday: View {
-    @Environment(AppModel.self) private var model
-
-    var body: some View {
-        let _ = model.revision
-        // Only with an `Energy:` line: the timeline is a view even when it
-        // draws nothing, and the canvas would space around it.
-        if model.session?.energyAlerts().isEmpty == false {
-            row
-        }
-    }
-
-    private var row: some View {
-        // Redrawn each minute: a slot opens and closes without a store change.
-        TimelineView(.everyMinute) { context in
-            let _ = model.revision
-            if model.session?.openEnergySlot(now: context.date) != nil {
-                VStack(alignment: .leading, spacing: 8) {
-                    Hairline()
-                    HStack(alignment: .firstTextBaseline) {
-                        Text("ENERGY")
-                            .font(Theme.label())
-                            .tracking(1.1)
-                            .foregroundStyle(Theme.dim)
-                        Spacer()
-                        Text("How's your energy?")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.amber)
-                    }
-                    .padding(.top, 10)
-                    EnergyButtons(height: 40) { model.logEnergy(level: $0) }
-                        .padding(.bottom, 2)
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Energy, how's your energy?")
-            }
-        }
-    }
-}
