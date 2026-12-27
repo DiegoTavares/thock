@@ -3701,6 +3701,7 @@ mod tests {
             page.find(&format!("<section class=\"panel\" id=\"{id}\">"))
                 .unwrap_or_else(|| panic!("the page has {id}"))
         };
+        assert!(position("activityPanel") < position("sleepPanel"));
         assert!(position("sleepPanel") < position("energyPanel"));
         assert!(position("energyPanel") < position("vitalsPanel"));
         assert!(page.contains("No energy readings yet. Add "));
@@ -3714,6 +3715,32 @@ mod tests {
                 page.contains(&format!("<button type=\"button\" {range}")),
                 "{range}"
             );
+        }
+    }
+
+    /// The page's streaks, breaks and frequency are JavaScript, so Node runs
+    /// them. CI always has it; a computer without it skips the test and says so.
+    #[test]
+    fn the_shipped_dashboard_page_counts_activity() {
+        let crate_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        #[allow(clippy::disallowed_methods)]
+        let output = std::process::Command::new("node")
+            .arg(crate_dir.join("src/test_fixtures/health_activity_test.mjs"))
+            .arg(crate_dir.join("assets/routines/health/assets/index.html"))
+            .output();
+        match output {
+            Ok(output) => assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            ),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::env::var_os("CI").is_none() =>
+            {
+                eprintln!("skipped: node is not installed");
+            }
+            Err(error) => panic!("running node: {error}"),
         }
     }
 

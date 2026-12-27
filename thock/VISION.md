@@ -653,6 +653,11 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   nothing, and a day with no reading is unknown, never average. Spec
   `specs/v63-energy-check-in.md`. _(shipped 2026-12-24: merged as #233, TestFlight build 31, by-hand checks passed)_
 
+- [ ] **Activity on the health dashboard:** the page opens with days active in a row, days since
+  the last activity and active days a week, over one chart of workouts with its streaks and weekly
+  counts. Read from the workouts the phone already imports; a day the phone hasn't reported is
+  unknown, never a day off. Spec `specs/v64-activity.md`. _(built 2026-12-27, not merged)_
+
 ---
 
 _This is a starting point, not a spec. It exists to give designers and engineers a shared picture of the destination so we can argue productively about the route._

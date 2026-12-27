@@ -99,8 +99,8 @@ A day:
 
 ## The dashboard
 
-The Routine's **Dashboard** link opens `health/site/index.html` in the web pane: sleep, vitals
-and activity, and symptoms against exposures, over the last 30 days, 90 days or everything. It
+The Routine's **Dashboard** link opens `health/site/index.html` in the web pane: activity, sleep,
+energy, vitals and steps, and symptoms against exposures, over the last 30 days, 90 days or everything. It
 has two files with two owners:
 
 - `health/site/data.js` is the record as data. **Thock writes it** from the same notes and in
@@ -162,6 +162,9 @@ Rules the page keeps, and any edit to it must keep:
 - **Unknown is drawn as unknown.** A `"none"` day is a hatched column; a `null` `had` hatches
   only the exposure rows. A night with no sleep record is a gap, not a zero bar. A day with no
   energy reading breaks the energy line: never a zero, never filled in.
+- **An active day is a day with a workout**; steps alone don't make one. A day after the last
+  one the phone reported is unknown, not a rest day: it neither keeps nor ends a streak. Today
+  stays open until it has a workout.
 - Text from `data.js` reaches the page through `textContent`, never `innerHTML`: marker names
   and units were transcribed from a lab's report.
 - A chart of exam rows marks a `doubtful` row and an exam with no `checked` as unverified, and
