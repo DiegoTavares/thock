@@ -26,10 +26,18 @@ Three figures, always about now, whatever range is chosen:
 | **How often**, active days a week over the last 4 weeks | the same for the 4 weeks before |
 
 Below them, one chart on the page's shared day axis: active minutes per day, a band joining the
-days of each streak with its length, and the active days of each week (Monday first). A line under
-it counts the range's active days, time and sessions by activity.
+days of each streak with its length, and the active days of each week (Monday first). Under it, the
+range's active days, time and sessions by activity, the commonest first, each with a bar.
 
 Workouts leave the vitals section, now "Vitals and steps", so nothing is drawn twice.
+
+### The selected day, under every chart
+
+V62's one line of text per chart was hard to read once a day had several values. Every chart now
+has the same strip: the day in the charts' label column, then one labelled value after another,
+with the chart's own colour where it has one. A value the day lacks shows `–` and keeps its place,
+so values don't move while the pointer crosses the chart. A day with nothing gets one sentence,
+which says "Unknown" when it is unknown.
 
 ## 3. Rules
 

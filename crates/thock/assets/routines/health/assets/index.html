@@ -120,8 +120,23 @@
   .legend i.hatched { background: repeating-linear-gradient(45deg, var(--hatch) 0 2px, transparent 2px 5px); border: 1px solid var(--hatch); }
   .chart { width: 100%; }
   .chart svg { display: block; overflow: visible; }
-  .readout { min-height: 1.6em; font-size: 13px; font-family: var(--mono); color: var(--muted); margin-top: 6px; }
-  .readout b { color: var(--text); font-weight: 600; }
+  /* The selected day and the range's totals: a name in the charts' label
+     column, then labelled values from where the plot starts. */
+  .strip { display: grid; grid-template-columns: 116px 1fr; gap: 16px; border-top: 1px solid var(--border); margin-top: 14px; padding-top: 12px; min-height: 58px; }
+  .strip .facts { display: flex; flex-wrap: wrap; gap: 10px 28px; min-width: 0; }
+  .strip .name { font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .strip .value { font-size: 16px; font-weight: 600; line-height: 1.5; font-variant-numeric: tabular-nums; }
+  .strip .value small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .strip .none { margin-top: 18px; font-size: 14px; line-height: 24px; color: var(--muted); }
+  .strip .fact { min-width: 72px; }
+  .strip .mark { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 1px; }
+  .strip .item { margin-right: 14px; white-space: nowrap; }
+  .strip .mark.morning { border-radius: 50%; }
+  .strip .mark.afternoon { transform: rotate(45deg); border-radius: 1px; }
+  /* Equal columns on every row, so the bars compare. */
+  .strip .kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+  .strip .bar { height: 4px; border-radius: 2px; margin-top: 4px; background: var(--green); }
+  .strip .bar.others { background: var(--muted); }
   .now { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 28px; margin: 8px 0 18px; }
   .now .name { font-size: 13px; color: var(--muted); }
   .now .value { font-size: 34px; font-weight: 650; line-height: 1.2; letter-spacing: -.6px; }
@@ -129,7 +144,6 @@
   .now .going .value { color: var(--green); }
   .now .overdue .value { color: var(--amber); }
   .now .note { font-size: 13px; color: var(--muted); }
-  .mix { font-size: 13px; margin-top: 8px; }
   .empty { color: var(--muted); font-style: italic; font-size: 14px; }
 
   svg text { fill: var(--muted); font: 11px var(--mono); }
@@ -192,8 +206,8 @@
     <h2>Activity</h2>
     <div class="now" id="activityNow"></div>
     <div class="chart" id="activityChart"></div>
-    <div class="mix" id="activityMix"></div>
-    <div class="readout" id="activityReadout"></div>
+    <div class="strip" id="activityReadout"></div>
+    <div class="strip" id="activityMix"></div>
   </section>
 
   <section class="panel" id="sleepPanel">
@@ -206,7 +220,7 @@
       <span><i style="background:var(--amber);height:2px;vertical-align:3px"></i>median</span>
     </div>
     <div class="chart" id="sleepChart"></div>
-    <div class="readout" id="sleepReadout"></div>
+    <div class="strip" id="sleepReadout"></div>
   </section>
 
   <section class="panel" id="energyPanel">
@@ -217,13 +231,13 @@
       <span><i class="mean"></i>daily mean</span>
     </div>
     <div class="chart" id="energyChart"></div>
-    <div class="readout" id="energyReadout"></div>
+    <div class="strip" id="energyReadout"></div>
   </section>
 
   <section class="panel" id="vitalsPanel">
     <h2>Vitals and steps</h2>
     <div class="chart" id="vitalsChart"></div>
-    <div class="readout" id="vitalsReadout"></div>
+    <div class="strip" id="vitalsReadout"></div>
   </section>
 
   <section class="panel" id="gridPanel">
@@ -235,7 +249,7 @@
       <span><i class="hatched"></i>unknown: nobody answered, or not asked</span>
     </div>
     <div class="chart" id="gridChart"></div>
-    <div class="readout" id="gridReadout"></div>
+    <div class="strip" id="gridReadout"></div>
   </section>
 
   <footer>From your notes, written by Thock into data.js. Unknown days are never counted as fine.</footer>
@@ -356,9 +370,6 @@
   function shortDay(ms) {
     return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
   }
-  function longDay(ms) {
-    return new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
-  }
   function duration(minutes) {
     return Math.floor(minutes / 60) + "h" + String(minutes % 60).padStart(2, "0");
   }
@@ -468,7 +479,15 @@
   }
 
   const plural = (count, word) => count + " " + word + (count === 1 ? "" : "s");
-  const activityName = (workout) => workout.activity.replaceAll("-", " ");
+  const SHORT_ACTIVITY = {
+    "traditional-strength-training": "Strength",
+    "functional-strength-training": "Functional strength",
+    "high-intensity-interval-training": "HIIT",
+  };
+  function activityName(workout) {
+    const name = workout.activity.replaceAll("-", " ");
+    return SHORT_ACTIVITY[workout.activity] || name.charAt(0).toUpperCase() + name.slice(1);
+  }
   const minutesOf = (ms) => (activity.active.get(ms) || []).reduce((sum, workout) => sum + workout.minutes, 0);
 
   function drawActivityNow() {
@@ -506,6 +525,7 @@
     const mix = $("activityMix");
     clear(box);
     clear(mix);
+    mix.hidden = activity.last === null;
     if (activity.last === null) {
       el("div", "empty", "No workouts yet. They come from Apple Health through the phone's import.", box);
       return;
@@ -572,23 +592,34 @@
       for (const workout of activity.active.get(ms)) sessions.set(activityName(workout), (sessions.get(activityName(workout)) || 0) + 1);
     }
     const kinds = [...sessions].sort((a, b) => b[1] - a[1]);
-    const shown = kinds.slice(0, 4).map(([name, count]) => name + " ×" + count);
-    if (kinds.length > 4) shown.push(kinds.length - 4 + " more");
-    mix.textContent = activeDays
-      ? plural(activeDays, "active day") + ", " + duration(total) + ": " + shown.join(", ")
-      : "No workouts in this range.";
+    const shown = kinds.length > 5 ? kinds.slice(0, 4) : kinds;
+    const others = kinds.slice(shown.length).reduce((sum, [, count]) => sum + count, 0);
+    if (others) shown.push(["Others", others]);
+    const most = Math.max(...shown.map(([, count]) => count));
+    const totals = el("div", null, null, mix);
+    el("div", "name", plural(activeDays, "active day"), totals);
+    el("div", "value", duration(total), totals);
+    const facts = el("div", "facts kinds", null, mix);
+    if (!activeDays) el("div", "none", "No workouts in this range", facts);
+    for (const [name, count] of shown) {
+      const kind = fact(facts, { name, value: "×" + count });
+      el("div", name === "Others" ? "bar others" : "bar", null, kind).style.width = count / most * 100 + "%";
+    }
   }
 
   function activityReadout(ms) {
     const kind = activity.status(ms);
-    if (kind === "unknown") return ["no phone data: unknown"];
-    if (kind === "open") return ["nothing yet"];
-    if (kind === "rest") return ["no workout"];
-    const parts = activity.active.get(ms).map((workout) => activityName(workout) + " " + workout.start + ", " + workout.minutes + " min"
-      + (workout.energy != null ? ", " + workout.energy + " kcal" : ""));
+    if (kind === "unknown") return "Unknown: no phone data";
+    if (kind === "open") return "Nothing yet";
+    if (kind === "rest") return "No workout";
+    const facts = activity.active.get(ms).map((workout) => ({
+      name: activityName(workout) + " at " + workout.start,
+      value: workout.minutes + " min",
+      unit: workout.energy != null ? workout.energy + " kcal" : null,
+    }));
     const run = activity.runs.find((candidate) => candidate.kind === "active" && ms < candidate.start + candidate.length * DAY_MS);
-    if (run.length > 1) parts.push("day " + ((ms - run.start) / DAY_MS + 1) + " of " + run.length + " in a row");
-    return parts;
+    if (run.length > 1) facts.push({ name: "In a row", value: "Day " + ((ms - run.start) / DAY_MS + 1), unit: "of " + run.length });
+    return facts;
   }
 
   function nightTotal(day) {
@@ -818,11 +849,33 @@
     return day.missed.includes(line.key) ? "missed" : "cell-empty";
   }
 
-  function readout(id, ms, parts) {
+  // One labelled value. `items` are values with a colour of their own.
+  function fact(parent, { name, value, unit, mark, shape, items }) {
+    const node = el("div", "fact", null, parent);
+    el("div", "name", name, node);
+    const line = el("div", "value", null, node);
+    const addMark = (color, box) => { el("i", shape ? "mark " + shape : "mark", null, box).style.background = color; };
+    if (mark) addMark(mark, line);
+    if (value != null) line.appendChild(document.createTextNode(value));
+    if (unit) el("small", null, unit, line);
+    for (const item of items || []) {
+      const box = el("span", "item", null, line);
+      addMark(item.color, box);
+      box.appendChild(document.createTextNode(item.name));
+    }
+    return node;
+  }
+
+  // The selected day under a chart: its facts, or one sentence when it has none.
+  function readout(id, ms, facts) {
     const box = $(id);
     clear(box);
-    el("b", null, longDay(ms), box);
-    box.appendChild(document.createTextNode(" · " + parts.join(" · ")));
+    const date = el("div", null, null, box);
+    el("div", "name", new Date(ms).toLocaleDateString(undefined, { weekday: "long", timeZone: "UTC" }), date);
+    el("div", "value", shortDay(ms), date);
+    const list = el("div", "facts", null, box);
+    if (typeof facts === "string") el("div", "none", facts, list);
+    else for (const item of facts) fact(list, item);
   }
 
   function select(index) {
@@ -834,40 +887,51 @@
     readout("activityReadout", ms, activityReadout(ms));
 
     const nights = (day && day.sleep) || [];
-    readout("sleepReadout", ms, nights.length ? nights.map((night) => {
-      const parts = [night.start + "–" + night.end, "asleep " + duration(night.asleep)];
-      if (night.deep != null) parts.push("deep " + duration(night.deep));
-      if (night.rem != null) parts.push("REM " + duration(night.rem));
-      if (night.core != null) parts.push("core " + duration(night.core));
-      if (night.awake != null) parts.push("awake " + duration(night.awake));
-      return parts.join(", ");
-    }) : ["no sleep record"]);
+    // A value the day lacks keeps its place, so the others don't move.
+    const known = (value, format) => (value == null ? "–" : format(value));
+    readout("sleepReadout", ms, nights.length ? nights.flatMap((night) => [
+      { name: "Asleep", value: duration(night.asleep) },
+      { name: "Bed to wake", value: night.start + "–" + night.end },
+      { name: "Deep", value: known(night.deep, duration), mark: "var(--deep)" },
+      { name: "REM", value: known(night.rem, duration), mark: "var(--rem)" },
+      { name: "Core", value: known(night.core, duration), mark: "var(--core)" },
+      { name: "Awake", value: known(night.awake, duration) },
+    ]) : "No sleep record");
 
     const readings = readingsOf(day).slice().sort((a, b) => (a.time < b.time ? -1 : 1));
     readout("energyReadout", ms, readings.length
-      ? readings.map((reading) => reading.level + " at " + reading.time)
-      : [ms < view.today ? "no reading: unknown" : "no reading yet"]);
+      ? readings.map((reading) => ({
+        name: reading.time,
+        value: String(reading.level),
+        unit: "of 5",
+        mark: isMorning(reading) ? "var(--morning)" : "var(--afternoon)",
+        shape: isMorning(reading) ? "morning" : "afternoon",
+      }))
+      : ms < view.today ? "Unknown: no reading" : "No reading yet");
 
     const vitals = (day && day.vitals) || {};
-    const vitalParts = [];
-    if (vitals.rhr != null) vitalParts.push("resting HR " + vitals.rhr + " bpm");
-    if (vitals.hrv != null) vitalParts.push("HRV " + vitals.hrv + " ms");
-    if (vitals.steps != null) vitalParts.push(vitals.steps.toLocaleString() + " steps");
-    if (vitals.active != null) vitalParts.push(vitals.active + " kcal active");
-    readout("vitalsReadout", ms, vitalParts.length ? vitalParts : ["no vitals"]);
+    const number = (value) => value.toLocaleString();
+    readout("vitalsReadout", ms, Object.keys(vitals).length ? [
+      { name: "Resting HR", value: known(vitals.rhr, number), unit: vitals.rhr != null && "bpm" },
+      { name: "HRV", value: known(vitals.hrv, number), unit: vitals.hrv != null && "ms" },
+      { name: "Steps", value: known(vitals.steps, number) },
+      { name: "Active energy", value: known(vitals.active, number), unit: vitals.active != null && "kcal" },
+    ] : ms < view.today ? "No vitals" : "Today's vitals arrive tomorrow");
 
-    const gridParts = [];
-    if (!day || !day.checkIn) {
-      gridParts.push(ms < view.today ? "nobody answered: unknown" : "not answered yet");
-    } else if (day.checkIn === "none") {
-      gridParts.push("nobody answered: unknown");
-    } else {
-      gridParts.push(day.checkIn === "fine" ? "nothing unusual" : day.symptoms.map((key) => nameOf(symptomNames, key)).join(", "));
-      gridParts.push(day.had == null ? "exposures not asked" : "had " + (day.had.length ? day.had.map((key) => nameOf(exposureNames, key)).join(", ") : "nothing"));
-      if (day.missed == null) gridParts.push("medication unknown");
-      else if (day.missed.length) gridParts.push("missed " + day.missed.map((key) => nameOf(medicationNames, key)).join(", "));
-    }
-    readout("gridReadout", ms, gridParts);
+    readout("gridReadout", ms, gridReadout(day, ms));
+  }
+
+  function gridReadout(day, ms) {
+    if (!day || !day.checkIn) return ms < view.today ? "Unknown: nobody answered" : "Not answered yet";
+    if (day.checkIn === "none") return "Unknown: nobody answered";
+    const listed = (name, keys, map, color, nothing) => (keys && keys.length
+      ? { name, items: keys.map((key) => ({ name: nameOf(map, key), color })) }
+      : { name, value: keys ? nothing : "Unknown" });
+    return [
+      listed("Symptoms", day.symptoms || [], symptomNames, "var(--purple)", "Nothing unusual"),
+      listed("Had", day.had, exposureNames, "var(--cyan)", "Nothing"),
+      listed("Missed medication", day.missed, medicationNames, "var(--amber)", "None"),
+    ];
   }
 
   function render() {

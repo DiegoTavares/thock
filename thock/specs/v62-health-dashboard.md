@@ -159,7 +159,7 @@ loaded. Three sections, each over a shared range of the last 30 days, 90 days or
    left.
 
 The three sections share one selected day. Its details (bed and wake times, the workout, the
-values) are a line of text under each chart, not a floating tooltip. Hovering selects a day; with
+values) are written under each chart (V64 §2 has the layout), not in a floating tooltip. Hovering selects a day; with
 a chart focused, `left`/`right`, `h`/`l`, `home` and `end` move it.
 
 Rules the page follows, which are also what an agent editing it is told (§4.4):
