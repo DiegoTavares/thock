@@ -34,7 +34,7 @@ pub fn receive(
         check_is_free(&fs, &folder).await?;
         let answering = Answering::new()?;
         let port = answering.port;
-        let addresses = smol::unblock(move || own_addresses(port)).await;
+        let addresses = own_addresses();
         ensure!(
             !addresses.is_empty(),
             "This computer has no address on a network."

@@ -794,6 +794,14 @@ pub fn status_for_copy(
         Attention::None
     });
     if !copy.is_connected && !copy.is_looking {
+        let row = match copy.silent_port {
+            Some(port) => row.detail(format!(
+                "Check that Thock is open on {owner}, that both computers are on the same \
+                 network, and that the firewall of {owner} lets this computer in on port {port}.",
+                owner = copy.owner
+            )),
+            None => row,
+        };
         return row.action(ActionKind::AddOwnerAddress, "Add an address");
     }
     match restored {
@@ -840,7 +848,13 @@ pub(crate) fn copy_detail(copy: &CopyStatus, now: chrono::DateTime<chrono::Utc>)
         .last_connected
         .map(|last| format!(" since {}", day_or_time(last, now)))
         .unwrap_or_default();
-    format!("{owner} not found{since}; {kept}")
+    match copy.silent_port {
+        Some(port) => format!(
+            "{owner} hasn't answered on port {port}{since}: check that it is on and that its \
+             firewall lets this computer in; {kept}"
+        ),
+        None => format!("{owner} not found{since}; {kept}"),
+    }
 }
 
 /// `14:05` today, then `yesterday`, then `28 Dec`.
@@ -2926,6 +2940,18 @@ mod tests {
             row(&never).summary.as_ref(),
             "home-server not found; your changes are kept here"
         );
+        let silent = CopyStatus {
+            silent_port: Some(7558),
+            ..away.clone()
+        };
+        assert_eq!(
+            row(&silent).summary.as_ref(),
+            "home-server hasn't answered on port 7558 since yesterday: check that it is on and \
+             that its firewall lets this computer in; 3 changes are kept here"
+        );
+        let detail = row(&silent).detail.unwrap();
+        assert!(detail.contains("that Thock is open on home-server"));
+        assert!(!row(&silent).needs_user());
 
         // What the person has to know of.
         let old = CopyStatus {

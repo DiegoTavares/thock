@@ -46,6 +46,7 @@ use crate::routines::{
 };
 use crate::thock_theme::UNFOCUSED_SELECTION_OPACITY;
 use crate::vault::{OnboardingState, Vault, VaultStatus, scaffold_vault};
+use crate::vault_role::{self, NotHere};
 use crate::web_pane::{self, LinkRoute, WebPaneView};
 
 // The pre-V7 key, kept verbatim so the dock's persisted layout survives the
@@ -742,6 +743,15 @@ enum SectionItemKind {
     BridgeClient(ClientView),
 }
 
+/// What this computer keeps up to date in the vault's folder when it opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Upkeep {
+    /// Every file the app ships.
+    Files,
+    /// In a copy, only the links that don't travel.
+    Links,
+}
+
 pub struct RoutinesPanel {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
@@ -751,6 +761,8 @@ pub struct RoutinesPanel {
     /// ready markers; folded into the refresh snapshot so a new or edited
     /// definition re-renders without a registry write (V7 §9 trap 2).
     fingerprint: Vec<(String, String)>,
+    /// What was last begun for the vault as it is configured now.
+    upkeep: Option<Upkeep>,
     /// Keyboard cursor over the flat row list. `None` means the highlight
     /// follows whichever link matches the active editor item.
     selected_index: Option<usize>,
@@ -897,6 +909,7 @@ impl RoutinesPanel {
                 focus_handle: focus_handle.clone(),
                 vault_status: VaultStatus::NotAVault,
                 fingerprint: Vec::new(),
+                upkeep: None,
                 selected_index: None,
                 focused: false,
                 routines: Vec::new(),
@@ -928,6 +941,7 @@ impl RoutinesPanel {
                 .chain(bridge_subscription)
                 .collect(),
             };
+            vault_role::observe(&this.project, cx, Self::reconcile_routines);
             this.refresh_vault_status(cx);
             // Startup check: a marker written while the app was closed still
             // completes onboarding "on next focus" (V5 §7.4).
@@ -957,6 +971,7 @@ impl RoutinesPanel {
             self.refresh_routines();
             self.reload_collections(cx);
             if status_changed {
+                self.upkeep = None;
                 self.reconcile_routines(cx);
             }
             self.offer_ready_routines(cx);
@@ -1095,12 +1110,29 @@ impl RoutinesPanel {
     /// (re)detected, so a vault opened after an app update self-heals any
     /// newly shipped files that a plain open would otherwise never create.
     /// Idempotent and never clobbers user edits.
+    ///
+    /// The shipped files of a copy come from its owner, whose Thock may ship
+    /// others: made here too, each would become a second version (V65 §9.1).
     fn reconcile_routines(&mut self, cx: &mut Context<Self>) {
         let VaultStatus::Valid(vault) = &self.vault_status else {
             return;
         };
+        let upkeep = match vault_role::not_here(&self.project, cx) {
+            None => Upkeep::Files,
+            Some(NotHere::RunsOn(_)) => Upkeep::Links,
+            // Called again when the role is known or changes.
+            Some(NotHere::NotKnownYet | NotHere::AnotherThock | NotHere::HandingOver) => return,
+        };
+        if self.upkeep.replace(upkeep) == Some(upkeep) {
+            return;
+        }
         let vault = vault.clone();
-        let reconcile = cx.background_spawn(async move { routines::reconcile_vault(&vault) });
+        let reconcile = cx.background_spawn(async move {
+            match upkeep {
+                Upkeep::Files => routines::reconcile_vault(&vault),
+                Upkeep::Links => routines::link_instructions_in_copy(&vault.root),
+            }
+        });
         cx.spawn(async move |this, cx| {
             reconcile.await?;
             this.update(cx, |this, cx| {

@@ -1061,25 +1061,41 @@ pub(crate) fn desk_name() -> String {
 /// machine would route out through, with the name second as a hint (§7).
 /// Resolving blocks: call from a background thread.
 pub(crate) fn desk_addresses(port: u16) -> Vec<String> {
-    let local_name = format!("{}.local", desk_name());
-    let mut addresses = Vec::new();
-    if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0")
-        && socket.connect("10.255.255.255:1").is_ok()
-        && let Ok(local) = socket.local_addr()
-        && !local.ip().is_loopback()
-    {
-        addresses.push(local.ip().to_string());
-    }
+    let local_name = local_name(&desk_name());
     let resolves = (local_name.as_str(), port)
         .to_socket_addrs()
         .map(|mut found| found.next().is_some())
         .unwrap_or(false);
+    let mut addresses = unchecked_desk_addresses();
     if resolves {
+        addresses.retain(|address| *address != local_name);
         addresses.insert(0, local_name);
-    } else {
-        addresses.push(local_name);
     }
     addresses
+}
+
+/// The same address and name for whoever tries all of them at once, so that
+/// their order doesn't matter. Returns at once: a Mac can take many seconds to
+/// find out about its own name.
+pub(crate) fn unchecked_desk_addresses() -> Vec<String> {
+    addresses_of(route_address(), &desk_name())
+}
+
+fn addresses_of(route: Option<IpAddr>, name: &str) -> Vec<String> {
+    let route = route.map(|address| address.to_string());
+    route.into_iter().chain([local_name(name)]).collect()
+}
+
+fn local_name(name: &str) -> String {
+    format!("{name}.local")
+}
+
+/// The IPv4 address this machine would route out through. Nothing is sent.
+fn route_address() -> Option<IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("10.255.255.255:1").ok()?;
+    let address = socket.local_addr().ok()?.ip();
+    (!address.is_loopback()).then_some(address)
 }
 
 async fn load_server_files(
@@ -2565,6 +2581,16 @@ mod tests {
         response
             .tool_result()
             .unwrap_or_else(|| panic!("not a tool result: {body}"))
+    }
+
+    #[test]
+    fn the_address_is_there_whether_or_not_the_name_can_be_found() {
+        let route = Some("192.0.2.10".parse().unwrap());
+        assert_eq!(
+            addresses_of(route, "home-server"),
+            ["192.0.2.10", "home-server.local"]
+        );
+        assert_eq!(addresses_of(None, "home-server"), ["home-server.local"]);
     }
 
     #[gpui::test]

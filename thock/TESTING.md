@@ -90,6 +90,15 @@ The suites run both ends of V65 (`handover::`, `editor_sync::`, `owner_sync::`),
 with a stand-in Plus server. Before a release that touches them, run spec `v65-vault-owner.md` §11
 between two real computers, ideally a Mac and a Linux one, with a test vault and a paired phone:
 
+First let the owner's port 7558 through its firewall for the other computers, and do the same on the
+computer the vault will move to: the owner is the one that is called, so a move reverses who dials.
+With `ufw`, for example: `sudo ufw allow from 192.0.2.0/24 to any port 7558 proto tcp`, with your own
+network's addresses.
+
+- [ ] **Joining an empty folder** on a computer with another version of Thock makes no second
+  versions, and the link from *Connect a computer* on a Mac shows at once.
+- [ ] **A closed port.** With the owner's port closed, the other computer's status names the port and
+  the firewall, and its changes arrive once it is open.
 - [ ] **A move to a new computer.** *Receive a vault* into an empty folder there, *Move vault to*
   here with its link. While it runs, save a note here and send a capture from the phone. Both end
   up on the new owner, and the phone's next note arrives there.

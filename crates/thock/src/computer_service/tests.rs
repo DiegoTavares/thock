@@ -267,8 +267,12 @@ fn refused(error: LinkError) -> Refusal {
     }
 }
 
-fn not_found() -> LinkError {
-    LinkError::NotFound("home-server".to_string())
+/// Its address is known, but nobody there says anything.
+fn no_answer(contact: &OwnerContact) -> LinkError {
+    LinkError::NoAnswer {
+        owner: "home-server".to_string(),
+        port: contact.port,
+    }
 }
 
 // --- when the listener is open ---
@@ -591,7 +595,11 @@ async fn five_wrong_codes_shut_an_address_out_for_a_minute(cx: &mut TestAppConte
     let error = pair_with_owner(&invite, OWN_NAME, &executor)
         .await
         .unwrap_err();
-    assert_eq!(error, not_found(), "even the right code is not heard");
+    assert_eq!(
+        error,
+        no_answer(&OwnerContact::from(&invite)),
+        "even the right code is not heard"
+    );
     cx.executor().advance_clock(SHUT_FOR);
     pair_with_owner(&invite, OWN_NAME, &executor).await.unwrap();
 }
@@ -611,7 +619,7 @@ async fn unknown_secrets_are_refused_and_shut_an_address_out(cx: &mut TestAppCon
     let error = say_hello(cx, &paired.contact, hello(&paired))
         .await
         .unwrap_err();
-    assert_eq!(error, not_found());
+    assert_eq!(error, no_answer(&paired.contact));
     cx.executor().advance_clock(SHUT_FOR);
     say_hello(cx, &paired.contact, hello(&paired))
         .await
@@ -661,7 +669,10 @@ async fn the_last_computer_hears_that_it_is_forgotten(cx: &mut TestAppContext) {
     // and then somebody is who isn't the owner.
     let error = forget().await.unwrap_err();
     let another = LinkError::NotTheOwner("home-server".to_string());
-    assert!(error == not_found() || error == another, "{error:?}");
+    assert!(
+        error == no_answer(&paired.contact) || error == another,
+        "{error:?}"
+    );
 }
 
 /// It is no longer listed, so nobody could disconnect it any more.
@@ -1134,4 +1145,20 @@ async fn added_addresses_are_offered(cx: &mut TestAppContext) {
         assert!(add(wrong, cx).await.is_err(), "{wrong}");
     }
     assert_eq!(owner.link(cx).await.addresses, ["192.0.2.7", "127.0.0.1"]);
+}
+
+/// Finding out whether the name can be found takes a Mac longer than anyone
+/// should wait for a link, so nothing here does.
+#[gpui::test]
+async fn a_link_has_this_computers_own_name_and_address(cx: &mut TestAppContext) {
+    let owner = owner(cx, LOOPBACK).await;
+    owner.service.update(cx, |service, cx| {
+        service.own_addresses = unchecked_desk_addresses;
+        service.open_vault(None, cx);
+        service.open_vault(Some("/vault".into()), cx);
+    });
+    let invite = owner.link(cx).await;
+    assert_eq!(invite.addresses, unchecked_desk_addresses());
+    let name = format!("{}.local", desk_name());
+    assert!(invite.addresses.contains(&name), "{invite:?}");
 }

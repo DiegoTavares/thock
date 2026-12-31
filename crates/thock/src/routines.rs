@@ -1935,6 +1935,26 @@ fn link_agent_instructions(vault_root: &Path, link_name: &str) -> Result<()> {
     )
 }
 
+/// What [`reconcile_vault`] leaves to do in a copy of a vault that another
+/// computer owns (V65 §9.1): the links to `AGENTS.md`, which don't travel. It
+/// makes no file, since any file here is sent to the owner. Blocking I/O.
+pub fn link_instructions_in_copy(vault_root: &Path) -> Result<()> {
+    if !vault_root.join(AGENT_INSTRUCTIONS_PATH).is_file() {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    for link_name in AGENT_INSTRUCTION_LINKS {
+        let link = vault_root.join(link_name);
+        match std::os::unix::fs::symlink(AGENT_INSTRUCTIONS_PATH, &link) {
+            Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists => {
+                return Err(error).with_context(|| format!("linking {}", link.display()));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// The per-vault-open reconcile pass: migrates pre-V7 layouts (§2), keeps the
 /// core authoring files present, and re-materializes every enabled catalog
 /// Routine (create-if-missing) so a vault opened after an app update gains

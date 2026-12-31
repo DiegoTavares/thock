@@ -137,8 +137,7 @@ async fn keep_calling(computers: Arc<Computers>, name: String, called: Called, s
                     && constant_time_eq(hello.secret.as_str(), secret.as_str()),
                 "an answer from someone else"
             );
-            let port = computers.state().config.port;
-            serve(channel, hello, name.clone(), port, computers.clone()).await
+            serve(channel, hello, name.clone(), computers.clone()).await
         };
         match served.await {
             Ok(()) => pause = FIRST_PAUSE,
@@ -245,12 +244,12 @@ impl Answering {
     }
 }
 
-/// This computer's names and addresses as others may use them. Slow.
-pub(crate) fn own_addresses(port: u16) -> Vec<String> {
+/// This computer's names and addresses as others may use them.
+pub(crate) fn own_addresses() -> Vec<String> {
     if cfg!(test) {
         return vec!["127.0.0.1".to_string()];
     }
-    let mut addresses = desk_addresses(port);
+    let mut addresses = unchecked_desk_addresses();
     addresses.retain(|address| is_address(address));
     addresses.truncate(MAX_ADDRESSES);
     addresses
@@ -361,11 +360,7 @@ impl ComputerService {
                 )
                 .await?;
             }
-            let addresses = {
-                let computers = computers.clone();
-                cx.background_spawn(async move { computers.addresses(port).await })
-                    .await
-            };
+            let addresses = computers.addresses();
             Ok(OwnerContact {
                 name: computers.name.clone(),
                 fingerprint: identity.fingerprint().to_string(),

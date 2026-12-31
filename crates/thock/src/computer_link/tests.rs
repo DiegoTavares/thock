@@ -9,7 +9,9 @@ use fs::{FakeFs, RealFs};
 use gpui::TestAppContext;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
+use std::cell::RefCell;
 use std::net::TcpListener;
+use std::rc::Rc;
 
 /// SHA-256 of 300 MB (300 × 2^20) of zeros.
 const ZEROS_300_MB: u64 = 300 * 1024 * 1024;
@@ -2149,6 +2151,40 @@ fn only_private_networks_may_call_unless_an_address_was_chosen() {
     }
 }
 
+fn no_answer(port: u16) -> LinkError {
+    LinkError::NoAnswer {
+        owner: "home-server".to_string(),
+        port,
+    }
+}
+
+/// A firewall that drops calls looks like this one: nothing ever comes back.
+#[gpui::test]
+async fn an_owner_that_stays_silent_is_told_from_one_that_is_not_found(cx: &mut TestAppContext) {
+    allow_sockets(cx);
+    let identity = Identity::generate().unwrap();
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let result = Rc::new(RefCell::new(None));
+    let executor = cx.executor();
+    let _dialling = cx.foreground_executor().spawn({
+        let (result, contact) = (result.clone(), contact(&identity, port));
+        async move { *result.borrow_mut() = Some(dial(&contact, &executor).await.map(drop)) }
+    });
+    wait_at(FAST, cx, "the call is given up", || {
+        result.borrow().is_some()
+    });
+    assert_eq!(result.take(), Some(Err(no_answer(port))));
+
+    let nowhere = OwnerContact {
+        addresses: Vec::new(),
+        ..contact(&identity, port)
+    };
+    let error = dial(&nowhere, &cx.executor()).await.map(drop);
+    let not_found = LinkError::NotFound("home-server".to_string());
+    assert_eq!(error, Err(not_found));
+}
+
 #[gpui::test]
 async fn nobody_answering_is_tried_again_after_a_growing_pause(cx: &mut TestAppContext) {
     let fs = allow_sockets(cx);
@@ -2168,7 +2204,7 @@ async fn nobody_answering_is_tried_again_after_a_growing_pause(cx: &mut TestAppC
     );
     for expected in [1, 2, 4, 8, 16, 32, 60, 60] {
         let (error, pause) = next_failure(&mut told).await;
-        assert_eq!(error, LinkError::NotFound("home-server".to_string()));
+        assert_eq!(error, no_answer(port));
         assert_eq!(pause, Duration::from_secs(expected));
         cx.executor().advance_clock(pause);
     }
