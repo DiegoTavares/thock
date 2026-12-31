@@ -310,6 +310,21 @@ impl<'a> Computer<'a> {
         self.cx.read(|cx| editor_sync::for_project(project, cx))
     }
 
+    /// An owner that was started again has read who edits its vault. The other
+    /// computer doesn't show that: its old connection can look open for a while.
+    fn lists(&self, name: &str) -> bool {
+        let config = self
+            .app()
+            .service
+            .read_with(self.cx, |service, _| service.config());
+        config.is_some_and(|config| {
+            config
+                .computers
+                .iter()
+                .any(|computer| computer.name == name)
+        })
+    }
+
     fn is_settled(&self) -> bool {
         self.editor().is_some_and(|editor| {
             editor.read_with(self.cx, |editor, _| editor.settled_link().is_some())
@@ -632,7 +647,10 @@ async fn stopped_at(point: Point, home: &mut TestAppContext, laptop: &mut TestAp
     }
     if !is_offered {
         eventually("both are in step", &[&home, &laptop], |both| {
-            both[0].does_the_jobs() && both[1].is_settled() && both[0].files() == both[1].files()
+            both[0].does_the_jobs()
+                && both[0].lists(LAPTOP)
+                && both[1].is_settled()
+                && both[0].files() == both[1].files()
         })
         .await;
         assert!(laptop.is_copy_of(HOME));
@@ -2008,7 +2026,7 @@ async fn a_service_without_the_keys_does_not_give_the_vault_away(
     home.cx.update(headless::pretend_for_test);
     home.start().await;
     eventually("it is open", &[&home, &laptop], |both| {
-        both[0].does_the_jobs() && both[1].is_settled()
+        both[0].does_the_jobs() && both[0].lists(LAPTOP) && both[1].is_settled()
     })
     .await;
     home.move_to(LAPTOP);
@@ -2041,7 +2059,7 @@ async fn a_vault_key_never_moves_without_plus(
     laptop.keep(&key, "the key of another vault").await;
     home.start().await;
     eventually("both are in step", &[&home, &laptop], |both| {
-        both[0].does_the_jobs() && both[1].is_settled()
+        both[0].does_the_jobs() && both[0].lists(LAPTOP) && both[1].is_settled()
     })
     .await;
     home.move_to(LAPTOP);
