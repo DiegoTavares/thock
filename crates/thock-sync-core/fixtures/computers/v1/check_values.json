@@ -1,0 +1,61 @@
+{
+  "first": "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f",
+  "changes": [
+    {
+      "number": 1,
+      "path": "daily/2026-12-30.md",
+      "hash": "87428fc522803d31065e7bce3cf03fe475096631e5e07bbd7a0fde60c4cf25c7",
+      "check": "6710e075ba4561c9035112699c5d165128e2f21f1ab87f448e58bb888b5ed0b8"
+    },
+    {
+      "number": 2,
+      "path": "notes/café.md",
+      "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "check": "fa4b5040ee36b779c18523236c5967eab0c3ea763b4715897364f99422795623"
+    },
+    {
+      "number": 3,
+      "path": "daily/2026-12-30.md",
+      "hash": null,
+      "check": "7e3ae5e81fe82faa54d21b02c7ca4aafe4ef3a4a0a73101ef62aad919ef78d7c"
+    }
+  ],
+  "continues": [
+    {
+      "name": "the same value at the head",
+      "have_through": 3,
+      "check": "7e3ae5e81fe82faa54d21b02c7ca4aafe4ef3a4a0a73101ef62aad919ef78d7c",
+      "continues": true
+    },
+    {
+      "name": "the same value further back",
+      "have_through": 1,
+      "check": "6710e075ba4561c9035112699c5d165128e2f21f1ab87f448e58bb888b5ed0b8",
+      "continues": true
+    },
+    {
+      "name": "the first value",
+      "have_through": 0,
+      "check": "5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f",
+      "continues": true
+    },
+    {
+      "name": "a different value for the number",
+      "have_through": 2,
+      "check": "6710e075ba4561c9035112699c5d165128e2f21f1ab87f448e58bb888b5ed0b8",
+      "continues": false
+    },
+    {
+      "name": "a position above the head",
+      "have_through": 4,
+      "check": "7e3ae5e81fe82faa54d21b02c7ca4aafe4ef3a4a0a73101ef62aad919ef78d7c",
+      "continues": false
+    },
+    {
+      "name": "no value sent",
+      "have_through": 0,
+      "check": "",
+      "continues": false
+    }
+  ]
+}

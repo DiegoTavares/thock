@@ -8,23 +8,27 @@
 //! `GIT_DIR`/`GIT_WORK_TREE` scoping. There is intentionally no user-facing
 //! surface here: no panel, no actions, no notifications.
 
+pub(crate) mod moved_history;
+
 use anyhow::{Context as _, Result};
 use chrono::Utc;
 use fs::Fs;
 use git::repository::{GitRepositoryCheckpoint, RealGitRepository};
 use gpui::{
-    App, AppContext as _, BackgroundExecutor, Context, Entity, EntityId, Global, Subscription, Task,
+    App, AppContext as _, AsyncApp, BackgroundExecutor, Context, Entity, EntityId, Global,
+    Subscription, Task,
 };
 use project::{Project, WorktreeId};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::vault::{HistoryConfig, VAULT_CONFIG_FILE, VAULT_MARKER_DIR, Vault, VaultStatus};
+use crate::vault_role;
 
 const HISTORY_DIR: &str = "history";
 const CHECKPOINTS_BRANCH: &str = "checkpoints";
@@ -32,9 +36,12 @@ const CHECKPOINTS_REF: &str = "refs/heads/checkpoints";
 const AUTHOR_NAME: &str = "Thock";
 const AUTHOR_EMAIL: &str = "history@thock.local";
 /// The history repo must always ignore its own git-dir — a snapshot would
-/// otherwise include its own objects and grow without bound. `.git` is listed
-/// for clarity even though git never tracks a directory with that name.
-const BASE_EXCLUDES: &str = "/.thock/history/\n/.git/\n";
+/// otherwise include its own objects and grow without bound. So would one that
+/// is on its way here or was put aside for it. `.git` is listed for clarity even
+/// though git never tracks a directory with that name.
+const BASE_EXCLUDES: &str =
+    "/.thock/history/\n/.thock/history-incoming/\n/.thock/history-since-joining/\n/.git/\n";
+const WAIT_AGAIN: Duration = Duration::from_millis(100);
 const HEARTBEAT_POLL_INTERVAL: Duration = Duration::from_secs(60);
 
 pub fn init(cx: &mut App) {
@@ -85,6 +92,79 @@ pub fn checkpoint_before_ai_write(project: &Entity<Project>, cx: &mut App) {
     }
 }
 
+/// Takes the restore point that a handover starts from, and waits for it.
+pub(crate) async fn checkpoint_for_handover(project: &Entity<Project>, cx: &mut AsyncApp) {
+    let service = cx.update(|cx| {
+        cx.default_global::<GlobalHistoryServices>()
+            .0
+            .get(&project.entity_id())
+            .cloned()
+    });
+    let Some(service) = service else {
+        return;
+    };
+    service.update(cx, |service, cx| {
+        service.checkpoint_all(CheckpointTrigger::Handover, cx)
+    });
+    while service.read_with(cx, |service, _| {
+        service.vaults.values().any(|vault| vault.in_flight)
+    }) {
+        cx.background_executor().timer(WAIT_AGAIN).await;
+    }
+}
+
+/// Keeps the history of an open project, as [`init`] does for a window's.
+#[cfg(test)]
+pub(crate) fn attach_for_test(project: &Entity<Project>, cx: &mut App) {
+    let service = cx.new(|cx| HistoryService::new(project.clone(), None, cx));
+    cx.default_global::<GlobalHistoryServices>()
+        .0
+        .insert(project.entity_id(), service);
+}
+
+/// The vaults whose history nobody may write to.
+#[derive(Default)]
+struct PausedHistories(HashSet<PathBuf>);
+
+impl Global for PausedHistories {}
+
+pub(crate) fn is_paused(root: &Path, cx: &App) -> bool {
+    cx.try_global::<PausedHistories>()
+        .is_some_and(|paused| paused.0.contains(root))
+}
+
+/// Stops the history of the vault in `root` until [`resume`], and waits until
+/// nothing is written to it any more.
+pub(crate) async fn pause(root: &Path, cx: &mut AsyncApp) {
+    cx.update(|cx| {
+        cx.default_global::<PausedHistories>()
+            .0
+            .insert(root.to_path_buf());
+    });
+    loop {
+        let is_busy = cx.update(|cx| {
+            let services = cx.default_global::<GlobalHistoryServices>().0.clone();
+            let mut is_busy = false;
+            for service in services.values() {
+                is_busy |= service.update(cx, |service, _| service.let_go(root));
+            }
+            is_busy
+        });
+        if !is_busy {
+            return;
+        }
+        cx.background_executor().timer(WAIT_AGAIN).await;
+    }
+}
+
+pub(crate) fn resume(root: &Path, cx: &mut App) {
+    cx.default_global::<PausedHistories>().0.remove(root);
+    let services = cx.default_global::<GlobalHistoryServices>().0.clone();
+    for service in services.values() {
+        service.update(cx, |service, cx| service.sync_vaults(cx));
+    }
+}
+
 #[derive(Default)]
 struct GlobalHistoryServices(HashMap<EntityId, Entity<HistoryService>>);
 
@@ -96,6 +176,7 @@ enum CheckpointTrigger {
     Idle,
     Heartbeat,
     PreAiWrite,
+    Handover,
     Close,
 }
 
@@ -106,6 +187,7 @@ impl CheckpointTrigger {
             Self::Idle => "idle",
             Self::Heartbeat => "heartbeat",
             Self::PreAiWrite => "pre-ai-write",
+            Self::Handover => "handover",
             Self::Close => "close",
         }
     }
@@ -210,7 +292,11 @@ impl HistoryService {
 
         for (worktree_id, root) in worktrees {
             let config = match Vault::detect(&root) {
-                VaultStatus::Valid(vault) if vault.config.history.enabled => vault.config.history,
+                VaultStatus::Valid(vault)
+                    if vault.config.history.enabled && !is_paused(&root, cx) =>
+                {
+                    vault.config.history
+                }
                 _ => {
                     self.vaults.remove(&worktree_id);
                     continue;
@@ -224,6 +310,19 @@ impl HistoryService {
                 }
             }
         }
+    }
+
+    /// Drops the vault in `root` unless its history is being written, which
+    /// this returns.
+    fn let_go(&mut self, root: &Path) -> bool {
+        self.vaults.retain(|_, vault| {
+            vault.pending_trigger = None;
+            vault.idle_task = None;
+            vault.root != root
+                || vault.in_flight
+                || matches!(vault.phase, HistoryPhase::Initializing)
+        });
+        self.vaults.values().any(|vault| vault.root == root)
     }
 
     fn start_vault(
@@ -309,6 +408,9 @@ impl HistoryService {
     }
 
     fn note_edit(&mut self, worktree_id: WorktreeId, cx: &mut Context<Self>) {
+        if vault_role::is_viewer(&self.project, cx) {
+            return;
+        }
         let Some(state) = self.vaults.get_mut(&worktree_id) else {
             return;
         };
@@ -336,12 +438,20 @@ impl HistoryService {
         trigger: CheckpointTrigger,
         cx: &mut Context<Self>,
     ) {
+        // The Thock that acts for the vault sees every change of a file. Only
+        // this one knows when an AI is about to write.
+        if trigger != CheckpointTrigger::PreAiWrite && vault_role::is_viewer(&self.project, cx) {
+            return;
+        }
         let Some(state) = self.vaults.get_mut(&worktree_id) else {
             return;
         };
         let HistoryPhase::Ready(repository) = &state.phase else {
             return;
         };
+        if is_paused(&state.root, cx) {
+            return;
+        }
         if state.in_flight {
             // Coalesce: at most one in-flight checkpoint plus one pending.
             state.pending_trigger = Some(trigger);
@@ -465,6 +575,7 @@ async fn open_or_init_repo(
     bundled_git_binary_path: Option<PathBuf>,
     executor: BackgroundExecutor,
 ) -> Result<Arc<RealGitRepository>> {
+    moved_history::adopt(&fs, &work_tree).await?;
     let system_git_binary_path = which::which("git").ok();
     if !fs.is_file(&git_dir.join("HEAD")).await {
         let git_binary_path = system_git_binary_path
@@ -501,11 +612,13 @@ fn vault_config_rel_path() -> String {
 }
 
 fn is_history_repo_path(unix_path: &str) -> bool {
-    let history_prefix = ".thock/history";
-    unix_path == history_prefix
-        || unix_path
-            .strip_prefix(history_prefix)
-            .is_some_and(|rest| rest.starts_with('/'))
+    // `/` ends the name of the folder, or `-incoming/` and the like do.
+    unix_path
+        .strip_prefix(".thock/history")
+        .is_some_and(|rest| {
+            let folder = rest.split('/').next().unwrap_or(rest);
+            folder.is_empty() || folder == "-incoming" || folder == "-since-joining"
+        })
 }
 
 #[cfg(test)]
@@ -517,7 +630,28 @@ mod tests {
         assert!(is_history_repo_path(".thock/history"));
         assert!(is_history_repo_path(".thock/history/objects/ab/cd"));
         assert!(!is_history_repo_path(".thock/config.toml"));
+        assert!(is_history_repo_path(".thock/history-incoming/objects/ab"));
+        assert!(is_history_repo_path(".thock/history-since-joining/HEAD"));
         assert!(!is_history_repo_path(".thock/history-notes.md"));
         assert!(!is_history_repo_path("daily/2026-07-21.md"));
+    }
+
+    /// A computer that edits a copy keeps a history of that copy for itself.
+    #[gpui::test]
+    async fn every_computer_keeps_a_history_of_its_own_files(cx: &mut gpui::TestAppContext) {
+        use crate::vault_role::tests::{all_roles, vault_as};
+        for role in all_roles() {
+            let files = [(".thock/config.toml", "schema = 1\n"), ("a.md", "one\n")];
+            let vault = vault_as(&role, &files, cx).await;
+            let project = vault.project.clone();
+            let service = cx.new(|cx| HistoryService::new(project, None, cx));
+            crate::computer_link::tests::wait_until(cx, "a restore point is made", || {
+                service.read_with(cx, |service, _| {
+                    let mut vaults = service.vaults.values();
+                    vaults.any(|vault| vault.last_checkpoint_at.is_some())
+                })
+            })
+            .await;
+        }
     }
 }

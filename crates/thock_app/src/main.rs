@@ -68,8 +68,8 @@ use crate::thock_app::{CrashHandler, OpenRequestKind, eager_load_active_theme_an
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-fn build_application() -> Application {
-    let platform = gpui_platform::current_platform(false);
+fn build_application(headless: bool) -> Application {
+    let platform = gpui_platform::current_platform(headless);
     if std::env::var("ZED_EXPERIMENTAL_A11Y").as_deref() == Ok("1") {
         Application::with_platform(platform)
     } else {
@@ -105,7 +105,7 @@ fn files_not_created_on_launch(errors: HashMap<io::ErrorKind, Vec<&Path>>) {
         .collect::<Vec<_>>().join("\n\n");
 
     eprintln!("{message}: {error_details}");
-    build_application()
+    build_application(false)
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx| {
             if let Ok(window) = cx.open_window(gpui::WindowOptions::default(), |_, cx| {
@@ -194,7 +194,22 @@ fn main() {
     #[cfg(unix)]
     util::prevent_root_execution();
 
-    let args = Args::parse();
+    let arguments: Vec<_> = env::args_os().collect();
+    let headless = if cli::is_app_command(arguments.get(1..).unwrap_or_default()) {
+        match thock::command_line::parse(&arguments).unwrap_or_else(|error| error.exit()) {
+            thock::command_line::Command::Headless(headless) => Some(headless),
+            thock::command_line::Command::Terminal(command) => run_terminal_command(command),
+        }
+    } else {
+        None
+    };
+    let args = match &headless {
+        Some(headless) => Args {
+            user_data_dir: headless.data.user_data_dir.clone(),
+            ..Args::parse_from(["thock"])
+        },
+        None => Args::parse(),
+    };
 
     // `thock --askpass` makes the app operate in nc/netcat mode for use with askpass
     if let Some(socket) = &args.askpass {
@@ -229,7 +244,16 @@ fn main() {
         Vec::new()
     };
 
+    let headless = headless.map(|headless| {
+        thock::headless::prepare(&headless, io::stdin().lock())
+            .unwrap_or_else(|error| fail_in_terminal(error))
+    });
+    let is_headless = headless.is_some();
+
     let file_errors = init_paths();
+    if is_headless && let Some((kind, paths)) = file_errors.iter().next() {
+        fail_in_terminal(anyhow::anyhow!("{kind} when making {paths:?}"));
+    }
     if !file_errors.is_empty() {
         files_not_created_on_launch(file_errors);
         return;
@@ -237,7 +261,9 @@ fn main() {
 
     zlog::init();
 
-    if stdout_is_a_pty() {
+    if is_headless {
+        zlog::init_output_stderr();
+    } else if stdout_is_a_pty() {
         zlog::init_output_stdout();
     } else {
         let result = zlog::init_output_file(paths::log_file(), Some(paths::old_log_file()));
@@ -285,11 +311,22 @@ fn main() {
             .unwrap_or("unknown"),
     );
 
-    let app = build_application()
+    let mut app = build_application(is_headless)
         .with_assets(Assets)
         .with_restart_arguments(restart_arguments);
 
-    let app_db = db::AppDatabase::new();
+    let app_db = if is_headless {
+        app = app.with_quit_mode(QuitMode::Explicit);
+        // Its own, so that the window that opens next still finds which
+        // windows the last one had.
+        let folder = paths::database_dir().join("service");
+        db::AppDatabase(block_on(db::open_db::<db::AppMigrator>(
+            &folder,
+            *release_channel::RELEASE_CHANNEL,
+        )))
+    } else {
+        db::AppDatabase::new()
+    };
     let system_id = app.background_executor().spawn(system_id());
     let installation_id = app
         .background_executor()
@@ -303,7 +340,10 @@ fn main() {
 
     let (open_listener, mut open_rx) = OpenListener::new();
 
-    let failed_single_instance_check = if *zed_env_vars::ZED_STATELESS
+    // A vault's lock says who acts for it, so one without a screen can run
+    // beside the window.
+    let failed_single_instance_check = if is_headless
+        || *zed_env_vars::ZED_STATELESS
         || *release_channel::RELEASE_CHANNEL == ReleaseChannel::Dev
     {
         false
@@ -430,6 +470,9 @@ fn main() {
         zed_actions::init();
 
         release_channel::init(app_version, cx);
+        if is_headless && let Err(error) = thock::headless::init(cx) {
+            fail_in_terminal(error);
+        }
         gpui_tokio::init(cx);
         if let Some(app_commit_sha) = app_commit_sha {
             AppCommitSha::set_global(app_commit_sha, cx);
@@ -721,8 +764,10 @@ fn main() {
         #[cfg(debug_assertions)]
         watch_languages(fs.clone(), app_state.languages.clone(), cx);
 
-        let menus = app_menus(cx);
-        cx.set_menus(menus);
+        if !is_headless {
+            let menus = app_menus(cx);
+            cx.set_menus(menus);
+        }
 
         if let Some(mut crash_handler) = crash_handler {
             let crash_handler2 = block_on(poll_once(&mut crash_handler));
@@ -743,6 +788,17 @@ fn main() {
         }
 
         initialize_workspace(app_state.clone(), cx);
+
+        if let Some(plan) = headless {
+            let opened = thock::headless::run(plan, app_state, cx);
+            cx.spawn(async move |_| {
+                if let Err(error) = opened.await {
+                    fail_in_terminal(error);
+                }
+            })
+            .detach();
+            return;
+        }
 
         cx.activate(true);
 
@@ -828,6 +884,51 @@ fn main() {
         })
         .detach();
     });
+}
+
+/// Runs a command that needs no app, and ends.
+fn run_terminal_command(command: thock::command_line::TerminalCommand) -> ! {
+    if let Some(directory) = &command.data.user_data_dir {
+        paths::set_custom_data_dir(directory);
+    }
+    if command.needs_keychain() {
+        build_application(true).run(move |cx| {
+            // Says which keychain is this build's.
+            let version = AppVersion::load(env!("CARGO_PKG_VERSION"), None, None);
+            release_channel::init(version, cx);
+            cx.spawn(async move |cx| {
+                let result = thock::command_line::run_with_keychain(
+                    command,
+                    io::stdin().lock(),
+                    &mut io::stdout().lock(),
+                    cx,
+                )
+                .await;
+                match result {
+                    Ok(()) => process::exit(0),
+                    Err(error) => fail_in_terminal(error),
+                }
+            })
+            .detach();
+        });
+        process::exit(1);
+    }
+    let result = thock::command_line::run(
+        command,
+        io::stdin().lock(),
+        &mut io::stdout().lock(),
+        &mut io::stderr().lock(),
+    );
+    match result {
+        Ok(()) => process::exit(0),
+        Err(error) => fail_in_terminal(error),
+    }
+}
+
+/// Ends with a sentence where there is no window to show it in.
+fn fail_in_terminal(error: anyhow::Error) -> ! {
+    eprintln!("{error:#}");
+    process::exit(1)
 }
 
 fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut App) {

@@ -1,0 +1,125 @@
+{
+  "names": [
+    {
+      "path": "daily/2026-12-30.md",
+      "device": "work-laptop",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "daily/2026-12-30 (second version, work-laptop, 2026-12-30 14.05).md",
+        "daily/2026-12-30 (second version, work-laptop, 2026-12-30 14.05 2).md",
+        "daily/2026-12-30 (second version, work-laptop, 2026-12-30 14.05 3).md"
+      ]
+    },
+    {
+      "path": "a.b/archive.tar.gz",
+      "device": "home server",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "a.b/archive.tar (second version, home server, 2026-12-30 14.05).gz"
+      ]
+    },
+    {
+      "path": "Makefile",
+      "device": "work-laptop",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "Makefile (second version, work-laptop, 2026-12-30 14.05)"
+      ]
+    },
+    {
+      "path": "a.b/plain",
+      "device": "work-laptop",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "a.b/plain (second version, work-laptop, 2026-12-30 14.05)"
+      ]
+    },
+    {
+      "path": ".gitignore",
+      "device": "work-laptop",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        ".gitignore (second version, work-laptop, 2026-12-30 14.05)"
+      ]
+    },
+    {
+      "path": ".thock/.hidden.toml",
+      "device": "work-laptop",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        ".thock/.hidden (second version, work-laptop, 2026-12-30 14.05).toml"
+      ]
+    },
+    {
+      "path": "trailing.",
+      "device": "work-laptop",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "trailing. (second version, work-laptop, 2026-12-30 14.05)"
+      ]
+    },
+    {
+      "path": "notes/1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "device": "work-laptop",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "notes/1. aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa (second version, work-laptop, 2026-12-30 14.05)"
+      ]
+    },
+    {
+      "path": "a.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "device": "work-laptop",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "a.xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx (second version, work-laptop, 2026-12-30 14.05)"
+      ]
+    },
+    {
+      "path": "note.md",
+      "device": "../Ana's  (big) laptop, 2",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "note (second version, Anas big laptop 2, 2026-12-30 14.05).md"
+      ]
+    },
+    {
+      "path": "note.md",
+      "device": "Escritório",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "note (second version, Escritório, 2026-12-30 14.05).md"
+      ]
+    },
+    {
+      "path": "note.md",
+      "device": "/.,",
+      "made_at": "2026-12-30T14:05:59Z",
+      "expected": [
+        "note (second version, computer, 2026-12-30 14.05).md"
+      ]
+    },
+    {
+      "path": "note.md",
+      "device": "work-laptop",
+      "made_at": "2026-12-30T22:30:00-03:00",
+      "expected": [
+        "note (second version, work-laptop, 2026-12-31 01.30).md"
+      ]
+    }
+  ],
+  "second_versions": [
+    "note (second version, work-laptop, 2026-12-30 14.05) (second version, tablet, 2026-12-31 09.00).md",
+    "x/note (second version, work-laptop, 2026-12-30 14.05 12)"
+  ],
+  "ordinary": [
+    "daily/2026-12-30.md",
+    "note (second version).md",
+    "note (second version, work-laptop).md",
+    "note (second version, work-laptop, 2026-13-40 14.05).md",
+    "note (second version, work-laptop, 2026-12-30 14.05 1).md",
+    "note (second version, work-laptop, 2026-12-30 14.05) copy.md",
+    " (second version, work-laptop, 2026-12-30 14.05).md",
+    "folder (second version, work-laptop, 2026-12-30 14.05)/note.md",
+    ""
+  ]
+}

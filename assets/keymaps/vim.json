@@ -1050,6 +1050,37 @@
     },
   },
   {
+    "context": "ThockConnectComputerModal",
+    "bindings": {
+      "j": "menu::SelectNext",
+      "k": "menu::SelectPrevious",
+    },
+  },
+  {
+    "context": "ThockSecondVersionsPicker || ThockAllowAgentPicker || ThockDisconnectComputerPicker || ThockDisconnectComputerModal || ThockRemoveThisCopyModal || ThockKeepAsOwnVaultModal",
+    "bindings": {
+      "j": "menu::SelectNext",
+      "k": "menu::SelectPrevious",
+    },
+  },
+  {
+    "context": "ThockRemoveThisCopyModal || ThockKeepAsOwnVaultModal",
+    "bindings": {
+      "h": "menu::SelectParent",
+      "l": "menu::SelectChild",
+      "g g": "menu::SelectFirst",
+      "shift-g": "menu::SelectLast",
+    },
+  },
+  {
+    // Not while typing in one of its lines.
+    "context": "(ThockJoinVaultModal || ThockReceiveVaultModal || ThockMoveVaultToModal) && !Editor",
+    "bindings": {
+      "j": "menu::SelectNext",
+      "k": "menu::SelectPrevious",
+    },
+  },
+  {
     "context": "ThockAgentDetailsModal",
     "bindings": {
       "j": "menu::SelectNext",

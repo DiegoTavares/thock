@@ -29,6 +29,17 @@ refuses a line that names a topic under **What Thock should not keep** in
 `profile.md`, looks like a credential, or repeats a line already in the inbox.
 The filters run on the desk whatever the other agent asked.
 
+An agent the person connected as *an agent on this computer* may also read the
+health notes, which stay hidden from all others. Its writes over the bridge
+are the same two; when it edits the vault it uses its own file tools, and
+`AGENTS.md` is its contract as it is yours.
+
+## Which computer serves the agents
+
+A vault edited on several computers has one owner, and only the owner serves
+agents. In a copy on another computer, `AGENTS.md` applies as anywhere, and
+what you write there travels to the owner like the person's own edits.
+
 ## The protocol, for the other side
 
 `routines/agents/skills/thock-memory/SKILL.md` is the skill the other agent

@@ -50,7 +50,9 @@ use crate::inbox::{
     plan_inbox_capture, scan_triage_log_markers,
 };
 use crate::inbox_service::move_note;
+use crate::owner_sync::{self, FileEdit, SmallEdit};
 use crate::vault::{VAULT_CONFIG_FILE, VAULT_MARKER_DIR, Vault, VaultStatus};
+use crate::vault_role;
 use thock_sync_core::INBOX_ARCHIVE_DIR;
 
 /// Same typing guard and backoff as the calendar service (V8 §9 guard 1).
@@ -111,23 +113,35 @@ pub fn init(cx: &mut App) {
         .detach();
 
         workspace.register_action(|workspace, _: &SyncGmailNow, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.sync_now(cx));
             }
         });
         workspace.register_action(|workspace, _: &EnableGmailArchive, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let handle = workspace.weak_handle();
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.enable_archive(handle, cx));
             }
         });
         workspace.register_action(|workspace, _: &AllowGmailReplies, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let handle = workspace.weak_handle();
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.allow_replies(handle, cx));
             }
         });
         workspace.register_action(|workspace, _: &DisableGmailArchive, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let handle = workspace.weak_handle();
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.disable_archive(handle, cx));
@@ -273,6 +287,7 @@ pub struct GmailPollFinished;
 impl GmailService {
     fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let project_subscription = cx.subscribe(&project, Self::handle_project_event);
+        vault_role::observe(&project, cx, Self::reload);
         let mut this = Self {
             project,
             vault: None,
@@ -574,6 +589,13 @@ impl GmailService {
         };
         self.vault = Some(vault);
 
+        if config.is_some()
+            && let Some(not_here) = vault_role::not_here(&self.project, cx)
+        {
+            self.clear_sync(not_here.into());
+            cx.notify();
+            return;
+        }
         match config {
             None => self.clear_sync(SyncState::NoConfig),
             Some(config) if config.account.is_none() => {
@@ -1467,6 +1489,26 @@ impl GmailService {
                 .and_then(|path| project.get_open_buffer(&path, cx))
         });
 
+        // With other computers editing the vault, a recorded change (V65 §8.4).
+        let mut is_missing = false;
+        let edited = owner_sync::edit_file(
+            project,
+            path,
+            SmallEdit::InSection(Vec::new()),
+            |text| {
+                is_missing = text.is_none();
+                let text = text?;
+                plan_note_refresh(text, first_heading.as_deref(), &sections)
+                    .map(|refresh| refresh.apply(text))
+            },
+            cx,
+        )
+        .await?;
+        if matches!(edited, FileEdit::Written | FileEdit::Unchanged) {
+            anyhow::ensure!(!is_missing, "{} is missing", path.display());
+            return Ok(true);
+        }
+
         let Some(buffer) = buffer else {
             let text = fs.load(path).await?;
             if let Some(refresh) = plan_note_refresh(&text, first_heading.as_deref(), &sections) {
@@ -1556,6 +1598,29 @@ impl GmailService {
             }
             block
         };
+
+        // With other computers editing the vault, a recorded change (V65 §8.4).
+        let edited = owner_sync::edit_file(
+            project,
+            &backlog_path,
+            SmallEdit::InSection(Vec::new()),
+            |text| {
+                let text = text.unwrap_or(DEFAULT_BACKLOG);
+                let block = pending_block(text);
+                if block.is_empty() {
+                    return None;
+                }
+                let headings = &vault.config.backlog.headings;
+                let edit =
+                    append_to_section_edit(text, SectionKind::Someday, None, &block, headings);
+                Some(apply_edits(text, vec![edit]))
+            },
+            cx,
+        )
+        .await?;
+        if matches!(edited, FileEdit::Written | FileEdit::Unchanged) {
+            return Ok(());
+        }
 
         let Some(buffer) = buffer else {
             // A missing file is created from the scaffold — the backlog is a
@@ -3107,5 +3172,38 @@ mod tests {
                 .unwrap()
                 .contains("\"h2\"")
         );
+    }
+
+    #[gpui::test]
+    async fn only_the_owner_reads_gmail(cx: &mut TestAppContext) {
+        use crate::vault_role::VaultRole;
+        use crate::vault_role::tests::{all_roles, become_editor, vault_as};
+        let files = [
+            (".thock/config.toml", "schema = 1\n"),
+            (
+                ".thock/google.toml",
+                "account = \"me@example.com\"\n[google]\nclient_id = \"test\"\n",
+            ),
+            (".thock/gmail.toml", "schema = 2\n"),
+        ];
+        for role in all_roles() {
+            let vault = vault_as(&role, &files, cx).await;
+            let service = cx.new(|cx| GmailService::new(vault.project.clone(), cx));
+            cx.run_until_parked();
+            let elsewhere = SyncState::RunsElsewhere {
+                owner: "home-server".into(),
+            };
+            service.read_with(cx, |service, _| {
+                let is_copy = matches!(role, VaultRole::Editor { .. });
+                assert_eq!(service.poll_task.is_none(), is_copy, "{role:?}");
+                assert_eq!(service.state == elsewhere, is_copy, "{role:?}");
+            });
+            // The vault becomes a copy of another computer's.
+            become_editor(&vault, cx).await;
+            service.read_with(cx, |service, _| {
+                assert!(service.poll_task.is_none());
+                assert_eq!(service.state, elsewhere);
+            });
+        }
     }
 }

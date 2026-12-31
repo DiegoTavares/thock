@@ -27,7 +27,8 @@ use serde::Serialize;
 use thock_sync_core::{
     CHECK_IN_PATH, CheckIn, CheckInDefinition, DailyNotes, Energy, HEALTH_LOG_DIR, HealthEntry,
     HealthLogLine, HealthRecord, MEDICATIONS_PATH, Medication, check_in_day, format_duration,
-    note_link, parse_check_in, parse_health_log_line, parse_health_section, parse_medications,
+    is_second_version_path, note_link, parse_check_in, parse_health_log_line, parse_health_section,
+    parse_medications,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -36,6 +37,7 @@ use crate::reminders::ReminderClock;
 use crate::routines::HEALTH_ROUTINE_ID;
 use crate::tag_service::{self, TagEvent, TagService, TaggedLine};
 use crate::vault::{VAULT_CONFIG_FILE, VAULT_MARKER_DIR, Vault, VaultStatus};
+use crate::vault_role;
 
 actions!(
     thock,
@@ -1274,6 +1276,9 @@ pub fn init(cx: &mut App) {
         .detach();
 
         workspace.register_action(|workspace, _: &RebuildHealthTimeline, window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let timeline = timeline_for_project(workspace.project(), cx)
                 .filter(|timeline| health_enabled(&timeline.read(cx).vault));
             let Some(timeline) = timeline else {
@@ -1514,6 +1519,7 @@ impl HealthTimeline {
         self.projects.push(project.downgrade());
         self._subscriptions
             .push(cx.subscribe(project, Self::handle_project_event));
+        vault_role::observe(project, cx, Self::schedule);
         self.schedule(cx);
     }
 
@@ -1631,6 +1637,17 @@ impl HealthTimeline {
         let fs = projects
             .first()
             .map(|project| project.read(cx).fs().clone());
+        // On an editing computer the files come from the owner.
+        if let Some(not_here) = projects
+            .first()
+            .and_then(|project| vault_role::not_here(project, cx))
+        {
+            self.running = false;
+            if let Some(place) = not_here.place() {
+                self.reject_waiters(&vault_role::runs_on(&place));
+            }
+            return None;
+        }
         // Waiting for the tag index keeps a first run from writing a
         // timeline without its tagged lines; its first change event
         // schedules the run again.
@@ -1911,7 +1928,8 @@ fn render_moment(now: NaiveDateTime) -> (NaiveDate, String) {
 }
 
 fn is_source(path: &str, daily: &DailyNotes) -> bool {
-    if !tag_service::is_tag_note(path) {
+    // A second version of a note holds the same facts again, or older ones.
+    if !tag_service::is_tag_note(path) || is_second_version_path(path) {
         return false;
     }
     path == MEDICATIONS_PATH
@@ -4259,6 +4277,55 @@ mod tests {
                 .read_with(cx, |timeline, _| timeline.writes()),
             2,
             "the months are counted apart"
+        );
+    }
+
+    #[gpui::test]
+    async fn only_the_owner_writes_the_timeline(cx: &mut TestAppContext) {
+        use crate::vault_role::tests::{all_roles, vault_as};
+        for role in all_roles() {
+            let files = [
+                (
+                    ".thock/config.toml",
+                    "schema = 1\n[[routines.installed]]\nid = \"health\"\nenabled = true\n",
+                ),
+                (
+                    "daily/2026-12-12.md",
+                    "# Sat\n\n## Journal\n\n- Ran 5k #health\n",
+                ),
+                ("health/medications.md", MEDICATIONS),
+            ];
+            let vault = vault_as(&role, &files, cx).await;
+            cx.update(|cx| TestClock::install(at("2026-12-12 10:00"), cx));
+            let config = vault.vault();
+            let tags = cx.update(|cx| TagService::attach(config.clone(), &vault.project, cx));
+            let _timeline =
+                cx.update(|cx| HealthTimeline::attach(config, &vault.project, &tags, cx));
+            settle(cx);
+            let month = vault.root.join("health/timeline/2026-12.md");
+            assert_eq!(
+                vault.fs.is_file(&month).await,
+                !matches!(role, crate::vault_role::VaultRole::Editor { .. }),
+                "{role:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    async fn a_second_version_of_a_daily_note_is_not_read(cx: &mut TestAppContext) {
+        let setup = setup(cx, tree(), vault()).await;
+        let before = read(&setup, "health/timeline/2026-12.md").await.unwrap();
+        assert!(before.contains("Ran 5k"), "{before}");
+        write(
+            &setup,
+            cx,
+            "daily/2026-12-12 (second version, work-laptop, 2026-12-12 09.30).md",
+            "# Sat\n\n## Journal\n\n- Ran 9k #health\n",
+        )
+        .await;
+        assert_eq!(
+            read(&setup, "health/timeline/2026-12.md").await,
+            Some(before)
         );
     }
 }

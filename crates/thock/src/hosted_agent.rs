@@ -362,12 +362,17 @@ pub fn bridge_context(
     identity: &thock_bridge::ClientIdentity,
     forbidden_topics: &[String],
     today_heading: &str,
+    vault_folder: Option<&Path>,
 ) -> String {
     let mut context = base.trim_end().to_string();
     context.push_str("\n\n## You, from here\n\n");
+    let place = match vault_folder {
+        Some(_) => "on the computer that owns it",
+        None => "on another computer",
+    };
     let _ = writeln!(
         context,
-        "To this vault you are {}: an agent on another computer, reaching it through the \
+        "To this vault you are {}: an agent {place}, reaching it through the \
          Agents Routine. `search`, `read` and `recent` look at the notes, and `tagged` lists \
          the lines marked with a `#tag`. `remember` leaves \
          one dated line in `memory/inbox.md`, marked `via {}`, for the Reflect ritual to file; \
@@ -377,6 +382,14 @@ pub fn bridge_context(
         identity.label(),
         identity.label(),
     );
+    if let Some(folder) = vault_folder {
+        let _ = writeln!(
+            context,
+            "\nThe vault is the folder `{}`. When the person asks you to edit it, use your own \
+             file tools there, by the rules in its `AGENTS.md`.",
+            folder.display(),
+        );
+    }
     if forbidden_topics.is_empty() {
         context.push_str(
             "\nThe person has not listed topics to keep out of memory; secrets, account and \

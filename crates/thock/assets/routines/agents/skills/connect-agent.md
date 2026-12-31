@@ -21,7 +21,12 @@ machine pairs; you never touch `.thock/`.
    `thock-bridge pair palloma.local:7557 maple-river-stone-ocean-lamp-fox`.
    `up`/`down` switch between the desk's addresses when `.local` names don't
    resolve on their network; `enter` copies it.
-2. If the row says **Not serving: port 7557 is in use**, another program has
+   For an agent on this same computer, press `up` once: the last choice is
+   *an agent on this computer*. That one may read the health notes too and is
+   told the vault's folder; say so before they pick it.
+2. If the row says **Runs on** another computer, that one owns the vault and
+   serves the agents: this is done there.
+3. If the row says **Not serving: port 7557 is in use**, another program has
    the port: change `port` in `.thock/routines/agents/bridge.toml` (suggest
    the line; they edit it) and the desk rebinds on save.
 
@@ -34,8 +39,8 @@ machine pairs; you never touch `.thock/`.
    notarised on its own, so one saved through a browser is quarantined:
    `xattr -d com.apple.quarantine thock-bridge` once, or fetch it with `curl`,
    which sets no quarantine.
-   On the machine that runs the desk itself the same steps apply against
-   its own address (`127.0.0.1:7557` works); from a source build, run
+   On the machine that runs the desk itself the same steps apply with the
+   command for *an agent on this computer*; from a source build, run
    `cargo build --release -p thock_bridge` and put `target/release/thock-bridge`
    on the path.
 2. Run the copied command there. It answers `Paired with <vault> on <desk>`
@@ -55,6 +60,9 @@ machine pairs; you never touch `.thock/`.
   old the cache is and how many lines are queued.
 - In the other agent, ask it what the vault knows; it should call `context`
   and answer from `memory/index.md`.
+
+- After the vault moved to another computer, every machine is paired again with
+  the new owner; until then it answers from its cache and queues its lines.
 
 ## 4. Explain the rules (only if asked)
 

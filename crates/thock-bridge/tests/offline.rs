@@ -42,6 +42,8 @@ struct Vault {
     dates: Vec<Option<NaiveDate>>,
     /// Whether the next `/mcp` POST is answered 408 instead of served.
     time_out_next: bool,
+    /// Where it is, for a client that pairs on the desk's own computer.
+    folder: String,
 }
 
 struct VaultHost<'a> {
@@ -245,6 +247,7 @@ fn respond(
             token: TOKEN.into(),
             vault: "Diego's vault".into(),
             desk: "palloma".into(),
+            vault_folder: vault.folder.clone(),
         })
         .expect("pair reply");
         return (200, "application/json", reply);
@@ -328,6 +331,9 @@ impl Client {
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_thock-bridge"));
         command
+            // `connect` runs the harness's own command, which is never to be
+            // this computer's real one.
+            .env("PATH", self.home.path())
             .env("THOCK_BRIDGE_HOME", self.home.path())
             .env("HOME", self.home.path())
             .stdin(Stdio::piped())
@@ -784,6 +790,79 @@ fn tagged_from_a_shell_goes_through_the_desk_and_its_refusal() {
     let refused = serve.tool("tagged", json!({"tag": "health"}));
     assert!(refused.is_refusal(), "{}", refused.first_text());
     let away = serve.tool("tagged", json!({"tag": "garden"}));
+    assert!(away.is_error && !away.is_refusal());
+    assert!(
+        away.first_text().contains("tagged needs the desk"),
+        "{}",
+        away.first_text()
+    );
+    serve.finish();
+}
+
+/// An agent on the desk's own computer. `HOME` is a folder of the test's own.
+#[test]
+fn connect_says_what_it_replaces_in_the_settings_and_never_loses_them() {
+    let vault = Arc::new(Mutex::new(Vault {
+        folder: "/home/ana/vault".into(),
+        ..Vault::default()
+    }));
+    let desk = Desk::start(0, vault);
+    let client = Client::new();
+    let (ok, _, stderr) = client.run(&["pair", &format!("127.0.0.1:{}", desk.port), CODE]);
+    assert!(ok, "{stderr}");
+    let settings = client.home.path().join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().expect("a folder")).expect("mkdir");
+
+    let unreadable = b"{\"model\": \"\xff\", \"hooks\": {}}";
+    std::fs::write(&settings, unreadable).expect("write");
+    let (ok, _, stderr) = client.run(&["connect", "claude", "--yes"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("settings.json couldn't be read"),
+        "{stderr}"
+    );
+    assert_eq!(std::fs::read(&settings).expect("read"), unreadable);
+    assert!(
+        !client.home.path().join(".agents").exists(),
+        "it stopped before the first step"
+    );
+
+    let mine = json!({
+        "model": "x",
+        "autoMemoryDirectory": "/old/memory",
+        "env": {"A": "b", "THOCK_VAULT": "/old/vault"},
+        "permissions": {"allow": ["Bash(ls)"]},
+    });
+    std::fs::write(&settings, mine.to_string()).expect("write");
+    let (ok, stdout, stderr) = client.run(&["connect", "claude"]);
+    assert!(ok, "{stderr}");
+    for said in [
+        "This replaces /old/vault with /home/ana/vault.",
+        "This replaces /old/memory with ",
+    ] {
+        assert!(stdout.contains(said), "{stdout}");
+        assert!(
+            stderr.contains(said),
+            "said again at the question: {stderr}"
+        );
+    }
+    let written = std::fs::read_to_string(&settings).expect("read");
+    assert_eq!(written, mine.to_string(), "nobody said yes");
+
+    let (ok, _, stderr) = client.run(&["connect", "claude", "--yes"]);
+    assert!(ok, "{stderr}");
+    let written = std::fs::read_to_string(&settings).expect("read");
+    let written: Value = serde_json::from_str(&written).expect("json");
+    let memory = client.home.path().join("data/agents/claude-code");
+    let mut expected = mine;
+    expected["env"]["THOCK_VAULT"] = json!("/home/ana/vault");
+    expected["autoMemoryDirectory"] = json!(memory.display().to_string());
+    assert_eq!(written, expected);
+
+    // The desk away: the reason is that, not the wall.
+    desk.stop();
+    let mut serve = client.serve();
+    let away = serve.tool("tagged", json!({"tag": "health"}));
     assert!(away.is_error && !away.is_refusal());
     assert!(
         away.first_text().contains("tagged needs the desk"),

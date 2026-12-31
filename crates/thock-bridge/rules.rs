@@ -70,16 +70,16 @@ pub fn validate_vault_path(path: &str) -> Result<(), PathError> {
 pub const HEALTH_TAG: &str = "health";
 
 /// The tag a `tagged` call names, as the index stores it, or the sentence
-/// that refuses it: not a tag at all, or `health` and every tag below it,
-/// whose lines stay on the desk (V59 §5.4, §10).
-pub fn check_tag_query(tag: &str) -> Result<String, String> {
+/// that refuses it: not a tag at all, or, behind the wall, `health` and every
+/// tag below it, whose lines stay on the desk (V59 §5.4, §10).
+pub fn check_tag_query(tag: &str, is_walled: bool) -> Result<String, String> {
     let Some(tag) = thock_sync_core::normalize_tag(tag) else {
         return Err(format!(
             "`{}` is not a tag; a tag is a word like `garden` or `garden/pests`",
             tag.trim()
         ));
     };
-    if thock_sync_core::tag_matches(&tag, HEALTH_TAG) {
+    if is_walled && thock_sync_core::tag_matches(&tag, HEALTH_TAG) {
         return Err(
             "health lines stay on the desk; they are never shared with agents on other computers"
                 .into(),
@@ -1302,7 +1302,7 @@ mod tests {
     fn health_tags_never_cross_the_bridge() {
         for refused in ["health", "#Health", " health/alcohol ", "HEALTH/x/y"] {
             assert!(
-                check_tag_query(refused)
+                check_tag_query(refused, true)
                     .unwrap_err()
                     .starts_with("health lines stay on the desk"),
                 "{refused}"
@@ -1310,15 +1310,24 @@ mod tests {
         }
         for not_a_tag in ["", "#", "health/", "two words", "123"] {
             assert!(
-                check_tag_query(not_a_tag)
+                check_tag_query(not_a_tag, true)
                     .unwrap_err()
                     .contains("is not a tag"),
                 "{not_a_tag}"
             );
         }
-        assert_eq!(check_tag_query("#Healthy").unwrap(), "healthy");
-        assert_eq!(check_tag_query("garden/pests").unwrap(), "garden/pests");
-        assert_eq!(check_tag_query("work/health").unwrap(), "work/health");
+        assert_eq!(check_tag_query("#Healthy", true).unwrap(), "healthy");
+        assert_eq!(
+            check_tag_query("garden/pests", true).unwrap(),
+            "garden/pests"
+        );
+        assert_eq!(check_tag_query("work/health", true).unwrap(), "work/health");
+        // An agent on the desk itself may ask.
+        assert_eq!(
+            check_tag_query("health/alcohol", false).unwrap(),
+            "health/alcohol"
+        );
+        assert!(check_tag_query("not a tag", false).is_err());
         assert!(carries_health_tag("- standup #work #health/sleep"));
         assert!(!carries_health_tag("- standup #work/health `#health`"));
         assert_eq!(

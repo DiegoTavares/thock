@@ -34,6 +34,11 @@ your words.
    for Claude Code offers to keep its auto memory in a folder that mirrors into
    this vault. Everything it would change is printed first.
 
+**An agent on this computer** is the last choice in the same window (press
+`up`). It gives a command to run right here. Such an agent can also read your
+health notes, and `thock-bridge connect` tells it where the vault's folder is
+(`THOCK_VAULT`), so it can edit notes when you ask, by the rules in `AGENTS.md`.
+
 The section's status row says what the desk is doing: `Serving on
 palloma.local:7557 · 2 agents`, `Not serving: port 7557 is in use`, `Paused`.
 **Connected agents** lists each paired machine with when it last called;
@@ -61,6 +66,15 @@ the searches it ran, and answers from it, marked as such. `remember` and
 `note_today` queue, in order, and land the next time the desk is reachable.
 Nothing is lost and nothing lands twice.
 
+## If you edit this vault on several computers
+
+Agents are served by the computer that **owns** the vault, and only there. On
+the others this section says where: `Runs on home-server`. When you move the
+vault to another computer, the paired machines move with it, but each has to be
+told the new address: run **Connect an agent** on the new owner, then
+`thock-bridge pair` on the machine again. Until then it answers from its cache
+and keeps its lines in the queue.
+
 ## Trust
 
 Pairing is a human act: a code shown here, typed there, good for ten minutes
@@ -70,7 +84,9 @@ don't pair across a network you don't trust. **Pause** (the command palette's
 Toggle Bridge) stops serving without removing the Routine; removing the
 Routine stops it and leaves every note as it was.
 
-Health never crosses the bridge, whether or not the Health Routine is on: a
+Health never leaves this computer over the bridge, whether or not the Health Routine is on: a
 folder named `health/` (or `routines/health/`), a `## Health` section, and any
 line tagged `#health` answer as if they weren't in the vault. If you already
-kept an ordinary `health/` folder, agents on other computers can't see it.
+kept an ordinary `health/` folder, agents on other computers can't see it. Only
+an agent you connected as *an agent on this computer* reads past this, and only
+while it calls from here.

@@ -84,6 +84,7 @@ Every route except `POST /v1/vault/pair` and `/health` needs `Authorization: Bea
 | --- | --- | --- |
 | Desk | its existing Thock Plus credential (`tpk_…`, V25) | the user, and the vault's `desk` device if one exists |
 | Phone | the credential minted at pairing (`tpp_…`) | the vault's `phone` device, hence the vault and user |
+| A computer allowed the Thock Agent | an agent credential (`tpa_…`, §6.8) | itself, on two routes only; `401 unauthorized` on every other |
 
 Each route lists the roles that may call it. A call from the wrong role is `403 role_forbidden`. The
 user's Plus entitlement is checked on every call; see §3.4 for what a lapsed entitlement allows.
@@ -112,6 +113,8 @@ on. The full list:
 | 404 | `pairing_invalid` | the pairing code is unknown or already used |
 | 409 | `stale_version` | `expected_version` is not the file's current version; body carries `current` (§6.3) |
 | 409 | `key_mismatch` | `key_check` differs from the vault's and the vault is not empty |
+| 409 | `credential_in_use` | the new credential's hash already belongs to a credential (§6.7) |
+| 409 | `too_many_agents` | the account already has 16 agent credentials (§6.8) |
 | 409 | `device_exists` | reserved; unreachable while a vault is keyed by its user, so not emitted today |
 | 410 | `pairing_expired` | the code's ten minutes are over |
 | 410 | `cursor_expired` | `since` is older than the tombstones the server still keeps (§6.3) |
@@ -230,7 +233,8 @@ version to be re-fetched on the next pull, never as a file to apply.
 
 ## 6. Routes
 
-Summary; details follow. **D** = desk, **P** = phone, **–** = no credential.
+Summary; details follow. **D** = desk, **P** = phone, **A** = an agent
+credential (§6.8), **–** = no credential.
 
 | Method and path | Who | Purpose |
 | --- | --- | --- |
@@ -251,7 +255,12 @@ Summary; details follow. **D** = desk, **P** = phone, **–** = no credential.
 | `GET /v1/vault/writes` | D | read the queue |
 | `POST /v1/vault/writes/ack` | D | prune the queue through a seq |
 | `GET /v1/vault/feed` | P | server-sent events |
-| `GET /v1/entitlement` | D P | V25's route, extended with a `vault` object |
+| `GET /v1/entitlement` | D A | V25's route, extended with a `vault` object |
+| `POST /v1/credential/rotate` | D | replace the Plus credential |
+| `POST /v1/agent-credentials` | D | make a credential for the Thock Agent only |
+| `GET /v1/agent-credentials` | D | list them |
+| `DELETE /v1/agent-credentials/{id}` | D | end one |
+| `DELETE /v1/agent-credentials/me` | A | end itself |
 
 ### 6.1 Vault
 
@@ -537,6 +546,61 @@ service needs are in `thock/services/plus/README.md`, *Silent push*.
 ```
 
 `plans.limits.vault_quota_bytes` joins the plan JSON (`0` means no vault for this plan).
+
+### 6.7 Replacing the credential
+
+**`POST /v1/credential/rotate`** (desk; V65 §7.7).
+
+```json
+{"new_credential_hash": "64 lower-case hex: sha256 of the whole new credential, prefix included"}
+```
+
+→ `204`. The caller makes the credential (`tpk_` and 32 random bytes in hex) and keeps it; the server
+sees only the hash. From then on the old credential is `401 unauthorized` on every route. The vault,
+its counters and queue, the phone's pairing, every gateway key and every agent credential stay as they
+were.
+
+A rotation to the hash the caller already has is `204` and changes nothing. A caller whose answer was
+lost can't retry with the old credential, which may be dead: it presents the new one, and has succeeded
+if that is accepted.
+
+Errors: `400 bad_request` for a body or hash of the wrong shape; `409 credential_in_use` when the hash
+belongs to another account, a phone or an agent credential; `401 unauthorized` also when another
+rotation got there first.
+
+### 6.8 Agent credentials
+
+A credential for the Thock Agent on another computer of the account (V65 §7.8). It opens
+`GET /v1/entitlement` and `DELETE /v1/agent-credentials/me`; every other route that needs a credential
+answers it as an unknown one.
+
+**`POST /v1/agent-credentials`** (desk) → `201`:
+
+```json
+{"name": "Work laptop"}
+```
+
+```json
+{"id": "5d0c…16 hex", "name": "Work laptop", "created_at": "…", "last_used_at": null, "credential": "tpa_…"}
+```
+
+`credential` is sent this once. `name` is trimmed, 1 to 100 characters, without control characters, line
+separators or direction overrides (`400 bad_request`); names need not be unique. An account holds at
+most 16 (`409 too_many_agents`).
+
+**`GET /v1/agent-credentials`** (desk) → `200 {"agent_credentials": [ … ]}`, oldest first, each with
+`id`, `name`, `created_at` and `last_used_at` (`null` until it first reads the entitlement).
+
+**`DELETE /v1/agent-credentials/{id}`** (desk) → `204`; `404 not_found` for one that isn't the
+account's. **`DELETE /v1/agent-credentials/me`** (agent credential) → `204`. Either way the credential
+stops working at once, its gateway key is deleted, and what it spent this cycle stays counted.
+`502 upstream` means the gateway didn't delete the key: the credential is dead already, and the row
+stays in the list so the desk can repeat the call by `id`.
+
+**`GET /v1/entitlement`** with an agent credential → the desk's answer with two differences:
+`gateway.api_key` is the credential's own key, minted on first use, and there is no `vault`. Its spend
+draws on the account's one allowance, and all keys go off and on together. A lapsed vault changes
+nothing here. After the account is disconnected or revoked both of its routes are `403 revoked`.
 
 ## 7. The write document
 
@@ -947,6 +1011,15 @@ retries reuse `client_id`; a lapsed vault goes read-only without losing the loca
 
 ## 13. Changelog
 
+- **2026-12-30** — V65, routes for more than one computer; no change to an existing route for an existing
+  credential, and nothing happens until an app calls them. *Agent credentials* (§6.8, §3.2):
+  `POST /v1/agent-credentials {"name"}` → `201 {"id", "name", "created_at", "last_used_at",
+  "credential"}`, `GET /v1/agent-credentials` → `200 {"agent_credentials": […]}`,
+  `DELETE /v1/agent-credentials/{id}` and, with a `tpa_…` credential, `DELETE
+  /v1/agent-credentials/me` → `204`; `GET /v1/entitlement` also takes a `tpa_…` credential and answers
+  with that credential's own key and no `vault`. New code `409 too_many_agents`. *Replacing the
+  credential* (§6.7): `POST /v1/credential/rotate {"new_credential_hash"}` → `204`; the old credential is
+  `401` everywhere from then on. New code `409 credential_in_use`.
 - **2026-11-21** — Sync reliability, no wire change. *Service:* a listing signs its download URLs
   sixteen at a time and hands a URL out again while it has ten minutes left, so `download_expires_at`
   may be sooner than fifteen minutes away; in production each signature is a remote call, and a page

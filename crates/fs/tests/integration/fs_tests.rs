@@ -458,6 +458,59 @@ async fn test_realfs_atomic_write_non_existing_file(executor: BackgroundExecutor
 }
 
 #[gpui::test]
+async fn test_realfs_append_durably(executor: BackgroundExecutor) {
+    executor.allow_parking();
+    let fs = RealFs::new(None, executor);
+    let temp_dir = TempDir::new().unwrap();
+    let file = temp_dir.path().join("new folder").join("file.txt");
+    fs.append_durably(&file, b"one\n").await.unwrap();
+    fs.append_durably(&file, b"two\n").await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\n");
+}
+
+#[gpui::test]
+async fn test_realfs_atomic_write_durably(executor: BackgroundExecutor) {
+    executor.allow_parking();
+    let fs = RealFs::new(None, executor);
+    let temp_dir = TempDir::new().unwrap();
+    let file = temp_dir.path().join("file.txt");
+    for text in ["one", "two"] {
+        fs.atomic_write_durably(file.clone(), text.to_string())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+    assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 1);
+}
+
+#[gpui::test]
+async fn test_realfs_sync_to_disk(executor: BackgroundExecutor) {
+    executor.allow_parking();
+    let fs = RealFs::new(None, executor);
+    let temp_dir = TempDir::new().unwrap();
+    let file = temp_dir.path().join("file.txt");
+    std::fs::write(&file, "one").unwrap();
+    fs.sync_to_disk(&file).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one");
+
+    // A folder is synced like a file, and a file that is gone, or its folder,
+    // is not made again.
+    fs.sync_to_disk(temp_dir.path()).await.unwrap();
+    std::fs::remove_file(&file).unwrap();
+    fs.sync_to_disk(&file).await.unwrap();
+    fs.sync_to_disk(&temp_dir.path().join("gone").join("file.txt"))
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_dir(temp_dir.path()).unwrap().count(), 0);
+
+    // Nor is one whose folder has become a file.
+    std::fs::write(&file, "one").unwrap();
+    for gone in ["in it.txt", "in it/deeper.txt"] {
+        fs.sync_to_disk(&file.join(gone)).await.unwrap();
+    }
+}
+
+#[gpui::test]
 #[cfg(target_os = "windows")]
 async fn test_realfs_canonicalize(executor: BackgroundExecutor) {
     use util::paths::SanitizedPath;

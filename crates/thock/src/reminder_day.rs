@@ -752,7 +752,7 @@ impl ReminderDaySync {
         }
         let today = ReminderClock::global(cx).today();
         let service_state = service.read(cx);
-        if !service_state.is_loaded() {
+        if !service_state.is_loaded() || service_state.keeps_index(cx) != Some(true) {
             return None;
         }
         let fs = service_state.fs(cx)?;

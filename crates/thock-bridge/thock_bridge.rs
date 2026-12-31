@@ -147,6 +147,11 @@ pub struct PairedClient {
     /// The desk address the machine paired against (its `Host` header).
     #[serde(default)]
     pub paired_via: String,
+    /// An agent on the vault owner's own computer: it paired over the loopback
+    /// address with the code meant for that (V65 §9.7). It is not behind the
+    /// health wall, for as long as it calls over that address.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -170,6 +175,9 @@ pub fn render_clients(clients: &[PairedClient]) -> String {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingCode {
     pub code_sha256: String,
+    /// The code for an agent on this computer. Either one spends both.
+    #[serde(default)]
+    pub local_code_sha256: String,
     pub expires_at: String,
 }
 
@@ -189,7 +197,12 @@ impl PendingCode {
     }
 
     pub fn matches(&self, code: &str) -> bool {
-        constant_time_eq(&self.code_sha256, &sha256_hex(code.trim()))
+        constant_time_eq(&self.code_sha256, &sha256_hex(code.trim())) || self.matches_local(code)
+    }
+
+    /// Whether it is the code for an agent on this computer.
+    pub fn matches_local(&self, code: &str) -> bool {
+        constant_time_eq(&self.local_code_sha256, &sha256_hex(code.trim()))
     }
 }
 
@@ -202,6 +215,9 @@ pub struct ClientConfig {
     pub vault: String,
     #[serde(default)]
     pub client_name: String,
+    /// The vault's folder, when it is on this computer.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vault_folder: String,
 }
 
 impl ClientConfig {
@@ -228,6 +244,9 @@ pub struct PairResponse {
     pub token: String,
     pub vault: String,
     pub desk: String,
+    /// The vault's folder, for an agent on the desk's own computer only.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub vault_folder: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +335,7 @@ mod tests {
             last_seen: String::new(),
             last_harness: "claude-code".into(),
             paired_via: "palloma.local:7557".into(),
+            local: false,
         }];
         let rendered = render_clients(&clients);
         assert!(rendered.contains("[[client]]"));
@@ -326,16 +346,24 @@ mod tests {
         let parsed = parse_clients(older).unwrap();
         assert_eq!(parsed[0].last_harness, "");
         assert_eq!(parsed[0].paired_via, "");
+        assert!(!parsed[0].local);
+        let mut local = parsed;
+        local[0].local = true;
+        assert_eq!(parse_clients(&render_clients(&local)).unwrap(), local);
     }
 
     #[test]
     fn pending_code_checks_hash_and_expiry() {
         let pending = PendingCode {
             code_sha256: sha256_hex("maple-river"),
+            local_code_sha256: sha256_hex("oak-fern"),
             expires_at: "2026-11-04T08:10:00Z".into(),
         };
         assert!(pending.matches(" maple-river\n"));
         assert!(!pending.matches("maple-rivet"));
+        assert!(!pending.matches(""));
+        assert!(pending.matches("oak-fern") && pending.matches_local("oak-fern"));
+        assert!(!pending.matches_local("maple-river"));
         let before = chrono::DateTime::parse_from_rfc3339("2026-11-04T08:09:59Z")
             .unwrap()
             .with_timezone(&chrono::Utc);

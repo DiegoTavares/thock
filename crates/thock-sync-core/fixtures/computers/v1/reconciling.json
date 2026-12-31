@@ -1,0 +1,611 @@
+[
+  {
+    "name": "the owner restored with its index to an older version of a note unchanged here",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\n"
+        },
+        "computer": {
+          "note.md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "expect",
+        "computer": {
+          "note.md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "the owner restored without its index to an older version of a note unchanged here",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "restore",
+        "with_index": false
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\n"
+        },
+        "computer": {
+          "note.md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "expect",
+        "computer": {
+          "note.md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "restored to the version the laptop's edit started from",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "owner_writes",
+        "path": "other.md",
+        "text": "other\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n",
+      "other.md": "other\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n",
+      "other.md": "other\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "restored, then edited on the owner",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "restored, with its numbers past the laptop's position",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "owner_writes",
+        "path": "one.md",
+        "text": "1\n"
+      },
+      {
+        "do": "owner_writes",
+        "path": "two.md",
+        "text": "2\n"
+      },
+      {
+        "do": "owner_writes",
+        "path": "three.md",
+        "text": "3\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n",
+      "one.md": "1\n",
+      "two.md": "2\n",
+      "three.md": "3\n"
+    },
+    "after_computer": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n",
+      "one.md": "1\n",
+      "two.md": "2\n",
+      "three.md": "3\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "restored to before a note existed: the note comes back",
+    "owner": {},
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "expect",
+        "owner": {}
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "deleted and settled before the restore: the file returns",
+    "owner": {
+      "note.md": "base\n",
+      "b.md": "b\n"
+    },
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "owner_writes",
+        "path": "other.md",
+        "text": "other\n"
+      },
+      {
+        "do": "computer_deletes",
+        "path": "note.md"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\n",
+      "b.md": "b\n",
+      "other.md": "other\n"
+    },
+    "after_computer": {
+      "note.md": "base\n",
+      "b.md": "b\n",
+      "other.md": "other\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "deleted here and not sent when the owner was restored: the delete goes through",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "owner_writes",
+        "path": "other.md",
+        "text": "other\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "computer_deletes",
+        "path": "note.md"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "other.md": "other\n"
+    },
+    "after_computer": {
+      "other.md": "other\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "a rebuilt index over unchanged files: nothing moves",
+    "owner": {
+      "note.md": "base\n",
+      "b.md": "b\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "rebuild_index"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n",
+      "b.md": "b\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n",
+      "b.md": "b\n"
+    },
+    "second_versions": 0,
+    "puts": 1
+  },
+  {
+    "name": "an unsaved note while the owner was restored",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "computer_types",
+        "path": "note.md",
+        "text": "base\nlaptop\ntyped\n"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\n",
+          "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+        },
+        "computer": {
+          "note.md": "base\nlaptop\n",
+          "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "computer_saves",
+        "path": "note.md"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\ntyped\n"
+    },
+    "after_computer": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\ntyped\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "cut off in the middle of reconciling, and restarted",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "backup"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "computer_restarts"
+      },
+      {
+        "do": "expect",
+        "computer": {
+          "note.md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "cut off while catching up, then restored to a change the rows had passed over",
+    "owner": {
+      "note.md": "base\n",
+      "b.md": "b\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\n1\n"
+      },
+      {
+        "do": "owner_writes",
+        "path": "b.md",
+        "text": "b\n1\n"
+      },
+      {
+        "do": "backup"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\n2\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "restore",
+        "with_index": true
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\n1\n",
+      "b.md": "b\n1\n"
+    },
+    "after_computer": {
+      "note.md": "base\n1\n",
+      "b.md": "b\n1\n"
+    },
+    "second_versions": 0
+  }
+]

@@ -171,7 +171,7 @@ func (g *fakeGateway) usage(_ context.Context, hash string) (float64, error) {
 	defer g.mu.Unlock()
 	key, ok := g.keys[hash]
 	if !ok || key.Revoked {
-		return 0, fmt.Errorf("no such key %q", hash)
+		return 0, fmt.Errorf("%w: %q", errGatewayKeyGone, hash)
 	}
 	return key.UsageUSD, nil
 }
@@ -181,7 +181,7 @@ func (g *fakeGateway) configure(_ context.Context, hash string, limitUSD float64
 	defer g.mu.Unlock()
 	key, ok := g.keys[hash]
 	if !ok || key.Revoked {
-		return fmt.Errorf("no such key %q", hash)
+		return fmt.Errorf("%w: %q", errGatewayKeyGone, hash)
 	}
 	key.LimitUSD = limitUSD
 	key.Disabled = disabled

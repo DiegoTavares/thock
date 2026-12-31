@@ -658,6 +658,16 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   counts. Read from the workouts the phone already imports; a day the phone hasn't reported is
   unknown, never a day off. Spec `specs/v64-activity.md`. _(built 2026-12-27, not merged)_
 
+- [ ] **One owner, and other computers that edit a copy:** a vault can be edited on several of your
+  computers. One of them owns it: it keeps the record and runs the syncing, the phone, the
+  connectors and the agents. The others hold a whole copy, work offline, and send their changes to
+  the owner directly over your own network, encrypted, never through the Plus server. When the same
+  note was edited in two places at once, both texts are kept, the second beside the first; a
+  small write from the phone or a connector is added to the edited note instead. An owner can run without a screen
+  (`thock --headless`), *Move vault to* gives the vault and its history to another computer, and
+  the Thock Agent works on a computer you allow it on. With one computer and a phone nothing
+  changes. Spec `specs/v65-vault-owner.md`. _(implemented, not yet shipped)_
+
 ---
 
 _This is a starting point, not a spec. It exists to give designers and engineers a shared picture of the destination so we can argue productively about the route._
