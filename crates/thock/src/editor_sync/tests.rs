@@ -643,6 +643,7 @@ async fn edits_made_out_of_reach_are_sent_once_with_the_newest_content(cx: &mut 
     }
     let status = copy.status(cx);
     assert_eq!((status.waiting, status.is_looking), (1, false));
+    assert_eq!(status.silent_port, Some(cable.port));
     assert!(status.oldest_waiting.is_some() && status.last_connected.is_some());
     assert_eq!(home.text(NOTE).await.as_deref(), Some("one\n"));
 
@@ -1393,6 +1394,27 @@ async fn a_copy_kept_as_its_own_vault_stops_dialling(cx: &mut TestAppContext) {
 }
 
 /// As when the app starts at login, before the keychain is unlocked.
+/// Its `state.json` says whose copy it is, but not enough to follow anyone.
+#[gpui::test]
+async fn a_copy_whose_record_cannot_be_read_says_so(cx: &mut TestAppContext) {
+    crate::owner_sync::tests::init_test(cx);
+    let fs = empty_folder(cx, "/copy").await;
+    let state = crate::vault_role::tests::EDITOR_STATE;
+    fs.insert_tree("/copy/.thock/sync", json!({ "state.json": state }))
+        .await;
+    let project = Project::test(fs, [Path::new("/copy")], cx).await;
+    cx.update(|cx| vault_role::attach(&project, cx));
+    cx.update(|cx| vault_role::reload(&project, cx)).await;
+    let service = cx
+        .update(|cx| ComputerService::attach_for_test_as(LAPTOP, Path::new("/copy"), &project, cx));
+    cx.update(|cx| attach(&project, &service, cx));
+    wait_until(cx, "the problem is said", || {
+        cx.read(|cx| problem_of_project(&project, cx))
+            .is_some_and(|problem| problem == "The record of this copy can't be read")
+    })
+    .await;
+}
+
 #[gpui::test]
 async fn a_copy_follows_once_its_key_can_be_read(cx: &mut TestAppContext) {
     let home = Home::new(cx, &[(NOTE, "one\n")]).await;

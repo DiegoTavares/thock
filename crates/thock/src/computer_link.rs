@@ -2614,6 +2614,14 @@ impl From<&ComputerInvite> for OwnerContact {
 pub enum LinkError {
     #[error("{0} was not found. Is it on, and on the same network?")]
     NotFound(String),
+    /// Its addresses are known, but at this port none of them let this computer
+    /// in: it is off or away, Thock isn't open there, or a firewall is in the
+    /// way. Those can't be told apart from here.
+    #[error(
+        "{owner} doesn't answer on port {port}. Is Thock open there, is it on the same network, \
+         and does its firewall let this computer in?"
+    )]
+    NoAnswer { owner: String, port: u16 },
     /// Something answered at the owner's address without the owner's key.
     #[error("The computer at this address isn't {0}.")]
     NotTheOwner(String),
@@ -2653,8 +2661,10 @@ async fn dial(
         .map(|address| {
             let config = config.clone();
             async move {
+                let is_resolved = AtomicBool::new(false);
                 before(CONNECT_DEADLINE, executor, async {
                     let mut sockets = smol::net::resolve((address.as_str(), contact.port)).await?;
+                    is_resolved.store(!sockets.is_empty(), Ordering::Relaxed);
                     sockets.retain(|_| {
                         sockets_left
                             .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
@@ -2666,26 +2676,42 @@ async fn dial(
                     Ok((stream, address.clone()))
                 })
                 .await
+                .map_err(|error| (error, is_resolved.load(Ordering::Relaxed)))
             }
             .boxed()
         })
         .collect();
     let mut attempts = futures::stream::FuturesUnordered::from_iter(attempts);
     let mut other_key = false;
+    let mut no_answer = false;
     while let Some(attempt) = attempts.next().await {
         match attempt {
             Ok(found) => return Ok(found),
-            Err(error) => {
+            Err((error, is_resolved)) => {
                 other_key |= is_other_key(&error);
+                no_answer |= is_resolved && !is_offline(&error);
                 log::debug!("Thock: an address of the vault's owner didn't answer: {error:#}");
             }
         }
     }
     Err(if other_key {
         LinkError::NotTheOwner(contact.name.clone())
+    } else if no_answer {
+        LinkError::NoAnswer {
+            owner: contact.name.clone(),
+            port: contact.port,
+        }
     } else {
         LinkError::NotFound(contact.name.clone())
     })
+}
+
+/// Whether nothing could be sent, because this computer is on no network that
+/// leads there.
+fn is_offline(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|error| error.kind() == io::ErrorKind::NetworkUnreachable)
 }
 
 fn is_other_key(error: &anyhow::Error) -> bool {

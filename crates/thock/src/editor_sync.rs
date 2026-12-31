@@ -439,6 +439,19 @@ fn match_service(project: &Entity<Project>, service: &Entity<ComputerService>, c
                     .await;
             }
             let state = CopyState::load(&fs, &root).await;
+            if state.is_err()
+                && vault_role::is_copy_on_disk(&fs, &root)
+                    .await
+                    .is_ok_and(|is_copy| !is_copy)
+            {
+                // This computer has just become the owner, and this was begun
+                // before its new role was read.
+                cx.update(|cx| cx.default_global::<GlobalCopies>().by_vault.remove(&folder));
+                for project in projects_in(&folder, cx).await {
+                    cx.update(|cx| vault_role::reload(&project, cx)).await;
+                }
+                return;
+            }
             cx.update(|cx| {
                 // Held until a project has it.
                 let mut _editor = None;
@@ -805,6 +818,9 @@ pub struct CopyStatus {
     /// No try to reach the owner has failed since it was last connected.
     pub is_looking: bool,
     pub last_connected: Option<DateTime<Utc>>,
+    /// The owner's port, when its addresses are known and it doesn't answer
+    /// there.
+    pub silent_port: Option<u16>,
     /// Why there is no connection, when the owner was found and said no.
     pub refusal: Option<SharedString>,
     /// Something here keeps the copy from being kept in step.
@@ -1502,6 +1518,10 @@ impl EditorSync {
                 Some(_) => false,
             },
             last_connected: self.state.last_connected,
+            silent_port: match &self.not_connected {
+                Some(LinkError::NoAnswer { port, .. }) => Some(*port),
+                _ => None,
+            },
             refusal: match &self.not_connected {
                 Some(LinkError::Refused(refusal)) if refusal.code != RefusalCode::NotReady => {
                     Some(refusal.sentence.clone().into())

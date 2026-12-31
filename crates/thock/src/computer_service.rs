@@ -34,7 +34,7 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::ThockSettings;
-use crate::bridge_service::{desk_addresses, desk_name};
+use crate::bridge_service::{desk_name, unchecked_desk_addresses};
 use crate::calendar_service::{ManualSyncFinished, show_sync_toast};
 use crate::computer_link::{
     Calling, Channel, ComputerInvite, DEFAULT_BIND, DEFAULT_PORT, FirstFrame, Follow,
@@ -81,8 +81,6 @@ const BIND_RETRY: Duration = Duration::from_secs(5);
 const READ_RETRY: Duration = Duration::from_secs(60);
 /// How often old parts of interrupted transfers are deleted.
 const CLEAN_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
-/// Looking up this computer's own name can hang on some networks.
-const ADDRESSES_DEADLINE: Duration = Duration::from_secs(2);
 
 gpui::actions!(
     thock,
@@ -487,9 +485,9 @@ pub trait OwnerSide: Send + Sync + 'static {
     ) -> Arc<dyn LinkHandler>;
 }
 
-/// This computer's names and addresses. Slow, and never called on the
-/// foreground.
-type OwnAddresses = Arc<dyn Fn(u16) -> Vec<String> + Send + Sync>;
+/// This computer's names and addresses, without a check that could keep others
+/// waiting: they try all of them at once.
+type OwnAddresses = fn() -> Vec<String>;
 
 struct WaitingLink {
     code_sha256: String,
@@ -524,7 +522,6 @@ struct ComputersState {
     /// Computers that were taken off the list and are still being told.
     leaving: usize,
     open: HashMap<String, Link>,
-    own_addresses: Vec<String>,
     agents: AgentsState,
 }
 
@@ -827,16 +824,11 @@ impl Computers {
 
     /// Every name and address this owner can be reached at, those the person
     /// added first.
-    async fn addresses(&self, port: u16) -> Vec<String> {
-        let own_addresses = self.own_addresses.clone();
-        let found = smol::unblock(move || own_addresses(port)).boxed();
-        let found = select(found, self.executor.timer(ADDRESSES_DEADLINE)).await;
-        let mut state = self.state();
-        if let Either::Left((found, _)) = found {
-            state.own_addresses = found;
-        }
+    fn addresses(&self) -> Vec<String> {
+        let own_addresses = (self.own_addresses)();
+        let state = self.state();
         let mut addresses: Vec<String> = Vec::new();
-        for address in state.config.addresses.iter().chain(&state.own_addresses) {
+        for address in state.config.addresses.iter().chain(&own_addresses) {
             if is_address(address)
                 && !addresses.contains(address)
                 && addresses.len() < MAX_ADDRESSES
@@ -887,7 +879,6 @@ struct Listener {
 async fn listen(
     listener: Async<TcpListener>,
     bind: String,
-    port: u16,
     tls: Arc<rustls::ServerConfig>,
     computers: Arc<Computers>,
 ) {
@@ -920,7 +911,7 @@ async fn listen(
             let tls = tls.clone();
             let computers = computers.clone();
             async move {
-                if let Err(error) = answer(socket, unproven, port, tls, computers).await {
+                if let Err(error) = answer(socket, unproven, tls, computers).await {
                     log::debug!("Thock: a call from another computer failed: {error:#}");
                 }
             }
@@ -939,7 +930,6 @@ fn refusal(code: RefusalCode, sentence: impl Into<String>) -> Refusal {
 async fn answer(
     socket: Async<TcpStream>,
     unproven: Unproven,
-    port: u16,
     tls: Arc<rustls::ServerConfig>,
     computers: Arc<Computers>,
 ) -> Result<()> {
@@ -987,7 +977,7 @@ async fn answer(
         drop(unproven);
         match computers.moved() {
             Some(moved) => moving::tell_where(channel, &secret, moved, computers).await,
-            None => welcome(channel, first, computer, port, computers).await,
+            None => welcome(channel, first, computer, computers).await,
         }
     } else {
         bail!("neither a secret nor a code")
@@ -1062,7 +1052,6 @@ async fn welcome(
     channel: Channel,
     first: FirstFrame,
     computer: String,
-    port: u16,
     computers: Arc<Computers>,
 ) -> Result<()> {
     if let Some(refusal) = check_protocol(&first, &computer, &computers.name) {
@@ -1071,7 +1060,7 @@ async fn welcome(
     let Message::Hello(hello) = first.message()? else {
         bail!("a secret in the wrong message");
     };
-    serve(channel, hello, computer, port, computers).await
+    serve(channel, hello, computer, computers).await
 }
 
 /// Serves a computer whose `hello` arrived, whichever of the two called.
@@ -1079,7 +1068,6 @@ async fn serve(
     channel: Channel,
     hello: Hello,
     computer: String,
-    port: u16,
     computers: Arc<Computers>,
 ) -> Result<()> {
     let owner = computers.owner();
@@ -1107,7 +1095,7 @@ async fn serve(
     let welcome = Welcome {
         epoch: record.epoch,
         name: computers.name.clone(),
-        addresses: computers.addresses(port).await,
+        addresses: computers.addresses(),
         head: record.head,
         continues,
     };
@@ -1321,7 +1309,7 @@ impl EventEmitter<ManualSyncFinished> for ComputerService {}
 
 impl ComputerService {
     fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
-        let mut this = Self::bare(project, desk_name(), Arc::new(desk_addresses), cx);
+        let mut this = Self::bare(project, desk_name(), unchecked_desk_addresses, cx);
         this.detect_vault(cx);
         this
     }
@@ -1385,7 +1373,7 @@ impl ComputerService {
         cx: &mut App,
     ) -> Entity<Self> {
         let service = cx.new(|cx| {
-            let own_addresses = Arc::new(|_| vec!["127.0.0.1".to_string()]);
+            let own_addresses = || vec!["127.0.0.1".to_string()];
             let mut this = Self::bare(project.clone(), name.to_string(), own_addresses, cx);
             this.open_vault(Some(root.to_path_buf()), cx);
             this
@@ -1473,7 +1461,7 @@ impl ComputerService {
             path: root.join(COMPUTERS_FILE),
             executor: cx.background_executor().clone(),
             name: self.name.clone(),
-            own_addresses: self.own_addresses.clone(),
+            own_addresses: self.own_addresses,
             owner: Mutex::default(),
             moved: Mutex::default(),
             movers: Mutex::default(),
@@ -1729,11 +1717,7 @@ impl ComputerService {
                     }
                 }
             };
-            let addresses = {
-                let computers = computers.clone();
-                cx.background_spawn(async move { computers.addresses(port).await })
-                    .await
-            };
+            let addresses = computers.addresses();
             ensure!(
                 !addresses.is_empty(),
                 "this computer has no address on a network"
@@ -1878,7 +1862,7 @@ fn open_listener(
     Ok(Listener {
         asked: asked.clone(),
         port: bound,
-        _task: executor.spawn(listen(listener, bind.clone(), bound, tls, computers)),
+        _task: executor.spawn(listen(listener, bind.clone(), tls, computers)),
     })
 }
 

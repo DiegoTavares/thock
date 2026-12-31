@@ -310,6 +310,21 @@ impl<'a> Computer<'a> {
         self.cx.read(|cx| editor_sync::for_project(project, cx))
     }
 
+    /// An owner that was started again has read who edits its vault. The other
+    /// computer doesn't show that: its old connection can look open for a while.
+    fn lists(&self, name: &str) -> bool {
+        let config = self
+            .app()
+            .service
+            .read_with(self.cx, |service, _| service.config());
+        config.is_some_and(|config| {
+            config
+                .computers
+                .iter()
+                .any(|computer| computer.name == name)
+        })
+    }
+
     fn is_settled(&self) -> bool {
         self.editor().is_some_and(|editor| {
             editor.read_with(self.cx, |editor, _| editor.settled_link().is_some())
@@ -632,7 +647,10 @@ async fn stopped_at(point: Point, home: &mut TestAppContext, laptop: &mut TestAp
     }
     if !is_offered {
         eventually("both are in step", &[&home, &laptop], |both| {
-            both[0].does_the_jobs() && both[1].is_settled() && both[0].files() == both[1].files()
+            both[0].does_the_jobs()
+                && both[0].lists(LAPTOP)
+                && both[1].is_settled()
+                && both[0].files() == both[1].files()
         })
         .await;
         assert!(laptop.is_copy_of(HOME));
@@ -647,6 +665,9 @@ async fn stopped_at(point: Point, home: &mut TestAppContext, laptop: &mut TestAp
         .await;
         assert!(home.does_the_jobs() && laptop.is_copy_of(HOME));
         home.move_to(LAPTOP);
+    }
+    if point == Point::OfferSent {
+        taken_or_moved_again(&mut home, &laptop).await;
     }
     moved(&home, &laptop).await;
 
@@ -664,6 +685,24 @@ async fn stopped_at(point: Point, home: &mut TestAppContext, laptop: &mut TestAp
             .all(|computer| computer.text(NOTE).unwrap().contains("- after"))
     })
     .await;
+}
+
+/// After a stop, the offer that was sent is made again, and what was saved since
+/// then goes to the other computer too. If that is there first, the offer is
+/// about older files and is declined, and the person moves the vault again.
+async fn taken_or_moved_again(home: &mut Computer<'_>, laptop: &Computer<'_>) {
+    eventually("the offer is answered", &[home, laptop], |both| {
+        both[0].failure().is_some() || both[0].is_copy_of(LAPTOP)
+    })
+    .await;
+    if let Some(failure) = home.failure() {
+        assert_eq!(
+            failure,
+            "work-laptop didn't have every file yet. Move the vault again."
+        );
+        assert!(home.does_the_jobs() && laptop.is_copy_of(HOME));
+        home.move_to(LAPTOP);
+    }
 }
 
 async fn assert_has_no_owners_part(computer: &Computer<'_>) {
@@ -1149,6 +1188,50 @@ async fn a_vault_can_go_back(home: &mut TestAppContext, laptop: &mut TestAppCont
     laptop.add_line(NOTE, "on the way back").await;
     laptop.move_to(HOME);
     moved(&laptop, &home).await;
+}
+
+/// Something may look at the vault between the end of the copy and the moment
+/// its new role is known, as when its files are seen to have changed.
+#[gpui::test]
+async fn a_new_owner_is_not_taken_for_a_copy_without_a_record(
+    home: &mut TestAppContext,
+    laptop: &mut TestAppContext,
+) {
+    let server = Server::default();
+    let (mut home, mut laptop) = pair(home, laptop, &server).await;
+    let was_looked_at = Rc::new(Cell::new(false));
+    let (editor, service) = (laptop.editor().unwrap(), laptop.app().service.clone());
+    laptop.cx.update(|cx| {
+        let was_looked_at = was_looked_at.clone();
+        cx.observe_release(&editor, move |_, cx| {
+            was_looked_at.set(true);
+            service.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    });
+    drop(editor);
+
+    home.move_to(LAPTOP);
+    moved(&home, &laptop).await;
+    assert!(was_looked_at.get());
+    assert_eq!(problem_of(&laptop), None);
+    assert_eq!(laptop.role(), Some(VaultRole::Owner));
+
+    eventually("the history has moved", &[&home, &laptop], |both| {
+        let service = &both[1].app().service;
+        service.read_with(both[1].cx, |service, _| {
+            histories_to_come(service).is_empty()
+        })
+    })
+    .await;
+    laptop.move_to(HOME);
+    moved(&laptop, &home).await;
+    home.add_line(NOTE, "after the way back").await;
+    eventually("the laptop follows again", &[&home, &laptop], |both| {
+        both[1].is_settled() && both[0].files() == both[1].files()
+    })
+    .await;
+    assert_eq!(problem_of(&laptop), None);
 }
 
 /// The record of the taking can be left when tidying up fails. With it, this
@@ -1964,7 +2047,7 @@ async fn a_service_without_the_keys_does_not_give_the_vault_away(
     home.cx.update(headless::pretend_for_test);
     home.start().await;
     eventually("it is open", &[&home, &laptop], |both| {
-        both[0].does_the_jobs() && both[1].is_settled()
+        both[0].does_the_jobs() && both[0].lists(LAPTOP) && both[1].is_settled()
     })
     .await;
     home.move_to(LAPTOP);
@@ -1997,7 +2080,7 @@ async fn a_vault_key_never_moves_without_plus(
     laptop.keep(&key, "the key of another vault").await;
     home.start().await;
     eventually("both are in step", &[&home, &laptop], |both| {
-        both[0].does_the_jobs() && both[1].is_settled()
+        both[0].does_the_jobs() && both[0].lists(LAPTOP) && both[1].is_settled()
     })
     .await;
     home.move_to(LAPTOP);
@@ -2844,6 +2927,9 @@ async fn stopped_while_called(
     let stopped = if is_on_laptop { &mut laptop } else { &mut home };
     stopped.quit().await;
     stopped.start().await;
+    if point == Point::OfferSent {
+        taken_or_moved_again(&mut home, &laptop).await;
+    }
     moved(&home, &laptop).await;
     let files = laptop.files();
     assert!(files[NOTE].contains("saved during the move"));
@@ -2865,4 +2951,95 @@ async fn an_owner_that_calls_finds_out_after_a_lost_answer(
     laptop: &mut TestAppContext,
 ) {
     stopped_while_called(Point::RoleTaken, home, laptop).await;
+}
+
+// --- the files the app ships ---
+
+impl Computer<'_> {
+    /// Shows the vault in a window with the Routines panel, which keeps the
+    /// files the app ships up to date.
+    fn show_routines(&mut self) -> gpui::Entity<crate::RoutinesPanel> {
+        use workspace::MultiWorkspace;
+
+        let project = self.app().project.clone();
+        self.cx
+            .update(|cx| theme_settings::init(theme::LoadThemes::JustBase, cx));
+        let window = self
+            .cx
+            .add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        window
+            .update(self.cx, |multi_workspace, window, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let panel = crate::RoutinesPanel::new(workspace, window, cx);
+                    workspace.add_panel(panel.clone(), window, cx);
+                    panel
+                })
+            })
+            .unwrap()
+    }
+}
+
+/// The files the app ships differ between two versions of it, and a new copy
+/// gets its settings before most files that aren't notes.
+#[gpui::test]
+async fn a_new_copy_leaves_the_shipped_files_to_its_owner(
+    home: &mut TestAppContext,
+    laptop: &mut TestAppContext,
+) {
+    const GUIDE: &str = crate::getting_started::GUIDE_PATH;
+    let shipped = [
+        ".gemini/commands/wrap-today.toml",
+        "routines/timeline/routine.toml",
+        "weekly/site/index.html",
+    ];
+    let server = Server::default();
+    let mut home = Computer::new(home, HOME, &server).await.on_disk();
+    crate::vault::scaffold_vault(&home.root).unwrap();
+    for path in shipped {
+        let text = home.text(path).unwrap_or_else(|| panic!("no {path}"));
+        home.write(path, &format!("{text}\n")).await;
+    }
+    // Its Thock is from before there was one.
+    home.delete(GUIDE).await;
+    // So many that their rows don't all arrive at once.
+    for number in 0..300 {
+        home.write(&format!("notes/{number}.md"), "a note\n").await;
+    }
+    home.listen_on_free_port().await;
+    home.start().await;
+
+    let mut laptop = Computer::new(laptop, LAPTOP, &server).await.on_disk();
+    laptop.join(&mut home).await;
+    let _panel = laptop.show_routines();
+    eventually("both are in step", &[&home, &laptop], |both| {
+        both[1].is_settled() && both[0].files() == both[1].files()
+    })
+    .await;
+    some_time(&[&home, &laptop], 100).await;
+    let files = home.files();
+    assert_eq!(files, laptop.files());
+    let second_versions = files
+        .keys()
+        .filter(|path| thock_sync_core::is_second_version_path(path));
+    assert_eq!(second_versions.collect::<Vec<_>>(), Vec::<&String>::new());
+    for path in shipped {
+        assert!(files[path].ends_with("\n\n"), "{path} isn't the owner's");
+    }
+    assert!(!files.contains_key(GUIDE));
+    // Links don't travel, and an agent here needs them as much as one there.
+    let link = laptop.root.join("CLAUDE.md");
+    assert_eq!(std::fs::read_link(link).unwrap(), Path::new("AGENTS.md"));
+
+    home.move_to(LAPTOP);
+    eventually(
+        "the new owner brings what its Thock ships",
+        &[&home, &laptop],
+        |both| {
+            both[1].does_the_jobs()
+                && both[0].is_settled()
+                && both[1].text(GUIDE).is_some()
+                && both[0].files() == both[1].files()
+        },
+    )
+    .await;
 }

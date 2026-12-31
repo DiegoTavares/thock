@@ -231,6 +231,14 @@ and drops callers whose address is not on a home or private network (or this com
 unless `bind` in `computers.toml` names another address to listen on; a computer that waits for
 a vault (§11.1) does the same.
 
+**The other computers must be able to reach that port.** A firewall on the owner has to accept
+incoming connections on it from them; Thock can't open one. A move reverses who dials: the new
+owner may only ever have dialled out before, so its firewall is tried for the first time when the
+former owner calls it. §7.3 says what the status shows then. Nothing is lost meanwhile. The move
+itself doesn't check this. A computer that edits a copy has no listener to try, and a call to a
+port where nobody listens can go unanswered on a computer that would let real calls in (a Mac in
+stealth mode).
+
 A `computers.toml` that can't be read when the vault opens is never replaced, because the
 computers in it and the name of the listener's key would be lost with it. The status says so,
 nothing can be connected until the file is corrected or deleted, and it is read again every
@@ -280,16 +288,22 @@ disconnecting by name.
 ### 7.3 Finding the owner
 
 The editing computer keeps a list of the owner's names and addresses: those in the link (the
-owner's `.local` name when the system resolves it and its current address, chosen as V55 §7
-does), any the person adds on either computer (`thock::AddOwnerAddress`, for a name on a private
-network such as a VPN the person runs), and the current list the owner sends each time a
-connection opens. It tries all of them at once, with every address a name stands for (32 at
-most), and keeps the first that proves the owner's key.
+owner's `.local` name and its current address; the owner doesn't check first that the name can
+be found, which can take a Mac longer than a person waits for a link, and since all are tried at
+once a name that isn't found costs nothing), any the person adds on either computer
+(`thock::AddOwnerAddress`, for a name on a private network such as a VPN the person runs), and
+the current list the owner sends each time a connection opens. It tries all of them at once,
+with every address a name stands for (32 at most), and keeps the first that proves the owner's
+key.
 Identity is the key, never the address, so a wrong or stale address can only fail.
 
 It tries when the app opens, when the network changes, when a file is saved, and otherwise with
 a pause that grows from one second to one minute. When nothing answers, the status says
-*home-server not found; your changes are kept here* and offers the action above.
+*home-server not found; your changes are kept here* and offers the action above. When an address
+was found but nobody answered there, it names the port: *home-server hasn't answered on port 7558
+since 14:44: check that it is on and that its firewall lets this computer in; your changes are kept
+here*. A computer that is off, one on another network and one behind a firewall look the same from
+here, so the sentence claims none of them.
 
 ### 7.4 Messages
 
@@ -793,6 +807,7 @@ behaviour), `Owner` or `Editor`. Everything below asks it. `Solo` and `Owner` ru
 | writing the health timeline and the dashboard's data (`health_timeline.rs`) | the health and energy prompts on this screen, whose answer is an ordinary edit |
 | the agents server (`bridge_service.rs`) | the Agent panel with the person's own agents, terminal agents and rituals, which edit this computer's copy |
 | the history of record (`history.rs`) | a local history of this copy |
+| making and updating the files the app ships when a vault opens: Routines, core skills, the agents' command files, the guide (`reconcile_vault`) | the links to `AGENTS.md`, which don't travel (§7.5) |
 
 On an editing computer each owner-only job shows one line where its status is today: *Runs on
 home-server*. Its sign-in actions say the same instead of opening a browser. A job never runs
@@ -804,6 +819,13 @@ anew. That file reaches the disk, not
 only its cache, before anything goes on from it. In a vault that is being moved, neither side
 keeps the reminders index until the move is over, and a new owner starts from the records of what
 was archived and imported that came with the vault.
+
+The shipped files are the owner's job because the two computers can have different versions of
+Thock: made on a copy as well, before the owner's had arrived, each would be sent as a new file and
+become a second version. A copy gets them like any other file, so they are as new as the owner's
+Thock. A computer that becomes the owner brings them up to date then. What the person does on a
+copy, such as adding a Routine, is an ordinary edit. So is a file that differs in a folder that
+already held the vault (§9.2): it is still sent.
 
 Creating today's note on open (`today_note.rs`) stays on every computer: two computers that
 both create it from the same template send the same content, which the owner answers with
@@ -850,7 +872,8 @@ both create it from the same template send the same content, which the owner ans
 
 The sync popover gains a short list of this vault's computers, with *owner* beside one. On an
 editing computer the row for this computer reads *up to date*, *sending 3 changes*, or
-*home-server not found since yesterday; 3 changes are kept here*. Following V32's rule a row
+*home-server not found since yesterday; 3 changes are kept here* (or that it hasn't answered on its
+port, §7.3). Following V32's rule a row
 shows outside the popover only while it needs the person: waiting changes older than a day, a
 file that could not be sent, a second version made in the last day.
 
