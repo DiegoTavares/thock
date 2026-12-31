@@ -24,6 +24,7 @@ use thock_sync_core::{ReminderConfig, id_from_bytes};
 use util::ResultExt as _;
 use workspace::Workspace;
 
+use crate::owner_sync::{self, FileEdit, SmallEdit};
 use crate::reminder_day::ReminderDaySync;
 use crate::reminder_index::{
     BatchInput, BatchState, Change, HomeEdit, IndexedReminder, ScanLine, apply_changes,
@@ -35,6 +36,7 @@ use crate::reminders::{
     is_reminder_note, load_reminder_settings,
 };
 use crate::vault::{VAULT_CONFIG_FILE, VAULT_MARKER_DIR, Vault, VaultStatus};
+use crate::vault_role::{self, NotHere, VaultRole};
 
 actions!(
     thock,
@@ -81,6 +83,9 @@ pub fn init(cx: &mut App) {
         .detach();
 
         workspace.register_action(|workspace, _: &RebuildReminders, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             match service_for_project(workspace.project(), cx) {
                 Some(service) => service.update(cx, |service, cx| service.rebuild(cx)),
                 None => workspace.show_error(
@@ -299,6 +304,9 @@ struct CachedText {
 /// One batch's inputs, taken from the service.
 struct Job {
     fs: Arc<dyn Fs>,
+    /// Whether this computer keeps the index and gives ids. An editing
+    /// computer only reads what the owner wrote.
+    keeps_index: bool,
     vault: Vault,
     /// The last settings that parsed (the defaults before any did).
     settings: ReminderSettings,
@@ -455,6 +463,14 @@ impl ReminderService {
         self.projects.push(project.downgrade());
         self._subscriptions
             .push(cx.subscribe(project, Self::handle_project_event));
+        vault_role::observe(project, cx, |this, cx| {
+            // A new owner plans over every note, whoever wrote it.
+            this.full_scan = true;
+            this.needs_plan = true;
+            this.settle_rounds = 0;
+            this.schedule(cx);
+            this.retry_day_sections(cx);
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -644,10 +660,33 @@ impl ReminderService {
         }
         self.refresh_status(cx);
         self.schedule(cx);
-        // The day sections' failed writes too, once this update is done: the
-        // day sync reads this service.
+        self.retry_day_sections(cx);
+    }
+
+    /// Writes the day sections that are waiting, once this update is done:
+    /// the day sync reads this service.
+    fn retry_day_sections(&mut self, cx: &mut Context<Self>) {
         if let Some(day_sync) = self.day_sync.clone() {
             cx.defer(move |cx| day_sync.update(cx, |day_sync, cx| day_sync.retry(cx)));
+        }
+    }
+
+    /// The part this computer plays for the vault, `None` while it is being
+    /// read. An editing computer shows reminders and lets the owner keep
+    /// their index, ids and day sections.
+    pub fn role(&self, cx: &App) -> Option<VaultRole> {
+        let project = self.projects.iter().find_map(WeakEntity::upgrade)?;
+        vault_role::vault_role(&project, cx)
+    }
+
+    /// Whether this computer keeps the reminders' index, ids and day sections
+    /// now, `None` while it isn't known.
+    pub fn keeps_index(&self, cx: &App) -> Option<bool> {
+        let project = self.projects.iter().find_map(WeakEntity::upgrade)?;
+        match vault_role::not_here(&project, cx) {
+            None => Some(true),
+            Some(NotHere::NotKnownYet) => None,
+            Some(_) => Some(false),
         }
     }
 
@@ -690,6 +729,12 @@ impl ReminderService {
             self.running = false;
             return None;
         };
+        let Some(keeps_index) = self.keeps_index(cx) else {
+            // The first plan compares the notes with the last run's record,
+            // so it can't be made before it is known who makes it.
+            self.running = false;
+            return None;
+        };
         if !has_work || self.settle_rounds >= MAX_SETTLE_ROUNDS {
             self.running = false;
             self.recent_writes.clear();
@@ -705,6 +750,7 @@ impl ReminderService {
             .retain(|workspace| workspace.upgrade().is_some());
         Some(Job {
             fs,
+            keeps_index,
             vault: self.vault.clone(),
             settings: self.settings.clone(),
             config_needed: !self.settings_loaded,
@@ -873,8 +919,18 @@ impl ReminderService {
             let listed = list_notes(&job.projects, &job.vault, &index_path, cx);
             for path in &listed {
                 let mtime = mtime_of(&job.fs, &job.vault.root.join(path)).await;
-                let known = job.scan.get(path).and_then(|entry| entry.mtime);
-                if mtime.is_none() || known != mtime {
+                let entry = job.scan.get(path);
+                let known = entry.and_then(|entry| entry.mtime);
+                // A note read while another computer kept the index has lines
+                // that nobody here gave an id.
+                let lacks_an_id = job.keeps_index
+                    && entry.is_some_and(|entry| {
+                        entry
+                            .lines
+                            .iter()
+                            .any(|line| line.has_day && line.id.is_none())
+                    });
+                if mtime.is_none() || known != mtime || lacks_an_id {
                     dirty.insert(path.clone());
                 }
             }
@@ -979,6 +1035,7 @@ impl ReminderService {
         let skip_rows = cursor_rows(&job.workspaces, &buffers, cx);
         let at_cursor: Vec<String> = skip_rows
             .iter()
+            .filter(|_| job.keeps_index)
             .filter(|(path, rows)| {
                 job.scan.get(*path).is_some_and(|entry| {
                     entry
@@ -997,7 +1054,7 @@ impl ReminderService {
         let index_text = texts.get(&index_path).cloned();
         let mut rng = rand::rng();
         // Without the index's text the step would rebuild it from nothing.
-        let plan = if unreadable.contains(&index_path) {
+        let plan = if unreadable.contains(&index_path) || !job.keeps_index {
             Default::default()
         } else {
             plan_batch(
@@ -1028,6 +1085,7 @@ impl ReminderService {
                 &job.fs,
                 &job.projects,
                 &abs,
+                &[],
                 move |text| {
                     let edited = apply_changes(text, &path, &changes, &settings, &config);
                     (Some(edited.as_str()) != text).then_some(edited)
@@ -1255,7 +1313,7 @@ impl ReminderService {
         edit: impl FnOnce(Option<&str>) -> Option<String> + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
-        self.write_note_and_scan(path, edit, false, cx)
+        self.write_note_and_scan(path, Vec::new(), edit, false, cx)
     }
 
     /// `write_note` for the day reconciler: the scan takes the note as the
@@ -1267,12 +1325,14 @@ impl ReminderService {
         edit: impl FnOnce(Option<&str>) -> Option<String> + 'static,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
-        self.write_note_and_scan(path, edit, true, cx)
+        let own_section = self.settings.day_headings.clone();
+        self.write_note_and_scan(path, own_section, edit, true, cx)
     }
 
     fn write_note_and_scan(
         &mut self,
         path: &str,
+        own_section: Vec<String>,
         edit: impl FnOnce(Option<&str>) -> Option<String> + 'static,
         rescan: bool,
         cx: &mut Context<Self>,
@@ -1302,7 +1362,7 @@ impl ReminderService {
             }
         };
         cx.spawn(async move |this, cx| {
-            let outcome = write_text(&fs, &projects, &abs, edit, cx).await;
+            let outcome = write_text(&fs, &projects, &abs, &own_section, edit, cx).await;
             this.update(cx, |this, cx| match &outcome {
                 Ok(wrote) => {
                     if *wrote
@@ -1477,9 +1537,26 @@ pub(crate) async fn write_text(
     fs: &Arc<dyn Fs>,
     projects: &[Entity<Project>],
     abs: &Path,
+    own_section: &[String],
     edit: impl FnOnce(Option<&str>) -> Option<String>,
     cx: &mut AsyncApp,
 ) -> Result<bool> {
+    // With other computers editing the vault, a recorded change (V65 §8.4). A
+    // section is replaced only by the day sync, whose lines sit under a
+    // heading of the note.
+    let owner = projects
+        .iter()
+        .find(|project| cx.update(|cx| owner_sync::edits_the_file(project, abs, cx)));
+    if let Some(project) = owner {
+        let small = SmallEdit::InSection(own_section.iter().map(String::as_str).collect());
+        return match owner_sync::edit_file_once(project, abs, &small, edit, cx).await? {
+            FileEdit::Written => Ok(true),
+            FileEdit::Unchanged => Ok(false),
+            FileEdit::NotShared | FileEdit::Changed | FileEdit::Unsaved => {
+                Err(anyhow!("the note changed while the edit was applied"))
+            }
+        };
+    }
     if let Some(buffer) = open_buffer(projects, abs, cx) {
         let (text, was_dirty) =
             buffer.read_with(cx, |buffer, _| (buffer.text(), buffer.is_dirty()));
@@ -2549,5 +2626,96 @@ mod tests {
         setup.service.read_with(cx, |service, _| {
             assert_eq!(service.status(), &ReminderStatus::Idle);
         });
+    }
+
+    /// An editing computer shows reminders, and leaves ids, the index and the
+    /// day sections to the owner.
+    #[gpui::test]
+    async fn only_the_owner_keeps_the_index_and_the_day_sections(cx: &mut TestAppContext) {
+        use crate::vault_role::tests::{all_roles, vault_as};
+        const HOUSE: &str = "- [ ] Call the plumber (@2026-10-21 14:30) <!--rem:7d3e55a1c0f2-->\n\
+            - [ ] Paint (@2026-10-22)\n";
+        const INDEX: &str = "## Open\n- [[projects/house]] <!--rem:7d3e55a1c0f2-->\n\n## Done\n";
+        const TODAY: &str = "# Today\n\n## Day planner\n";
+        for role in all_roles() {
+            let files = [
+                (".thock/config.toml", "schema = 1\n"),
+                ("projects/house.md", HOUSE),
+                ("reminders.md", INDEX),
+                ("daily/2026-10-21.md", TODAY),
+            ];
+            let vault = vault_as(&role, &files, cx).await;
+            cx.update(|cx| TestClock::install(now(), cx));
+            let service =
+                cx.update(|cx| ReminderService::attach(vault.vault(), &vault.project, None, cx));
+            settle(cx);
+            settle(cx);
+            service.read_with(cx, |service, _| {
+                assert!(
+                    service
+                        .reminders()
+                        .iter()
+                        .any(|reminder| reminder.text.as_deref() == Some("Call the plumber")),
+                    "{role:?}"
+                );
+            });
+            let mut is_untouched = Vec::new();
+            for (path, text) in [
+                ("projects/house.md", HOUSE),
+                ("reminders.md", INDEX),
+                ("daily/2026-10-21.md", TODAY),
+            ] {
+                let now = vault.fs.load(&vault.root.join(path)).await.unwrap();
+                is_untouched.push(now == text);
+            }
+            let is_copy = matches!(role, VaultRole::Editor { .. });
+            assert_eq!(is_untouched, [is_copy; 3], "{role:?}");
+        }
+    }
+
+    /// Two computers that both kept the index would give one reminder two ids.
+    #[gpui::test]
+    async fn a_vault_on_the_move_keeps_no_index_until_it_has_its_owner(cx: &mut TestAppContext) {
+        use crate::vault_role::{self, tests::vault_as};
+        const HOUSE: &str = "- [ ] Paint (@2026-10-22)\n";
+        const TODAY: &str = "# Today\n\n## Day planner\n";
+        let editor = vault_role::tests::editor();
+        for role in [VaultRole::Solo, VaultRole::Owner, editor.clone()] {
+            let files = [
+                (".thock/config.toml", "schema = 1\n"),
+                ("projects/house.md", HOUSE),
+                ("daily/2026-10-22.md", TODAY),
+            ];
+            let vault = vault_as(&role, &files, cx).await;
+            cx.update(|cx| TestClock::install(now(), cx));
+            let _service =
+                cx.update(|cx| ReminderService::attach(vault.vault(), &vault.project, None, cx));
+            if role != editor {
+                cx.update(|cx| vault_role::set_handing_over(&vault.project, true, cx));
+            }
+            settle(cx);
+            settle(cx);
+            let house = vault.root.join("projects/house.md");
+            let index = vault.root.join("reminders.md");
+            assert_eq!(vault.fs.load(&house).await.unwrap(), HOUSE, "{role:?}");
+            assert!(!vault.fs.is_file(&index).await, "{role:?}");
+
+            if role == editor {
+                // The vault moved here.
+                let state = vault.root.join(crate::vault_sync::STATE_FILE);
+                vault
+                    .fs
+                    .write(&state, br#"{"role":"owner"}"#)
+                    .await
+                    .unwrap();
+                cx.update(|cx| vault_role::reload(&vault.project, cx)).await;
+            } else {
+                cx.update(|cx| vault_role::set_handing_over(&vault.project, false, cx));
+            }
+            settle(cx);
+            settle(cx);
+            assert_ne!(vault.fs.load(&house).await.unwrap(), HOUSE, "{role:?}");
+            assert!(vault.fs.is_file(&index).await, "{role:?}");
+        }
     }
 }

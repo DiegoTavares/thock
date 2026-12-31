@@ -91,7 +91,7 @@ impl Cache {
             "context.json",
             &CachedText {
                 as_of: Self::now(),
-                text: text.to_string(),
+                text: HealthWall::note(text),
             },
         )
     }
@@ -461,6 +461,11 @@ mod tests {
         let reopened = Cache::open(root);
         assert_eq!(reopened.context().unwrap().text, "# Right now");
         // New entries are walled as they are kept.
+        reopened
+            .store_context("## Learned\n- naps #health\n- Ana\n")
+            .unwrap();
+        let kept: CachedText = reopened.read_json("context.json").unwrap();
+        assert_eq!(kept.text, "## Learned\n- Ana\n");
         reopened.store_note("health/x.md", "secret").unwrap();
         assert!(reopened.note("health/x.md").is_none());
         reopened

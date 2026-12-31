@@ -9,9 +9,9 @@
 //! contract has one home in the desk; the application rules, hashing and the
 //! envelope come from `thock_sync_core`, which the phone ships too.
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use base64::Engine as _;
-use chrono::Local;
+use chrono::{DateTime, Local, TimeDelta, Utc};
 use fs::{Fs, RemoveOptions};
 use futures::channel::oneshot;
 use futures::{AsyncReadExt as _, StreamExt as _};
@@ -29,24 +29,30 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thock_sync_core::{
-    Context as SealContext, Operation, Outcome, Write, apply, is_syncable_image_path,
-    is_syncable_path,
+    AppliedRecord, Context as SealContext, Operation, Outcome, SmallWriteRecord, Write, apply,
+    content_hash, is_syncable_image_path, is_syncable_path,
 };
 use ui::IconName;
+use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::calendar_service::{ManualSyncFinished, show_sync_toast};
 use crate::history;
-use crate::inbox_service::MoveOutcome;
 use crate::notes::{NoteKind, expand_template, parse_date};
+use crate::owner_sync;
 use crate::plus;
+use crate::sync_write::{
+    self, FileChange, FileChangeOutcome, TYPING_PAUSE_CHECKS, append_applied, change_file,
+    drop_old_applied, save_after_pause,
+};
 use crate::vault::{VAULT_CONFIG_FILE, VAULT_MARKER_DIR, Vault, VaultStatus};
+use crate::vault_role;
 
 /// Where the desk records what the server has (`v34-vault-sync.md` §6.4).
 pub const STATE_FILE: &str = ".thock/sync/state.json";
 /// Plaintext files above this never leave the desk (contract §3.5).
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
-const KEYCHAIN_URL: &str = "https://plus.thethock.com/vault-key";
+pub(crate) const KEYCHAIN_URL: &str = "https://plus.thethock.com/vault-key";
 const UPLOAD_DEBOUNCE: Duration = Duration::from_secs(2);
 const RETRY_FLOOR: Duration = Duration::from_secs(5);
 const RETRY_CEILING: Duration = Duration::from_secs(2 * 60);
@@ -60,7 +66,14 @@ const FAILURES_BEFORE_WARNING: u32 = 3;
 const POLL_INTERVAL: Duration = Duration::from_secs(60);
 /// Directories the catch-up scan never enters: the history repository, the
 /// caches and this service's own state.
-const SKIPPED_DIRS: &[&str] = &[".git", ".thock/history", ".thock/cache", ".thock/sync"];
+const SKIPPED_DIRS: &[&str] = &[
+    ".git",
+    ".thock/history",
+    ".thock/history-incoming",
+    ".thock/history-since-joining",
+    ".thock/cache",
+    ".thock/sync",
+];
 
 /// Where the phone may move a file to (V40 §6): the inbox archive only.
 const PHONE_MOVE_DESTINATIONS: [&str; 1] = ["archives/inbox/"];
@@ -105,6 +118,9 @@ pub fn init(cx: &mut App) {
         .detach();
 
         workspace.register_action(|workspace, _: &ConnectPhone, window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let Some(service) = service_for_project(workspace.project(), cx) else {
                 return;
             };
@@ -122,16 +138,29 @@ pub fn init(cx: &mut App) {
             });
         });
         workspace.register_action(|workspace, _: &DisconnectPhone, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.disconnect_phone(cx));
             }
         });
         workspace.register_action(|workspace, _: &TurnVaultSyncOff, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
+            // The vault key is one of them.
+            if vault_role::says_sign_ins_stay(workspace, cx) {
+                return;
+            }
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.turn_off(cx));
             }
         });
         workspace.register_action(|workspace, _: &SyncVaultNow, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.sync_now(cx));
             }
@@ -144,6 +173,19 @@ pub fn init(cx: &mut App) {
 struct GlobalVaultSyncServices(HashMap<EntityId, Entity<VaultSyncService>>);
 
 impl Global for GlobalVaultSyncServices {}
+
+/// This Thock has deleted the Plus credential itself. A keychain without one can
+/// be believed from now on.
+pub(crate) fn credential_was_deleted(cx: &mut App) {
+    let services: Vec<_> = cx
+        .try_global::<GlobalVaultSyncServices>()
+        .into_iter()
+        .flat_map(|services| services.0.values().cloned())
+        .collect();
+    for service in services {
+        service.update(cx, |service, _| service.are_keys_deleted = true);
+    }
+}
 
 /// The sync service for `project`, if one is running.
 pub fn service_for_project(
@@ -663,10 +705,20 @@ async fn load_state(fs: &Arc<dyn Fs>, root: &Path) -> LocalState {
     }
 }
 
+/// Whether the owner's record says that the vault has a copy for the phone.
+pub(crate) async fn has_published(fs: &Arc<dyn Fs>, root: &Path) -> bool {
+    !load_state(fs, root).await.files.is_empty()
+}
+
 async fn save_state(fs: &Arc<dyn Fs>, root: &Path, state: &LocalState) -> Result<()> {
     let path = root.join(STATE_FILE);
     if let Some(parent) = path.parent() {
         fs.create_dir(parent).await?;
+    }
+    // A pass that was running when this vault became a copy of another
+    // computer's must not write over what says so.
+    if vault_role::is_copy_on_disk(fs, root).await? {
+        bail!("this vault is a copy of another computer's");
     }
     let text = serde_json::to_string_pretty(state)?;
     fs.atomic_write(path, text).await
@@ -690,6 +742,10 @@ pub fn pairing_url(code: &str, key: &[u8; 32], backend_url: &str) -> String {
         encode_segment(code),
         encode_segment(backend_url)
     )
+}
+
+pub(crate) fn kept_secret() -> crate::vault_secrets::KeptSecret {
+    crate::vault_secrets::KeptSecret::new("the vault key, which your phone has too", KEYCHAIN_URL)
 }
 
 async fn read_vault_key(cx: &AsyncApp) -> Result<Option<[u8; 32]>> {
@@ -717,7 +773,9 @@ async fn write_vault_key(key: &[u8; 32], cx: &AsyncApp) -> Result<()> {
         .await
 }
 
+/// Refuses while a vault is being handed over, which it goes with.
 async fn delete_vault_key(cx: &AsyncApp) -> Result<()> {
+    vault_role::ensure_none_is_moving(cx)?;
     let provider = cx.update(|cx| zed_credentials_provider::global(cx));
     provider.delete_credentials(KEYCHAIN_URL, cx).await
 }
@@ -742,6 +800,11 @@ pub enum PhoneSyncState {
     Paused,
     Failing {
         error: SharedString,
+    },
+    /// This vault is a copy, and `owner` is the computer that talks to the
+    /// phone (V65 §9.1).
+    RunsElsewhere {
+        owner: SharedString,
     },
 }
 
@@ -819,6 +882,9 @@ enum ApplyFailure {
     /// doesn't know). It is held, with everything queued behind it, until
     /// the desk is updated; acking would throw the phone's change away.
     Unsupported(anyhow::Error),
+    /// The file is open with text its writer has not finished. Not an error:
+    /// the write and those after it stay queued for the next round.
+    Waiting,
 }
 
 /// A file the desk is not sending, and why, for the status row.
@@ -845,6 +911,12 @@ pub struct VaultSyncService {
     info: Option<VaultInfo>,
     skipped: Vec<SkippedFile>,
     held_back: Vec<String>,
+    /// The note a phone write is held for, while its editor has unsaved text.
+    waiting_for: Option<String>,
+    /// What the session works with is not in the keychain any more.
+    are_keys_deleted: bool,
+    /// When this session last dropped old lines from the log of applied changes.
+    applied_log_trimmed_at: Option<DateTime<Utc>>,
     pending: Job,
     worker_running: bool,
     retry_delay: Duration,
@@ -865,6 +937,7 @@ impl EventEmitter<ManualSyncFinished> for VaultSyncService {}
 impl VaultSyncService {
     fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let project_subscription = cx.subscribe(&project, Self::handle_project_event);
+        vault_role::observe(&project, cx, Self::reload);
         let mut this = Self {
             project,
             vault: None,
@@ -874,6 +947,9 @@ impl VaultSyncService {
             info: None,
             skipped: Vec::new(),
             held_back: Vec::new(),
+            waiting_for: None,
+            are_keys_deleted: false,
+            applied_log_trimmed_at: None,
             pending: Job::default(),
             worker_running: false,
             retry_delay: RETRY_FLOOR,
@@ -910,6 +986,19 @@ impl VaultSyncService {
     /// New `reference/` files held back because the vault is at its quota.
     pub fn held_back(&self) -> &[String] {
         &self.held_back
+    }
+
+    /// The path of the open note whose unsaved text the phone's next change
+    /// is waiting for.
+    pub fn waiting_for(&self) -> Option<&str> {
+        self.waiting_for.as_deref()
+    }
+
+    fn set_waiting_for(&mut self, path: Option<String>, cx: &mut Context<Self>) {
+        if self.waiting_for != path {
+            self.waiting_for = path;
+            cx.notify();
+        }
     }
 
     /// Whether a paired phone is on record at the server.
@@ -986,6 +1075,14 @@ impl VaultSyncService {
         let changed_root =
             self.vault.as_ref().map(|v| v.root.as_path()) != Some(vault.root.as_path());
         self.vault = Some(vault);
+        if let Some(not_here) = vault_role::not_here(&self.project, cx) {
+            self.stop_session(match not_here.place() {
+                Some(owner) => PhoneSyncState::RunsElsewhere { owner },
+                None => PhoneSyncState::Starting,
+            });
+            cx.notify();
+            return;
+        }
         if changed_root || self.session.is_none() {
             self.stop_session(PhoneSyncState::Starting);
             self.start(cx);
@@ -1000,6 +1097,8 @@ impl VaultSyncService {
         self.start_task = None;
         self.retry_wake = None;
         self.failures_in_a_row = 0;
+        self.waiting_for = None;
+        self.applied_log_trimmed_at = None;
         self.pending = Job::default();
         self.status = status;
     }
@@ -1009,6 +1108,9 @@ impl VaultSyncService {
         let Some(vault) = self.vault.clone() else {
             return;
         };
+        if !vault_role::runs_here(&self.project, cx) {
+            return;
+        }
         let http = cx.http_client();
         let fs = self.project.read(cx).fs().clone();
         self.status = PhoneSyncState::Starting;
@@ -1047,6 +1149,7 @@ impl VaultSyncService {
     }
 
     fn start_session(&mut self, api: SyncApi, key: [u8; 32], cx: &mut Context<Self>) {
+        self.are_keys_deleted = false;
         self.session = Some(Session {
             api,
             key_check: thock_sync_core::key_check(&key),
@@ -1072,12 +1175,17 @@ impl VaultSyncService {
         self.pending.catch_up = true;
         self.pending.drain = true;
         // Asking by hand doesn't wait out the pause after a failed pass.
+        self.stop_waiting();
+        self.schedule_work(cx);
+    }
+
+    /// Ends the pause after a failed pass.
+    fn stop_waiting(&mut self) {
         self.retry_delay = RETRY_FLOOR;
         if let Some(wake) = self.retry_wake.take() {
             // The worker already moved on if nobody is listening.
             wake.send(()).ok();
         }
-        self.schedule_work(cx);
     }
 
     fn debounce(&mut self, cx: &mut Context<Self>) {
@@ -1089,6 +1197,60 @@ impl VaultSyncService {
             })
             .ok();
         }));
+    }
+
+    /// Takes everything the phone has sent so far, for a handover. Fails with
+    /// the reason when that doesn't work now.
+    pub(crate) async fn drain_for_handover(
+        service: &Entity<Self>,
+        cx: &mut AsyncApp,
+    ) -> Result<()> {
+        service.update(cx, |service, cx| {
+            // What failed before says nothing about now.
+            let has_failed = matches!(service.status, PhoneSyncState::Failing { .. });
+            if service.session.is_some() {
+                service.pending.drain = true;
+                if has_failed {
+                    service.status = PhoneSyncState::Working;
+                    service.stop_waiting();
+                }
+                service.schedule_work(cx);
+            } else if has_failed {
+                service.start(cx);
+            }
+        });
+        loop {
+            let state = service.read_with(cx, |service, _| {
+                if let PhoneSyncState::Failing { error } = &service.status {
+                    return Some(Err(anyhow!("{error}")));
+                }
+                let is_busy = service
+                    .start_task
+                    .as_ref()
+                    .is_some_and(|_| matches!(service.status, PhoneSyncState::Starting))
+                    || service.worker_running
+                    || !service.pending.is_empty();
+                (!is_busy).then_some(Ok(()))
+            });
+            if let Some(result) = state {
+                return result;
+            }
+            cx.background_executor()
+                .timer(Duration::from_millis(200))
+                .await;
+        }
+    }
+
+    /// Whether it works with a Plus credential and a vault key, which were in the
+    /// keychain when it began to.
+    pub(crate) fn has_keys(&self) -> bool {
+        self.session.is_some() && !self.are_keys_deleted
+    }
+
+    /// Whether a pass is still at work, which one can be after the session was
+    /// stopped.
+    pub(crate) fn is_working(&self) -> bool {
+        self.worker_running
     }
 
     /// Starts the worker unless one is running; the worker picks the pending
@@ -1158,6 +1320,10 @@ impl VaultSyncService {
         cx: &mut Context<Self>,
     ) -> Option<Duration> {
         self.retry_wake = None;
+        if !vault_role::runs_here(&self.project, cx) {
+            // Another computer became the owner while the pass ran.
+            return None;
+        }
         let delay = match outcome {
             Ok(outcome) => {
                 self.state = outcome.state;
@@ -1207,6 +1373,9 @@ impl VaultSyncService {
                 }
                 if announce {
                     let message = match (outcome.applied, outcome.uploaded) {
+                        _ if let Some(path) = &self.waiting_for => format!(
+                            "Phone synced. A change from your phone goes in once {path} is saved"
+                        ),
                         (0, 0) => "Phone synced, nothing new".to_string(),
                         (applied, 0) => {
                             format!("Phone synced: {applied} change(s) from your phone")
@@ -1462,7 +1631,7 @@ impl VaultSyncService {
 
     /// `thock::TurnVaultSyncOff`: deletes the server copy, forgets the key
     /// and this desk's record. Nothing in the vault changes.
-    fn turn_off(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn turn_off(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session.clone() else {
             return;
         };
@@ -1478,6 +1647,12 @@ impl VaultSyncService {
             let result: Result<()> = async {
                 session.api.delete_vault().await?;
                 delete_vault_key(cx).await?;
+                // The vault may have moved while the server was asked. The
+                // file is the copy's then.
+                ensure!(
+                    !vault_role::is_copy_on_disk(&fs, &vault.root).await?,
+                    "another computer owns this vault now"
+                );
                 let state_path = vault.root.join(STATE_FILE);
                 if fs.is_file(&state_path).await {
                     fs.remove_file(&state_path, RemoveOptions::default())
@@ -1605,75 +1780,16 @@ async fn run_job(
                 history::checkpoint_before_ai_write(&service.project, cx)
             })
             .ok();
-            let apply_all = {
-                let fs = fs.clone();
-                let vault = vault.clone();
-                let key = session.key;
-                cx.background_spawn(async move {
-                    let mut changed = BTreeSet::new();
-                    let mut vacated = BTreeSet::new();
-                    let mut applied = 0;
-                    let mut refused = Vec::new();
-                    let mut blocked = None;
-                    let mut last = None;
-                    // Rows arrive in seq order; the ack covers only the rows
-                    // handled, so a blocked write and those after it stay queued.
-                    for row in &writes {
-                        match apply_write(&fs, &vault, &key, row).await {
-                            Ok(result) => {
-                                if let Some(path) = result.changed {
-                                    changed.insert(path);
-                                    applied += 1;
-                                }
-                                if let Some(path) = result.removed {
-                                    vacated.insert(path);
-                                }
-                            }
-                            Err(ApplyFailure::Refused(error)) => {
-                                log::warn!(
-                                    "Thock: skipping write {} for {}: {error:#}",
-                                    row.seq,
-                                    row.path
-                                );
-                                refused.push(row.path.clone());
-                            }
-                            Err(ApplyFailure::Vault(error)) => {
-                                log::warn!(
-                                    "Thock: couldn't apply write {} to {}: {error:#}",
-                                    row.seq,
-                                    row.path
-                                );
-                                blocked = Some(error.context(format!(
-                                    "a change from your phone to {} couldn't be saved",
-                                    row.path
-                                )));
-                                break;
-                            }
-                            Err(ApplyFailure::Unsupported(error)) => {
-                                log::warn!(
-                                    "Thock: holding write {} for {} until this desk is updated: {error:#}",
-                                    row.seq,
-                                    row.path
-                                );
-                                blocked = Some(error.context(format!(
-                                    "a change from your phone to {} needs a newer Thock on this desk. Update Thock to apply it",
-                                    row.path
-                                )));
-                                break;
-                            }
-                        }
-                        last = Some(last.map_or(row.seq, |seq: u64| seq.max(row.seq)));
-                    }
-                    (changed, vacated, applied, last, refused, blocked)
-                })
-            };
-            let (changed, vacated, count, last, refused, blocked) = apply_all.await;
-            dirty.extend(changed);
-            removed.extend(vacated);
-            applied = count;
-            last_seq = last;
-            refused_writes = refused;
-            blocked_write = blocked;
+            let batch = apply_writes(this, &fs, &vault, session.key, writes, cx).await;
+            dirty.extend(batch.changed);
+            removed.extend(batch.vacated);
+            applied = batch.applied;
+            last_seq = batch.last;
+            refused_writes = batch.refused;
+            blocked_write = batch.blocked;
+        } else {
+            this.update(cx, |service, cx| service.set_waiting_for(None, cx))
+                .ok();
         }
     }
 
@@ -2053,61 +2169,229 @@ async fn upload_file(
     bail!("the Thock Plus service kept refusing the version of {path}")
 }
 
-/// Applies one queued write to the file on disk. Returns the path when the
-/// file changed, `None` for a no-op or a write that had to be skipped.
+/// What applying a batch of the phone's writes did.
+#[derive(Default)]
+struct AppliedBatch {
+    changed: BTreeSet<String>,
+    vacated: BTreeSet<String>,
+    applied: usize,
+    /// The last write handled. The ack covers only those, so a write that
+    /// stopped the batch and those after it stay queued.
+    last: Option<u64>,
+    refused: Vec<String>,
+    blocked: Option<anyhow::Error>,
+}
+
+/// Applies the phone's writes in the order they were queued, and stops at the
+/// first one that has to wait.
+async fn apply_writes(
+    this: &gpui::WeakEntity<VaultSyncService>,
+    fs: &Arc<dyn Fs>,
+    vault: &Vault,
+    key: [u8; 32],
+    writes: Vec<WriteRow>,
+    cx: &mut AsyncApp,
+) -> AppliedBatch {
+    let mut batch = AppliedBatch::default();
+    trim_applied_log(this, fs, vault, cx).await;
+    let mut waiting_for = None;
+    for row in writes {
+        let (seq, path) = (row.seq, row.path.clone());
+        match apply_write(this, fs, vault, key, row, cx).await {
+            Ok(result) => {
+                if let Some(path) = result.changed {
+                    batch.changed.insert(path);
+                    batch.applied += 1;
+                }
+                if let Some(path) = result.removed {
+                    batch.vacated.insert(path);
+                }
+            }
+            Err(ApplyFailure::Refused(error)) => {
+                log::warn!("Thock: skipping write {seq} for {path}: {error:#}");
+                batch.refused.push(path);
+            }
+            Err(ApplyFailure::Vault(error)) => {
+                log::warn!("Thock: couldn't apply write {seq} to {path}: {error:#}");
+                batch.blocked = Some(error.context(format!(
+                    "a change from your phone to {path} couldn't be saved"
+                )));
+                break;
+            }
+            Err(ApplyFailure::Unsupported(error)) => {
+                log::warn!(
+                    "Thock: holding write {seq} for {path} until this desk is updated: {error:#}"
+                );
+                batch.blocked = Some(error.context(format!(
+                    "a change from your phone to {path} needs a newer Thock on this desk. Update Thock to apply it"
+                )));
+                break;
+            }
+            Err(ApplyFailure::Waiting) => {
+                waiting_for = Some(path);
+                break;
+            }
+        }
+        batch.last = Some(batch.last.map_or(seq, |last| last.max(seq)));
+    }
+    this.update(cx, |service, cx| service.set_waiting_for(waiting_for, cx))
+        .ok();
+    batch
+}
+
+/// Drops the log's old lines, at most once a day.
+async fn trim_applied_log(
+    this: &gpui::WeakEntity<VaultSyncService>,
+    fs: &Arc<dyn Fs>,
+    vault: &Vault,
+    cx: &mut AsyncApp,
+) {
+    let now = Utc::now();
+    let is_due = this.update(cx, |service, cx| {
+        // The owner's record keeps the log in memory and tidies it itself.
+        if owner_sync::for_project(&service.project, cx).is_some() {
+            return false;
+        }
+        let is_due = service
+            .applied_log_trimmed_at
+            .is_none_or(|at| now - at >= TimeDelta::days(1));
+        if is_due {
+            service.applied_log_trimmed_at = Some(now);
+        }
+        is_due
+    });
+    if matches!(is_due, Ok(true)) {
+        let fs = fs.clone();
+        let root = vault.root.clone();
+        // An old line does no harm, so this doesn't stop the writes.
+        cx.background_spawn(async move { drop_old_applied(&fs, &root, now).await })
+            .await
+            .log_err();
+    }
+}
+
 /// What applying a write did on disk: the file to upload, and the path a
 /// move left empty, to tombstone.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct AppliedWrite {
     changed: Option<String>,
     removed: Option<String>,
 }
 
+/// What a write makes of the file it names, worked out from the file as it
+/// was read and not yet carried out.
+struct PlannedWrite {
+    /// The hash of the content the plan starts from; `None` for no file.
+    before: Option<String>,
+    after: String,
+    change: FileChange,
+    result: AppliedWrite,
+}
+
+/// Applies one queued write, through the note's editor if it is open. A note
+/// with unsaved text is saved once its writer pauses, and the write is then
+/// applied to the saved text.
 async fn apply_write(
+    this: &gpui::WeakEntity<VaultSyncService>,
     fs: &Arc<dyn Fs>,
     vault: &Vault,
-    key: &[u8; 32],
-    row: &WriteRow,
+    key: [u8; 32],
+    row: WriteRow,
+    cx: &mut AsyncApp,
 ) -> Result<AppliedWrite, ApplyFailure> {
-    let write = open_write(key, row, &vault.config.images.dir)?;
+    let images_dir = vault.config.images.dir.clone();
+    let write = cx
+        .background_spawn(async move { open_write(&key, &row, &images_dir) })
+        .await?;
+    let write = Arc::new(write);
+    let abs = vault.root.join(&write.path);
+    let project = this
+        .read_with(cx, |service, _| service.project.clone())
+        .map_err(ApplyFailure::Vault)?;
+    let mut checks_left = TYPING_PAUSE_CHECKS;
+    // Every turn but the first follows somebody else changing the file.
+    for _ in 0..=TYPING_PAUSE_CHECKS {
+        if cx.update(|cx| sync_write::has_unsaved_text(&project, &abs, cx)) {
+            this.update(cx, |service, cx| {
+                service.set_waiting_for(Some(write.path.clone()), cx)
+            })
+            .ok();
+            if !save_after_pause(&project, &abs, &mut checks_left, cx)
+                .await
+                .map_err(ApplyFailure::Vault)?
+            {
+                return Err(ApplyFailure::Waiting);
+            }
+            this.update(cx, |service, cx| service.set_waiting_for(None, cx))
+                .ok();
+        }
+        // Held until the file and its row are in place: with other computers
+        // editing the vault, their changes and the phone's take turns.
+        let mut turn = owner_sync::take_turn(&project, cx).await;
+        let plan = {
+            let fs = fs.clone();
+            let vault = vault.clone();
+            let write = write.clone();
+            cx.background_spawn(async move { plan_write(&fs, &vault, &write).await })
+        };
+        let Some(plan) = plan.await? else {
+            return Ok(AppliedWrite::default());
+        };
+        let record = AppliedRecord::SmallWrite(SmallWriteRecord {
+            at: Utc::now(),
+            path: write.path.clone(),
+            before: plan.before.clone(),
+            after: plan.after,
+            write: (*write).clone(),
+        });
+        // Before the file: a line whose change never happened leads nowhere,
+        // a change without its line could not be told from an edit by hand.
+        match &mut turn {
+            Some(turn) => turn.append(record).await,
+            None => append_applied(fs, &vault.root, record).await,
+        }
+        .map_err(ApplyFailure::Vault)?;
+        let outcome = change_file(&project, &abs, plan.before.as_deref(), plan.change, cx)
+            .await
+            .map_err(ApplyFailure::Vault)?;
+        if outcome == FileChangeOutcome::Done {
+            if let Some(turn) = &mut turn {
+                let touched = [&plan.result.changed, &plan.result.removed];
+                let touched = touched.into_iter().flatten().cloned().collect();
+                turn.record(touched).await.log_err();
+            }
+            return Ok(plan.result);
+        }
+    }
+    Err(ApplyFailure::Waiting)
+}
+
+/// What `write` does to the vault as it is now; `None` when that is nothing.
+async fn plan_write(
+    fs: &Arc<dyn Fs>,
+    vault: &Vault,
+    write: &Write,
+) -> Result<Option<PlannedWrite>, ApplyFailure> {
     match &write.operation {
         Operation::PutFile {
             content_base64,
             content_hash,
-        } => return apply_put_file(fs, vault, &write, content_base64, content_hash).await,
-        Operation::MoveFile { to } => return apply_move_file(fs, vault, &write, to).await,
-        _ => {}
+        } => plan_put_file(fs, vault, write, content_base64, content_hash).await,
+        Operation::MoveFile { to } => plan_move_file(fs, vault, write, to).await,
+        _ => plan_text_write(fs, vault, write).await,
     }
-    let abs = vault.root.join(&write.path);
-    let existing = if fs.is_file(&abs).await {
-        let bytes = fs.load_bytes(&abs).await.map_err(ApplyFailure::Vault)?;
-        // The desk never sends a file that isn't UTF-8, so a phone write
-        // against one can't be meaningful; waiting would block the queue.
-        let text = String::from_utf8(bytes)
-            .map_err(|_| ApplyFailure::Refused(anyhow!("{} isn't a text file", write.path)))?;
-        Some(text)
-    } else {
-        None
-    };
-    let changed = apply_opened_write(fs, vault, &write, existing)
-        .await
-        .map_err(ApplyFailure::Vault)?;
-    Ok(AppliedWrite {
-        changed,
-        removed: None,
-    })
 }
 
 /// A picture from the phone (V39 §6.3): decoded, checked against its hash,
 /// and written only where nothing is. A file already there, whatever its
 /// bytes, is left alone; pictures are immutable and a new one is a new name.
-async fn apply_put_file(
+async fn plan_put_file(
     fs: &Arc<dyn Fs>,
     vault: &Vault,
     write: &Write,
     content_base64: &str,
     content_hash: &str,
-) -> Result<AppliedWrite, ApplyFailure> {
+) -> Result<Option<PlannedWrite>, ApplyFailure> {
     if !is_syncable_image_path(&write.path, &vault.config.images.dir) {
         return Err(ApplyFailure::Refused(anyhow!(
             "a picture can only land in the images folder"
@@ -2134,27 +2418,28 @@ async fn apply_put_file(
                 write.path
             );
         }
-        return Ok(AppliedWrite::default());
+        return Ok(None);
     }
-    if let Some(parent) = abs.parent() {
-        fs.create_dir(parent).await.map_err(ApplyFailure::Vault)?;
-    }
-    fs.write(&abs, &bytes).await.map_err(ApplyFailure::Vault)?;
-    Ok(AppliedWrite {
-        changed: Some(write.path.clone()),
-        removed: None,
-    })
+    Ok(Some(PlannedWrite {
+        before: None,
+        after: content_hash.to_string(),
+        change: FileChange::Write(bytes),
+        result: AppliedWrite {
+            changed: Some(write.path.clone()),
+            removed: None,
+        },
+    }))
 }
 
 /// A rename from the phone (V40 §6.1): into the inbox archive only, never
 /// over a file that is there, never from one that is not. A source the desk
 /// already filed is a no-op, so a move never resurrects a note.
-async fn apply_move_file(
+async fn plan_move_file(
     fs: &Arc<dyn Fs>,
     vault: &Vault,
     write: &Write,
     to: &str,
-) -> Result<AppliedWrite, ApplyFailure> {
+) -> Result<Option<PlannedWrite>, ApplyFailure> {
     if !is_syncable_path(to)
         || !PHONE_MOVE_DESTINATIONS
             .iter()
@@ -2166,23 +2451,27 @@ async fn apply_move_file(
     }
     let from = vault.root.join(&write.path);
     let destination = vault.root.join(to);
-    match crate::inbox_service::move_note(fs, &from, &destination)
-        .await
-        .map_err(ApplyFailure::Vault)?
-    {
-        MoveOutcome::SourceGone => Ok(AppliedWrite::default()),
-        MoveOutcome::DestinationExists => {
-            log::warn!(
-                "Thock: {to} is already there; {} stays where it is for the desk to file",
-                write.path
-            );
-            Ok(AppliedWrite::default())
-        }
-        MoveOutcome::Moved => Ok(AppliedWrite {
+    if !fs.is_file(&from).await {
+        return Ok(None);
+    }
+    if fs.is_file(&destination).await {
+        log::warn!(
+            "Thock: {to} is already there; {} stays where it is for the desk to file",
+            write.path
+        );
+        return Ok(None);
+    }
+    let content = fs.load_bytes(&from).await.map_err(ApplyFailure::Vault)?;
+    let hash = content_hash(&content);
+    Ok(Some(PlannedWrite {
+        before: Some(hash.clone()),
+        after: hash,
+        change: FileChange::MoveTo(destination),
+        result: AppliedWrite {
             changed: Some(to.to_string()),
             removed: Some(write.path.clone()),
-        }),
-    }
+        },
+    }))
 }
 
 fn open_write(key: &[u8; 32], row: &WriteRow, images_dir: &str) -> Result<Write, ApplyFailure> {
@@ -2221,13 +2510,23 @@ fn open_write(key: &[u8; 32], row: &WriteRow, images_dir: &str) -> Result<Write,
     Ok(write)
 }
 
-async fn apply_opened_write(
+/// A change to the text of a note, by the rules the phone shares.
+async fn plan_text_write(
     fs: &Arc<dyn Fs>,
     vault: &Vault,
     write: &Write,
-    existing: Option<String>,
-) -> Result<Option<String>> {
+) -> Result<Option<PlannedWrite>, ApplyFailure> {
     let abs = vault.root.join(&write.path);
+    let existing = if fs.is_file(&abs).await {
+        let bytes = fs.load_bytes(&abs).await.map_err(ApplyFailure::Vault)?;
+        // The desk never sends a file that isn't UTF-8, so a phone write
+        // against one can't be meaningful; waiting would block the queue.
+        let text = String::from_utf8(bytes)
+            .map_err(|_| ApplyFailure::Refused(anyhow!("{} isn't a text file", write.path)))?;
+        Some(text)
+    } else {
+        None
+    };
     let seed = if existing.is_none() && write.create_from_template() {
         template_seed(fs, vault, &write.path).await
     } else {
@@ -2237,11 +2536,15 @@ async fn apply_opened_write(
     if applied.outcome == Outcome::Noop || existing.as_deref() == Some(applied.text.as_str()) {
         return Ok(None);
     }
-    if let Some(parent) = abs.parent() {
-        fs.create_dir(parent).await?;
-    }
-    fs.atomic_write(abs, applied.text).await?;
-    Ok(Some(write.path.clone()))
+    Ok(Some(PlannedWrite {
+        before: existing.map(|text| content_hash(text.as_bytes())),
+        after: content_hash(applied.text.as_bytes()),
+        change: FileChange::Write(applied.text.into_bytes()),
+        result: AppliedWrite {
+            changed: Some(write.path.clone()),
+            removed: None,
+        },
+    }))
 }
 
 /// The expanded daily or weekly template for a note the phone asked to
@@ -2295,10 +2598,11 @@ impl WriteExt for Write {
 mod live_server;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use editor::Editor;
     use fs::FakeFs;
-    use gpui::TestAppContext;
+    use gpui::{Focusable as _, TestAppContext, VisualTestContext};
     use http_client::{FakeHttpClient, Response};
     use settings::SettingsStore;
     use std::cell::{Cell, RefCell};
@@ -2321,7 +2625,7 @@ mod tests {
         }
     }
 
-    const KEY: [u8; 32] = [7u8; 32];
+    pub(crate) const KEY: [u8; 32] = [7u8; 32];
 
     #[derive(Default)]
     struct StubFile {
@@ -2334,7 +2638,7 @@ mod tests {
     /// desk's flows: versions from one counter, `409` on a stale expected
     /// version, blobs behind opaque URLs, a write queue and its ack.
     #[derive(Default)]
-    struct StubServer {
+    pub(crate) struct StubServer {
         next_version: u64,
         files: BTreeMap<String, StubFile>,
         blobs: HashMap<String, Vec<u8>>,
@@ -2343,21 +2647,24 @@ mod tests {
         acked_through: u64,
         acked_at_version: u64,
         requests: Vec<String>,
-        phone_paired: bool,
+        pub(crate) phone_paired: bool,
         /// Answer every call as if the server copy were deleted.
         vault_gone: bool,
         /// Holds the next `GET /v1/vault/writes` until the sender fires.
         writes_gate: Option<futures::channel::oneshot::Receiver<()>>,
+        /// Holds the answer to the next `DELETE /v1/vault` the same way.
+        pub(crate) delete_gate: Option<futures::channel::oneshot::Receiver<()>>,
         /// Answer every call with a 503.
-        unavailable: bool,
+        pub(crate) unavailable: bool,
         /// Paths whose upload is always refused, with the status and code.
         refused: HashMap<String, (u16, &'static str)>,
         /// Paths whose next upload fails with a 503, once.
         fails_once: BTreeSet<String>,
+        pub(crate) agents: crate::agent_credential::tests::StubAgents,
     }
 
     impl StubServer {
-        fn queue_write(&mut self, path: &str, client_id: &str, write_json: &str) -> u64 {
+        pub(crate) fn queue_write(&mut self, path: &str, client_id: &str, write_json: &str) -> u64 {
             let envelope = thock_sync_core::seal(
                 &KEY,
                 SealContext::Write {
@@ -2375,8 +2682,14 @@ mod tests {
             seq
         }
 
-        fn plaintext(&self, path: &str) -> Option<String> {
+        pub(crate) fn plaintext(&self, path: &str) -> Option<String> {
             String::from_utf8(self.plaintext_bytes(path)?).ok()
+        }
+
+        /// How many of the phone's changes nobody has said to have applied.
+        pub(crate) fn unacknowledged(&self) -> usize {
+            let waiting = self.writes.iter().filter(|w| w.0 > self.acked_through);
+            waiting.count()
         }
 
         fn plaintext_bytes(&self, path: &str) -> Option<Vec<u8>> {
@@ -2440,6 +2753,7 @@ mod tests {
                 serde_json::from_slice(body).unwrap_or(serde_json::Value::Null);
             match (method, route) {
                 ("GET", "/v1/vault") => json(self.vault_json()),
+                ("DELETE", "/v1/vault") => (204, Vec::new()),
                 ("GET", "/v1/vault/writes") => {
                     let writes: Vec<_> = self
                         .writes
@@ -2537,16 +2851,40 @@ mod tests {
         }
     }
 
-    fn stub_api(server: Arc<Mutex<StubServer>>) -> SyncApi {
-        let http = FakeHttpClient::create(move |mut request| {
+    pub(crate) fn stub_http(server: Arc<Mutex<StubServer>>) -> Arc<dyn HttpClient> {
+        FakeHttpClient::create(move |mut request| {
             let server = server.clone();
             async move {
                 let method = request.method().to_string();
                 let uri = request.uri().to_string();
+                let uri = uri.replace(crate::plus::DEFAULT_BACKEND_URL, "http://stub");
+                let bearer = request.headers().get("Authorization");
+                let bearer = bearer
+                    .and_then(|bearer| bearer.to_str().ok()?.strip_prefix("Bearer "))
+                    .unwrap_or_default()
+                    .to_string();
                 let mut body = Vec::new();
                 request.body_mut().read_to_end(&mut body).await?;
+                let route = uri.trim_start_matches("http://stub");
+                let for_agents = server
+                    .lock()
+                    .unwrap()
+                    .agents
+                    .handle(&method, route, &bearer, &body);
+                if let Some((status, answer)) = for_agents? {
+                    return Ok(Response::builder()
+                        .status(status)
+                        .body(AsyncBody::from(answer.into_bytes()))
+                        .unwrap());
+                }
                 if method == "GET" && uri.contains("/v1/vault/writes") {
                     let gate = server.lock().unwrap().writes_gate.take();
+                    if let Some(gate) = gate {
+                        gate.await.ok();
+                    }
+                }
+                if method == "DELETE" && route == "/v1/vault" {
+                    let gate = server.lock().unwrap().delete_gate.take();
                     if let Some(gate) = gate {
                         gate.await.ok();
                     }
@@ -2557,7 +2895,27 @@ mod tests {
                     .body(AsyncBody::from(bytes))
                     .unwrap())
             }
-        });
+        })
+    }
+
+    /// Vault sync of an open project, with what the keychain has.
+    pub(crate) fn attach_for_test(
+        project: &Entity<Project>,
+        cx: &mut TestAppContext,
+    ) -> Entity<VaultSyncService> {
+        let service = cx.new(|cx| VaultSyncService::new(project.clone(), cx));
+        cx.update(|cx| register_for_test(project, service.clone(), cx));
+        service
+    }
+
+    pub(crate) fn detach_for_test(project_id: EntityId, cx: &mut App) {
+        cx.default_global::<GlobalVaultSyncServices>()
+            .0
+            .remove(&project_id);
+    }
+
+    fn stub_api(server: Arc<Mutex<StubServer>>) -> SyncApi {
+        let http = stub_http(server);
         SyncApi::new(http, "http://stub".to_string(), "tpk_test".to_string())
     }
 
@@ -2576,7 +2934,7 @@ mod tests {
         service
     }
 
-    fn write_json(client_id: &str, path: &str, heading: &str, line: &str) -> String {
+    pub(crate) fn write_json(client_id: &str, path: &str, heading: &str, line: &str) -> String {
         let write = Write {
             v: 1,
             client_id: client_id.to_string(),
@@ -2723,15 +3081,16 @@ mod tests {
     /// file with its title; the next lands below it.
     #[gpui::test]
     async fn a_health_log_write_creates_its_file_with_the_title(cx: &mut TestAppContext) {
+        init_test(cx);
         let fs = FakeFs::new(cx.executor());
         fs.insert_tree("/vault", serde_json::json!({".thock": {"config.toml": ""}}))
             .await;
-        let fs: Arc<dyn Fs> = fs;
-        let vault = test_vault();
+        let server = Arc::new(Mutex::new(StubServer::default()));
+        let log_path = "health/log/2026-12.md";
         let append = |id: &str, line: &str| {
-            thock_sync_core::Write::new(
+            let write = thock_sync_core::Write::new(
                 id,
-                "health/log/2026-12.md",
+                log_path,
                 thock_sync_core::Operation::Append {
                     heading: None,
                     lines: vec![line.to_string()],
@@ -2740,19 +3099,22 @@ mod tests {
                     create_from_template: true,
                     after: None,
                 },
-            )
+            );
+            server
+                .lock()
+                .unwrap()
+                .queue_write(log_path, id, &write.to_json());
         };
         let sleep = "- 2026-12-11 sleep 23:10–06:45 asleep 6h52 <!--hk:sleep:2026-12-11-->";
         let vitals = "- 2026-12-11 vitals rhr 52 <!--hk:vitals:2026-12-11-->";
-        apply_opened_write(&fs, &vault, &append("c1", sleep), None)
-            .await
-            .unwrap();
+        append("c1", sleep);
+        let service = start_service(&fs, server.clone(), cx).await;
         let path = Path::new("/vault/health/log/2026-12.md");
         let first = fs.load(path).await.unwrap();
         assert_eq!(first, format!("# Health log 2026-12\n{sleep}\n"));
-        apply_opened_write(&fs, &vault, &append("c2", vitals), Some(first))
-            .await
-            .unwrap();
+        append("c2", vitals);
+        service.update(cx, |service, cx| service.sync_now(cx));
+        cx.run_until_parked();
         assert_eq!(
             fs.load(path).await.unwrap(),
             format!("# Health log 2026-12\n{sleep}\n{vitals}\n")
@@ -3044,6 +3406,362 @@ mod tests {
             assert_eq!(service.state.acked_through_seq, 1);
             assert!(service.pending.drain, "the held write is retried");
         });
+    }
+
+    const DAILY: &str = "daily/2026-10-02.md";
+    const DAILY_ABS: &str = "/vault/daily/2026-10-02.md";
+
+    /// A vault with a paired phone and today's note open in an editor.
+    async fn service_with_open_note(
+        cx: &mut TestAppContext,
+    ) -> (
+        Arc<FakeFs>,
+        Arc<Mutex<StubServer>>,
+        Entity<VaultSyncService>,
+        Entity<Editor>,
+        VisualTestContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| {
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+            release_channel::init(semver::Version::new(0, 0, 0), cx);
+            editor::init(cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/vault",
+            serde_json::json!({
+                ".thock": {"config.toml": ""},
+                "daily": {"2026-10-02.md": "# Today\n\n## Day planner\n- [ ] Walk\n"},
+                "backlog.md": "## Soon\n- [ ] Call Ana\n",
+            }),
+        )
+        .await;
+        let server = Arc::new(Mutex::new(StubServer {
+            phone_paired: true,
+            ..StubServer::default()
+        }));
+        let service = start_service(&fs, server.clone(), cx).await;
+        let project = service.read_with(cx, |service, _| service.project.clone());
+        let buffer = project
+            .update(cx, |project, cx| project.open_local_buffer(DAILY_ABS, cx))
+            .await
+            .unwrap();
+        let window =
+            cx.add_window(|window, cx| Editor::for_buffer(buffer, Some(project), window, cx));
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        let editor = window.root(&mut cx).unwrap();
+        editor.update_in(&mut cx, |editor, window, cx| {
+            window.focus(&editor.focus_handle(cx), cx)
+        });
+        cx.run_until_parked();
+        (fs, server, service, editor, cx)
+    }
+
+    fn sync_and_park(service: &Entity<VaultSyncService>, cx: &mut VisualTestContext) {
+        service.update(cx, |service, cx| service.sync_now(cx));
+        cx.run_until_parked();
+    }
+
+    fn advance(seconds: u64, cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+        cx.run_until_parked();
+    }
+
+    #[track_caller]
+    fn assert_editor_saved(editor: &Entity<Editor>, text: &str, cx: &mut VisualTestContext) {
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), text);
+            assert!(!editor.buffer().read(cx).read(cx).is_dirty());
+            assert!(!editor.buffer().read(cx).read(cx).has_conflict());
+        });
+    }
+
+    async fn applied_log(fs: &Arc<FakeFs>) -> thock_sync_core::AppliedLog {
+        let fs: Arc<dyn Fs> = fs.clone();
+        sync_write::load_applied_log(&fs, Path::new("/vault"))
+            .await
+            .unwrap()
+    }
+
+    #[gpui::test]
+    async fn a_phone_write_waits_for_a_pause_and_lands_on_the_saved_text(cx: &mut TestAppContext) {
+        let (fs, server, service, editor, mut cx) = service_with_open_note(cx).await;
+        let cx = &mut cx;
+        cx.simulate_input("Mine. ");
+        server.lock().unwrap().queue_write(
+            DAILY,
+            "c1",
+            &write_json("c1", DAILY, "Day planner", "- [ ] Buy a card"),
+        );
+        let before = fs.load(Path::new(DAILY_ABS)).await.unwrap();
+        sync_and_park(&service, cx);
+        advance(1, cx);
+        assert_eq!(fs.load(Path::new(DAILY_ABS)).await.unwrap(), before);
+        assert_eq!(server.lock().unwrap().acked_through, 0);
+        service.read_with(cx, |service, _| {
+            assert_eq!(service.waiting_for(), Some(DAILY));
+        });
+
+        advance(1, cx);
+        let both = "Mine. # Today\n\n## Day planner\n- [ ] Walk\n- [ ] Buy a card\n";
+        assert_eq!(fs.load(Path::new(DAILY_ABS)).await.unwrap(), both);
+        assert_editor_saved(&editor, both, cx);
+        assert_eq!(server.lock().unwrap().acked_through, 1);
+        assert_eq!(
+            server.lock().unwrap().plaintext(DAILY).as_deref(),
+            Some(both)
+        );
+        service.read_with(cx, |service, _| assert_eq!(service.waiting_for(), None));
+        advance(5, cx);
+        assert_editor_saved(&editor, both, cx);
+
+        // The recorded write starts from the text the person had saved.
+        let saved = content_hash(format!("Mine. {before}").as_bytes());
+        let log = applied_log(&fs).await;
+        assert_eq!(
+            log.chain(DAILY, Some(&saved), &content_hash(both.as_bytes()))
+                .map(|writes| writes.len()),
+            Some(1)
+        );
+    }
+
+    #[gpui::test]
+    async fn a_person_who_keeps_typing_holds_the_batch(cx: &mut TestAppContext) {
+        let (fs, server, service, editor, mut cx) = service_with_open_note(cx).await;
+        let cx = &mut cx;
+        let before = fs.load(Path::new(DAILY_ABS)).await.unwrap();
+        {
+            let mut server = server.lock().unwrap();
+            for (client_id, path, heading, line) in [
+                ("c1", "backlog.md", "Soon", "- [ ] First"),
+                ("c2", DAILY, "Day planner", "- [ ] Buy a card"),
+                ("c3", "backlog.md", "Soon", "- [ ] Second"),
+            ] {
+                server.queue_write(path, client_id, &write_json(client_id, path, heading, line));
+            }
+        }
+        cx.simulate_input("a");
+        sync_and_park(&service, cx);
+        let mut typed = "a".to_string();
+        for _ in 0..TYPING_PAUSE_CHECKS {
+            assert_eq!(server.lock().unwrap().acked_through, 0, "typed {typed}");
+            cx.simulate_input("b");
+            typed.push('b');
+            advance(2, cx);
+        }
+
+        // Thirty seconds: the batch stops there, having done what came before.
+        assert_eq!(server.lock().unwrap().acked_through, 1);
+        assert_eq!(fs.load(Path::new(DAILY_ABS)).await.unwrap(), before);
+        let backlog = Path::new("/vault/backlog.md");
+        assert_eq!(
+            fs.load(backlog).await.unwrap(),
+            "## Soon\n- [ ] Call Ana\n- [ ] First\n"
+        );
+        editor.update(cx, |editor, cx| {
+            assert_eq!(editor.text(cx), format!("{typed}{before}"));
+            assert!(!editor.buffer().read(cx).read(cx).has_conflict());
+        });
+        service.read_with(cx, |service, _| {
+            assert_eq!(service.waiting_for(), Some(DAILY));
+            assert!(matches!(service.status(), PhoneSyncState::UpToDate { .. }));
+            assert_eq!(service.failures_in_a_row, 0);
+        });
+        assert_eq!(applied_log(&fs).await.records().len(), 1);
+
+        // A later round, once the keys have rested.
+        advance(60, cx);
+        advance(2, cx);
+        assert_eq!(server.lock().unwrap().acked_through, 3);
+        let both = format!("{typed}{before}- [ ] Buy a card\n");
+        assert_eq!(fs.load(Path::new(DAILY_ABS)).await.unwrap(), both);
+        assert_editor_saved(&editor, &both, cx);
+        assert!(fs.load(backlog).await.unwrap().ends_with("- [ ] Second\n"));
+        service.read_with(cx, |service, _| assert_eq!(service.waiting_for(), None));
+    }
+
+    #[gpui::test]
+    async fn writes_to_a_saved_open_note_land_through_its_editor(cx: &mut TestAppContext) {
+        let (fs, server, service, editor, mut cx) = service_with_open_note(cx).await;
+        let cx = &mut cx;
+        for (client_id, line) in [("c1", "- [ ] Buy a card"), ("c2", "- [ ] Call Rui")] {
+            server.lock().unwrap().queue_write(
+                DAILY,
+                client_id,
+                &write_json(client_id, DAILY, "Day planner", line),
+            );
+        }
+        // No clock is moved: a note without unsaved text waits for nothing.
+        sync_and_park(&service, cx);
+        let text = fs.load(Path::new(DAILY_ABS)).await.unwrap();
+        assert!(text.ends_with("- [ ] Walk\n- [ ] Buy a card\n- [ ] Call Rui\n"));
+        assert_editor_saved(&editor, &text, cx);
+        assert_eq!(server.lock().unwrap().acked_through, 2);
+        advance(5, cx);
+        assert_editor_saved(&editor, &text, cx);
+    }
+
+    #[gpui::test]
+    async fn a_move_of_a_note_with_unsaved_text_keeps_the_text(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/vault",
+            serde_json::json!({".thock": {"config.toml": ""}, "inbox": {"a.md": "# A\n"}}),
+        )
+        .await;
+        let server = Arc::new(Mutex::new(StubServer {
+            phone_paired: true,
+            ..StubServer::default()
+        }));
+        let service = start_service(&fs, server.clone(), cx).await;
+        let project = service.read_with(cx, |service, _| service.project.clone());
+        let buffer = project
+            .update(cx, |project, cx| {
+                project.open_local_buffer("/vault/inbox/a.md", cx)
+            })
+            .await
+            .unwrap();
+        buffer.update(cx, |buffer, cx| buffer.edit([(0..0, "Mine. ")], None, cx));
+        server.lock().unwrap().queue_write(
+            "inbox/a.md",
+            "m1",
+            &move_file_json("m1", "inbox/a.md", "archives/inbox/a.md"),
+        );
+        service.update(cx, |service, cx| service.sync_now(cx));
+        cx.run_until_parked();
+        assert!(fs.is_file(Path::new("/vault/inbox/a.md")).await);
+
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(!fs.is_file(Path::new("/vault/inbox/a.md")).await);
+        assert_eq!(
+            fs.load(Path::new("/vault/archives/inbox/a.md"))
+                .await
+                .unwrap(),
+            "Mine. # A\n"
+        );
+        buffer.read_with(cx, |buffer, _| assert!(!buffer.is_dirty()));
+        let hash = content_hash(b"Mine. # A\n");
+        match applied_log(&fs).await.records() {
+            [AppliedRecord::SmallWrite(record)] => {
+                assert_eq!(record.path, "inbox/a.md");
+                assert_eq!(record.before.as_deref(), Some(hash.as_str()));
+                assert_eq!(record.after, hash);
+                assert!(record.write.operation.is_file_level());
+            }
+            records => panic!("one line: {records:?}"),
+        }
+    }
+
+    #[gpui::test(iterations = 10)]
+    async fn the_log_line_is_on_disk_before_the_file_changes(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let before = "## Soon\n- [ ] Call Ana\n";
+        fs.insert_tree(
+            "/vault",
+            serde_json::json!({".thock": {"config.toml": ""}, "backlog.md": before}),
+        )
+        .await;
+        let server = Arc::new(Mutex::new(StubServer {
+            phone_paired: true,
+            ..StubServer::default()
+        }));
+        let service = start_service(&fs, server.clone(), cx).await;
+        server.lock().unwrap().queue_write(
+            "backlog.md",
+            "c1",
+            &write_json("c1", "backlog.md", "Soon", "- [ ] Buy a card"),
+        );
+        service.update(cx, |service, cx| service.sync_now(cx));
+        let mut saw_line_alone = false;
+        while cx.executor().tick() {
+            let note = fs.read_file_sync("/vault/backlog.md").unwrap();
+            let log = fs
+                .read_file_sync(Path::new("/vault").join(sync_write::APPLIED_LOG_FILE))
+                .unwrap_or_default();
+            let (log, unreadable) =
+                thock_sync_core::AppliedLog::parse(&String::from_utf8(log).unwrap());
+            assert_eq!(unreadable, 0);
+            if note == before.as_bytes() {
+                saw_line_alone |= !log.records().is_empty();
+            } else {
+                assert!(
+                    log.chain(
+                        "backlog.md",
+                        Some(&content_hash(before.as_bytes())),
+                        &content_hash(&note)
+                    )
+                    .is_some()
+                );
+            }
+        }
+        assert!(saw_line_alone);
+        assert_eq!(server.lock().unwrap().acked_through, 1);
+    }
+
+    #[gpui::test]
+    async fn a_crash_between_the_log_and_the_file_runs_again_to_the_same_file(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        let before = "## Soon\n- [ ] Call Ana\n";
+        let write = write_json("c1", "backlog.md", "Soon", "- [ ] Buy a card");
+
+        // What the crash left: the line, and the file as it was.
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/vault",
+            serde_json::json!({".thock": {"config.toml": ""}, "backlog.md": before}),
+        )
+        .await;
+        let dyn_fs: Arc<dyn Fs> = fs.clone();
+        let write_parsed = thock_sync_core::parse_write(&write).unwrap();
+        let plan = plan_write(&dyn_fs, &test_vault(), &write_parsed)
+            .await
+            .unwrap_or_else(|_| panic!("the write is a good one"))
+            .expect("the write changes the file");
+        let expected_hash = plan.after.clone();
+        append_applied(
+            &dyn_fs,
+            Path::new("/vault"),
+            AppliedRecord::SmallWrite(SmallWriteRecord {
+                at: Utc::now(),
+                path: "backlog.md".into(),
+                before: plan.before,
+                after: plan.after,
+                write: write_parsed,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let server = Arc::new(Mutex::new(StubServer {
+            phone_paired: true,
+            ..StubServer::default()
+        }));
+        server
+            .lock()
+            .unwrap()
+            .queue_write("backlog.md", "c1", &write);
+        start_service(&fs, server.clone(), cx).await;
+        let after = fs.load(Path::new("/vault/backlog.md")).await.unwrap();
+        assert_eq!(after, format!("{before}- [ ] Buy a card\n"));
+        assert_eq!(content_hash(after.as_bytes()), expected_hash);
+        assert_eq!(server.lock().unwrap().acked_through, 1);
+
+        let log = applied_log(&fs).await;
+        assert_eq!(log.records().len(), 2);
+        let chain = log
+            .chain(
+                "backlog.md",
+                Some(&content_hash(before.as_bytes())),
+                &expected_hash,
+            )
+            .unwrap();
+        assert_eq!(chain.len(), 1);
     }
 
     const PNG: [u8; 12] = [
@@ -3783,5 +4501,196 @@ mod tests {
         assert!(url.ends_with("&backend=https%3A%2F%2Fplus.thethock.com"));
         let key = url.split("key=").nth(1).unwrap().split('&').next().unwrap();
         assert_eq!(key.len(), 43);
+    }
+
+    #[gpui::test]
+    async fn only_the_owner_talks_to_the_phone(cx: &mut TestAppContext) {
+        use crate::vault_role::tests::{all_roles, become_editor, vault_as};
+        for role in all_roles() {
+            let files = [(".thock/config.toml", "schema = 1\n"), ("a.md", "a\n")];
+            let vault = vault_as(&role, &files, cx).await;
+            let service = cx.new(|cx| VaultSyncService::new(vault.project.clone(), cx));
+            cx.run_until_parked();
+            let is_elsewhere = |cx: &TestAppContext| {
+                service.read_with(cx, |service, _| {
+                    let is_elsewhere = matches!(
+                        service.status(),
+                        PhoneSyncState::RunsElsewhere { owner } if owner == "home-server"
+                    );
+                    assert_eq!(service.session.is_none(), is_elsewhere, "{role:?}");
+                    is_elsewhere
+                })
+            };
+            assert_eq!(
+                is_elsewhere(cx),
+                matches!(role, crate::vault_role::VaultRole::Editor { .. })
+            );
+            become_editor(&vault, cx).await;
+            assert!(is_elsewhere(cx));
+            // Asking by hand changes nothing, and the file that says so stays.
+            service.update(cx, |service, cx| service.sync_now(cx));
+            cx.executor().advance_clock(Duration::from_secs(600));
+            cx.run_until_parked();
+            assert!(is_elsewhere(cx));
+            let state = vault.fs.load(&vault.root.join(STATE_FILE)).await.unwrap();
+            assert_eq!(state, crate::vault_role::tests::EDITOR_STATE);
+        }
+    }
+
+    /// A vault that other computers edit too.
+    async fn shared_service(
+        files: serde_json::Value,
+        server: &Arc<Mutex<StubServer>>,
+        cx: &mut TestAppContext,
+    ) -> (Entity<VaultSyncService>, crate::owner_sync::tests::Home) {
+        crate::owner_sync::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        fs.insert_tree("/vault", files).await;
+        let service = start_service(&fs, server.clone(), cx).await;
+        let project = service.read_with(cx, |service, _| service.project.clone());
+        let home = crate::owner_sync::tests::Home::over(cx, fs, project).await;
+        (service, home)
+    }
+
+    #[gpui::test(iterations = 5)]
+    async fn a_phone_batch_and_a_computers_change_both_land(cx: &mut TestAppContext) {
+        const NOTE: &str = "daily/2026-10-02.md";
+        const TEXT: &str = "# Today\n\n## Day planner\n- [ ] Walk\n\n## Notes\nfirst\n";
+        let server = Arc::new(Mutex::new(StubServer {
+            phone_paired: true,
+            ..Default::default()
+        }));
+        let files = serde_json::json!({ ".thock": {}, "daily": { "2026-10-02.md": TEXT } });
+        let (service, home) = shared_service(files, &server, cx).await;
+        let laptop = home.connect(cx).await;
+        for (id, line) in [("c1", "- [ ] Buy a card"), ("c2", "- [ ] Call Ana")] {
+            let write = write_json(id, NOTE, "Day planner", line);
+            server.lock().unwrap().queue_write(NOTE, id, &write);
+        }
+        service.update(cx, |service, cx| service.sync_now(cx));
+        let laptops = TEXT.replace("first\n", "first\nsecond\n");
+        laptop.send("1", NOTE, Some(TEXT), &laptops).await;
+        let result = laptop.result(cx, "1").await;
+        assert_eq!(result.outcome, thock_sync_core::ChangeOutcome::Applied);
+        crate::computer_link::tests::wait_until(cx, "the phone's writes land", || {
+            server.lock().unwrap().acked_through == 2
+        })
+        .await;
+        let both = laptops.replace(
+            "- [ ] Walk\n",
+            "- [ ] Walk\n- [ ] Buy a card\n- [ ] Call Ana\n",
+        );
+        assert_eq!(home.text(NOTE).await, Some(both));
+        assert_eq!(
+            home.fs
+                .files()
+                .iter()
+                .filter(|path| path.starts_with("/vault/daily"))
+                .count(),
+            1
+        );
+    }
+
+    /// An editing computer, its owner and a phone, the first two for real.
+    #[gpui::test]
+    async fn an_editing_computers_changes_reach_the_owner_and_the_phone(cx: &mut TestAppContext) {
+        use crate::computer_link::tests::wait_until;
+        use crate::editor_sync::tests::{Cable, Copy};
+        const NOTE: &str = "daily/2026-10-02.md";
+        let server = Arc::new(Mutex::new(StubServer {
+            phone_paired: true,
+            ..Default::default()
+        }));
+        let files = serde_json::json!({
+            ".thock": {},
+            "daily": { "2026-10-02.md": "# Today\n\n## Notes\nfirst\n" },
+            "old name.md": "same\n",
+            "gone.md": "x\n",
+        });
+        let (service, home) = shared_service(files, &server, cx).await;
+        let cable = Cable::new();
+        let copy = Copy::join(cx, &home, &cable).await;
+        wait_until(cx, "the vault is on the phone", || {
+            server.lock().unwrap().files.len() == 3
+        })
+        .await;
+
+        let edited = "# Today\n\n## Notes\nfirst\nsecond\n";
+        copy.write(NOTE, edited).await;
+        copy.write("new.md", "new\n").await;
+        copy.write("scan.pdf", "%PDF").await;
+        copy.write("new name.md", "same\n").await;
+        copy.delete("old name.md").await;
+        copy.delete("gone.md").await;
+        let expected = ["daily/2026-10-02.md", "new name.md", "new.md"];
+        wait_until(cx, "the owner has everything", || {
+            let notes = home.notes();
+            notes.len() == 4 && notes.get(NOTE).map(String::as_str) == Some(edited)
+        })
+        .await;
+        wait_until(cx, "the phone has every text", || {
+            let server = server.lock().unwrap();
+            let files = server.files.iter().filter(|(_, file)| !file.deleted);
+            files.map(|(path, _)| path).eq(expected.iter())
+                && server.plaintext(NOTE).as_deref() == Some(edited)
+        })
+        .await;
+        let server_text = |path: &str| server.lock().unwrap().plaintext(path);
+        assert_eq!(server_text("new.md").as_deref(), Some("new\n"));
+        assert_eq!(server_text("new name.md").as_deref(), Some("same\n"));
+
+        // And back: what the phone writes ends up on the editing computer.
+        let write = write_json("c1", NOTE, "Notes", "- from the phone");
+        server.lock().unwrap().queue_write(NOTE, "c1", &write);
+        service.update(cx, |service, cx| service.sync_now(cx));
+        wait_until(cx, "the phone's line is on the copy", || {
+            copy.text(NOTE)
+                .is_some_and(|text| text.contains("- from the phone") && text.contains("second"))
+        })
+        .await;
+        copy.in_step(cx, &home).await;
+    }
+
+    #[gpui::test]
+    async fn what_a_computer_sends_does_not_change_what_is_published(cx: &mut TestAppContext) {
+        let server = Arc::new(Mutex::new(StubServer {
+            phone_paired: true,
+            ..Default::default()
+        }));
+        let files = serde_json::json!({ ".thock": { "config.toml": "" }, "a.md": "one\n" });
+        let (service, home) = shared_service(files, &server, cx).await;
+        let laptop = home.connect(cx).await;
+        let long = "a long note\n".repeat(5 * 1024 * 1024 / 12 + 1);
+        laptop
+            .send_bytes("1", "scan.pdf", None, b"%PDF\0\xff")
+            .await;
+        laptop.send("2", "long.md", None, &long).await;
+        laptop.send("3", "a.md", Some("one\n"), "two\n").await;
+        for id in ["1", "2", "3"] {
+            laptop.result(cx, id).await;
+        }
+        assert!(home.fs.is_file(Path::new("/vault/scan.pdf")).await);
+        assert_eq!(
+            home.text("long.md").await.map(|text| text.len()),
+            Some(long.len())
+        );
+        crate::computer_link::tests::wait_until(cx, "the note is published", || {
+            server.lock().unwrap().plaintext("a.md").as_deref() == Some("two\n")
+        })
+        .await;
+        service.update(cx, |service, cx| service.sync_now(cx));
+        cx.executor().advance_clock(Duration::from_secs(120));
+        cx.run_until_parked();
+        let server = server.lock().unwrap();
+        let published: Vec<&str> = server.files.keys().map(String::as_str).collect();
+        assert_eq!(published, [".thock/config.toml", "a.md"]);
+        assert!(
+            !server
+                .requests
+                .iter()
+                .any(|request| request.contains("scan.pdf") || request.contains("long.md")),
+            "{:?}",
+            server.requests
+        );
     }
 }

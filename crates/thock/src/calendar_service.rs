@@ -8,6 +8,7 @@
 use anyhow::{Context as _, Result, anyhow};
 use chrono::Local;
 use fs::Fs;
+use futures::channel::oneshot;
 use gpui::{
     App, AppContext as _, AsyncApp, Context, DismissEvent, Entity, EntityId, EventEmitter,
     FocusHandle, Focusable, Global, SharedString, Subscription, Task, WeakEntity, Window, actions,
@@ -33,11 +34,13 @@ use crate::calendar_google::{self, CalendarListEntry, GoogleProvider};
 use crate::gmail::GMAIL_CONFIG_FILE;
 use crate::gmail_service::GmailService;
 use crate::google_auth::{
-    self, AuthRevoked, GOOGLE_CONFIG_FILE, GoogleClient, resolve_google_settings,
+    self, AuthRevoked, Connected, GOOGLE_CONFIG_FILE, GoogleClient, resolve_google_settings,
 };
 use crate::inbox_service::InboxService;
 use crate::notes::NoteKind;
+use crate::owner_sync::{self, FileEdit, SmallEdit};
 use crate::vault::{VAULT_CONFIG_FILE, VAULT_MARKER_DIR, Vault, VaultStatus};
+use crate::vault_role::{self, NotHere};
 
 /// How long a burst of typing defers a buffer apply, and for how long at most
 /// (spec §9 guard 1).
@@ -95,6 +98,9 @@ pub fn init(cx: &mut App) {
         .detach();
 
         workspace.register_action(|workspace, _: &ConnectGoogleWorkspace, window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let workspace_handle = workspace.weak_handle();
             let gmail = crate::gmail_service::service_for_project(workspace.project(), cx);
             let inbox = crate::inbox_service::service_for_project(workspace.project(), cx);
@@ -109,6 +115,9 @@ pub fn init(cx: &mut App) {
             }
         });
         workspace.register_action(|workspace, _: &ChooseCalendars, window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let workspace_handle = workspace.weak_handle();
             if let Some(service) = service_for_workspace(workspace, cx) {
                 if !service.read(cx).has_vault() {
@@ -121,6 +130,9 @@ pub fn init(cx: &mut App) {
             }
         });
         workspace.register_action(|workspace, _: &SyncCalendarNow, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             if let Some(service) = service_for_workspace(workspace, cx) {
                 service.update(cx, |service, cx| service.sync_now(cx));
             }
@@ -147,6 +159,11 @@ pub fn init(cx: &mut App) {
             }
         });
         workspace.register_action(|workspace, _: &DisconnectGoogleWorkspace, _window, cx| {
+            if vault_role::says_not_here(workspace, cx)
+                || vault_role::says_sign_ins_stay(workspace, cx)
+            {
+                return;
+            }
             let gmail = crate::gmail_service::service_for_project(workspace.project(), cx);
             let inbox = crate::inbox_service::service_for_project(workspace.project(), cx);
             if let Some(service) = service_for_workspace(workspace, cx) {
@@ -216,6 +233,21 @@ pub enum SyncState {
     },
     /// The sign-in expired or was revoked (spec §6.4).
     Disconnected,
+    /// This vault is a copy, and `owner` is the computer that syncs it
+    /// (V65 §9.1), or another Thock on this one does (§9.5).
+    RunsElsewhere {
+        owner: SharedString,
+    },
+}
+
+impl From<NotHere> for SyncState {
+    fn from(not_here: NotHere) -> Self {
+        match not_here.place() {
+            Some(owner) => Self::RunsElsewhere { owner },
+            // Over in a moment, once the vault's role has been read.
+            None => Self::Idle,
+        }
+    }
 }
 
 /// Why sync is holding (spec v26 §7.1). The two structural reasons are the
@@ -284,16 +316,30 @@ impl HoldReason {
 /// A user-triggered `Sync*Now` finished. Only manual syncs emit this — a
 /// background poll announcing itself every few minutes would be noise — and
 /// subscribers show it as a status toast, like the git push confirmation.
+#[derive(Clone)]
 pub struct ManualSyncFinished {
     pub message: SharedString,
     pub icon: IconName,
 }
+
+/// What [`show_sync_toast`] said, for tests: the workspace doesn't give out
+/// its toasts.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct ShownToasts(pub Vec<String>);
+
+#[cfg(test)]
+impl Global for ShownToasts {}
 
 pub(crate) fn show_sync_toast(
     workspace: &mut Workspace,
     event: &ManualSyncFinished,
     cx: &mut Context<Workspace>,
 ) {
+    #[cfg(test)]
+    cx.default_global::<ShownToasts>()
+        .0
+        .push(event.message.to_string());
     let icon = event.icon;
     let status_toast = StatusToast::new(event.message.clone(), cx, move |this, _cx| {
         this.icon(Icon::new(icon).size(IconSize::Small).color(Color::Muted))
@@ -339,6 +385,7 @@ impl EventEmitter<ManualSyncFinished> for CalendarService {}
 impl CalendarService {
     fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let project_subscription = cx.subscribe(&project, Self::handle_project_event);
+        vault_role::observe(&project, cx, Self::reload);
         let mut this = Self {
             project,
             vault: None,
@@ -452,6 +499,13 @@ impl CalendarService {
         };
         self.vault = Some(vault);
 
+        if config.is_some()
+            && let Some(not_here) = vault_role::not_here(&self.project, cx)
+        {
+            self.clear_sync(not_here.into());
+            cx.notify();
+            return;
+        }
         match config {
             None => self.clear_sync(SyncState::NoConfig),
             Some(config) if config.account.is_none() => {
@@ -633,9 +687,68 @@ impl CalendarService {
             Ok(Fetched::Events(events)) => events,
         };
 
+        let buffer = if cx.update(|cx| owner_sync::edits_the_file(&project, &note_path, cx)) {
+            let outcome = Self::apply_as_owner(&project, &note_path, &events, &config, cx).await;
+            if let Some(outcome) = outcome {
+                return outcome;
+            }
+            // The person is typing in it by now.
+            project.update(cx, |project, cx| {
+                let path = project.project_path_for_absolute_path(&note_path, cx)?;
+                project.get_open_buffer(&path, cx)
+            })
+        } else {
+            buffer
+        };
         match buffer {
             Some(buffer) => Self::apply_via_buffer(buffer, &events, &config, cx).await,
             None => Self::apply_via_fs(fs, &note_path, &events, &config).await,
+        }
+    }
+
+    /// The path with other computers editing the vault (V65 §8.4): a recorded
+    /// change of the file, open or not. `None` when the note has unsaved text.
+    async fn apply_as_owner(
+        project: &Entity<Project>,
+        note_path: &Path,
+        events: &[crate::calendar::CalendarEvent],
+        config: &CalendarConfig,
+        cx: &mut AsyncApp,
+    ) -> Option<SyncOutcome> {
+        let mut outcome = SyncOutcome::Held(HoldReason::Waiting("waiting for today's note".into()));
+        let headings = config.planner_heading.iter().map(String::as_str).collect();
+        let edited = owner_sync::edit_file(
+            project,
+            note_path,
+            SmallEdit::InSection(headings),
+            |text| {
+                let text = text?;
+                let heading = || config.canonical_planner_heading().to_string().into();
+                match reconcile(text, events, config) {
+                    Reconciled::NoPlannerSection => {
+                        outcome =
+                            SyncOutcome::Held(HoldReason::NoPlannerHeading { heading: heading() });
+                        None
+                    }
+                    Reconciled::NoSectionRoom => {
+                        outcome = SyncOutcome::Held(HoldReason::PlannerHeadingTooDeep {
+                            heading: heading(),
+                        });
+                        None
+                    }
+                    Reconciled::Edits { edits, diverged } => {
+                        outcome = SyncOutcome::Synced { diverged };
+                        (!edits.is_empty()).then(|| apply_line_edits(text, &edits))
+                    }
+                }
+            },
+            cx,
+        )
+        .await;
+        match edited {
+            Ok(FileEdit::Written | FileEdit::Unchanged) => Some(outcome),
+            Ok(FileEdit::Unsaved | FileEdit::NotShared | FileEdit::Changed) => None,
+            Err(error) => Some(SyncOutcome::Failed(error)),
         }
     }
 
@@ -782,9 +895,31 @@ impl CalendarService {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(vault) = &self.vault else {
+        let Some(outcome) = self.sign_in(gmail, inbox, cx) else {
             return;
         };
+        cx.spawn_in(window, async move |this, cx| {
+            // A failure is in the status row.
+            if let Ok(Ok(connected)) = outcome.await {
+                this.update_in(cx, |service, window, cx| {
+                    service.open_picker(workspace, connected.calendars, window, cx);
+                })
+                .log_err();
+            }
+        })
+        .detach();
+    }
+
+    /// The sign-in itself, without the picker: all of it where there is no
+    /// screen. `None` when this isn't a vault. The outcome never comes when
+    /// another sign-in is started meanwhile.
+    pub(crate) fn sign_in(
+        &mut self,
+        gmail: Option<Entity<GmailService>>,
+        inbox: Option<Entity<InboxService>>,
+        cx: &mut Context<Self>,
+    ) -> Option<oneshot::Receiver<Result<Connected>>> {
+        let vault = self.vault.as_ref()?;
         let vault_root = vault.root.clone();
         let overrides = resolve_google_settings(&vault_root, CALENDAR_CONFIG_FILE).google;
         let existing_calendars = self
@@ -806,7 +941,8 @@ impl CalendarService {
             inbox.update(cx, |inbox, cx| inbox.mark_connecting(cx));
         }
 
-        self.connect_task = Some(cx.spawn_in(window, async move |this, cx| {
+        let (outcome, received) = oneshot::channel();
+        self.connect_task = Some(cx.spawn(async move |this, cx| {
             let result = async {
                 let client = GoogleClient::resolve(&overrides)?;
                 let connected =
@@ -855,13 +991,9 @@ impl CalendarService {
             }
             .await;
 
-            match result {
-                Ok(connected) => {
-                    this.update_in(cx, |service, window, cx| {
-                        service.reload(cx);
-                        service.open_picker(workspace, connected.calendars, window, cx);
-                    })
-                    .log_err();
+            match &result {
+                Ok(_) => {
+                    this.update(cx, |service, cx| service.reload(cx)).log_err();
                     if let Some(gmail) = &gmail {
                         gmail.update(cx, |gmail, cx| gmail.reload_config(cx));
                     }
@@ -886,7 +1018,10 @@ impl CalendarService {
                     }
                 }
             }
+            // Whoever asked may have stopped waiting.
+            outcome.send(result).ok();
         }));
+        Some(received)
     }
 
     /// `thock::ChooseCalendars` (spec §6.3): reopens the picker without
@@ -1915,5 +2050,90 @@ mod tests {
                 service.state()
             );
         });
+    }
+
+    #[gpui::test]
+    async fn only_the_owner_syncs_the_calendar(cx: &mut TestAppContext) {
+        use crate::vault_role::VaultRole;
+        use crate::vault_role::tests::{all_roles, become_editor, vault_as};
+        let files = [
+            (".thock/config.toml", "schema = 1\n"),
+            (
+                ".thock/google.toml",
+                "account = \"me@example.com\"\n[google]\nclient_id = \"test\"\n",
+            ),
+            (".thock/calendar.toml", "calendars = [\"primary\"]\n"),
+        ];
+        for role in all_roles() {
+            let vault = vault_as(&role, &files, cx).await;
+            let service = cx.new(|cx| CalendarService::new(vault.project.clone(), cx));
+            cx.run_until_parked();
+            let elsewhere = SyncState::RunsElsewhere {
+                owner: "home-server".into(),
+            };
+            service.read_with(cx, |service, _| {
+                let is_copy = matches!(role, VaultRole::Editor { .. });
+                assert_eq!(service.poll_task.is_none(), is_copy, "{role:?}");
+                assert_eq!(service.state == elsewhere, is_copy, "{role:?}");
+            });
+            // The vault becomes a copy of another computer's.
+            become_editor(&vault, cx).await;
+            service.read_with(cx, |service, _| {
+                assert!(service.poll_task.is_none());
+                assert_eq!(service.state, elsewhere);
+            });
+        }
+    }
+
+    /// A sync that lands between a laptop's copy and its save leaves one note
+    /// with both (V65 §8.4).
+    #[gpui::test]
+    async fn a_sync_and_an_older_save_of_another_computer_give_one_note(cx: &mut TestAppContext) {
+        crate::owner_sync::tests::init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+        let note = format!("daily/{}.md", Local::now().date_naive().format("%Y-%m-%d"));
+        let before = "# Monday\n\n## Day planner\n\n- [ ] Workout\n\n## Journal\n\nprose\n";
+        fs.create_dir(Path::new("/vault/.thock")).await.unwrap();
+        crate::owner_sync::tests::write(&fs, &note, before).await;
+        let project = Project::test(fs.clone(), [Path::new("/vault")], cx).await;
+        let home = crate::owner_sync::tests::Home::over(cx, fs, project.clone()).await;
+        let laptop = home.connect(cx).await;
+
+        let service = cx.new(|cx| CalendarService::new(project, cx));
+        let provider = Arc::new(StubProvider {
+            events: Mutex::new(vec![CalendarEvent {
+                id: "aaaaaaaaaaaa".to_string(),
+                title: "Standup".to_string(),
+                time: Some((600, 630)),
+                kind: EventKind::Default,
+            }]),
+        });
+        let vault = Vault {
+            root: PathBuf::from("/vault"),
+            config: VaultConfig::default(),
+        };
+        let mut config = CalendarConfig::with_planner_heading("Day planner");
+        config.account = Some("me@example.com".to_string());
+        config.calendars = vec!["primary".to_string()];
+        service.update(cx, |service, cx| {
+            service.configure_for_test(vault, config, provider, cx)
+        });
+        crate::computer_link::tests::wait_until(cx, "the calendar has synced", || {
+            service.read_with(cx, |service, _| {
+                matches!(service.state(), SyncState::Synced { .. })
+            })
+        })
+        .await;
+        let synced = home.text(&note).await.unwrap();
+        assert!(synced.contains("Standup"), "{synced}");
+
+        let edited = before.replace("prose\n", "prose\nmore\n");
+        let result = laptop.put(cx, "1", &note, Some(before), &edited).await;
+        assert_eq!(result.outcome, thock_sync_core::ChangeOutcome::Applied);
+        assert_eq!(result.second_version, None);
+        assert_eq!(
+            home.text(&note).await,
+            Some(synced.replace("prose\n", "prose\nmore\n"))
+        );
     }
 }

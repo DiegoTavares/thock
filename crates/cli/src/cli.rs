@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Result;
 use collections::HashMap;
@@ -97,5 +100,94 @@ pub trait CliResponseSink: Send + 'static {
 impl CliResponseSink for ipc::IpcSender<CliResponse> {
     fn send(&self, response: CliResponse) -> Result<()> {
         ipc::IpcSender::send(self, response).map_err(|error| anyhow::anyhow!("{error}"))
+    }
+}
+
+/// Whether the arguments, without the program's own name, are for the app
+/// itself to run in the terminal: Thock without a screen, or one of the
+/// commands that go with it. What each means is the app's to say.
+pub fn is_app_command(arguments: &[OsString]) -> bool {
+    let mut words = arguments.iter().filter_map(|argument| argument.to_str());
+    let mut command = None;
+    while let Some(word) = words.next() {
+        match word {
+            "--" => break,
+            "--headless" => return true,
+            _ if command.is_some() => {}
+            "--user-data-dir" => {
+                words.next();
+            }
+            _ if word.starts_with("--user-data-dir=") => {}
+            _ => command = Some((word, words.clone().next())),
+        }
+    }
+    // A folder can have the name of a command too, so a lone word is one only
+    // when there is nothing to open.
+    match command {
+        Some(("service", Some("install" | "copy-keys" | "help" | "--help" | "-h"))) => true,
+        Some((
+            "owner",
+            Some(
+                "status" | "connect-computer" | "disconnect" | "add-address" | "sign-in"
+                | "move-to" | "allow-agent" | "revoke-agent" | "--vault" | "help" | "--help" | "-h",
+            ),
+        )) => true,
+        Some((word @ ("service" | "owner"), None)) => !Path::new(word).exists(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn is_command(line: &str) -> bool {
+        let arguments: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
+        is_app_command(&arguments)
+    }
+
+    #[test]
+    fn commands_without_a_window_are_the_apps() {
+        for line in [
+            "--headless vault",
+            "vault --headless",
+            "--headless --join vault",
+            "--user-data-dir data --headless vault",
+            "service install vault --dry-run",
+            "--user-data-dir data service install vault",
+            "--user-data-dir=data owner status",
+            "owner",
+            "owner status",
+            "owner --vault vault status",
+            "owner connect-computer",
+            "owner disconnect work-laptop",
+            "owner add-address 192.0.2.10",
+            "owner move-to",
+            "owner sign-in google",
+            "service copy-keys vault",
+            "owner allow-agent work-laptop",
+            "owner revoke-agent work-laptop",
+            "owner --help",
+        ] {
+            assert!(is_command(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn everything_else_still_opens_something() {
+        for line in [
+            "",
+            "vault",
+            "-n vault",
+            "--foreground vault",
+            "service notes.md",
+            "owner notes.md",
+            "vault owner status",
+            "-- --headless",
+            "--user-data-dir service",
+            "thock://settings",
+        ] {
+            assert!(!is_command(line), "{line}");
+        }
     }
 }

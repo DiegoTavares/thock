@@ -23,6 +23,7 @@ pub struct ConnectAgentModal {
     focus_handle: FocusHandle,
     invite: Option<PairingInvite>,
     /// Which of the desk's addresses the command names; `up`/`down` cycle it.
+    /// After the last one comes an agent on this computer.
     address_index: usize,
     error: Option<SharedString>,
     copied: bool,
@@ -108,8 +109,22 @@ impl ConnectAgentModal {
 
     fn command(&self) -> Option<String> {
         let invite = self.invite.as_ref()?;
-        let address = invite.addresses.get(self.address_index)?;
-        Some(invite.command(address))
+        match invite.addresses.get(self.address_index) {
+            Some(address) => Some(invite.command(address)),
+            None => invite.local_command(),
+        }
+    }
+
+    fn is_for_this_computer(&self) -> bool {
+        self.invite
+            .as_ref()
+            .is_some_and(|invite| self.address_index >= invite.addresses.len())
+    }
+
+    fn choices(&self) -> usize {
+        self.invite.as_ref().map_or(0, |invite| {
+            invite.addresses.len() + usize::from(invite.local_code.is_some())
+        })
     }
 
     fn cancel(&mut self, _: &menu::Cancel, _window: &mut Window, cx: &mut Context<Self>) {
@@ -143,10 +158,7 @@ impl ConnectAgentModal {
     }
 
     fn cycle_address(&mut self, step: isize, cx: &mut Context<Self>) {
-        let Some(invite) = &self.invite else {
-            return;
-        };
-        let count = invite.addresses.len();
+        let count = self.choices();
         if count == 0 {
             return;
         }
@@ -165,11 +177,17 @@ impl Render for ConnectAgentModal {
                 .color(Color::Muted)
         };
         let command = self.command();
-        let addresses: Vec<String> = self
-            .invite
-            .as_ref()
-            .map(|invite| invite.addresses.clone())
-            .unwrap_or_default();
+        let choices = self.choices();
+        let is_for_this_computer = self.is_for_this_computer();
+        let explanation = if is_for_this_computer {
+            "For an agent on this computer, run this command here. It also reads your health \
+             notes, which agents on other computers never do, and is told where the vault's \
+             folder is, so that it can edit notes when you ask."
+        } else {
+            "On the other computer, run this command. It pairs that machine with this vault \
+             for as long as you keep it connected; the agents there get the vault's memory \
+             and can leave notes in it."
+        };
         v_flex()
             .key_context("ThockConnectAgentModal menu")
             .track_focus(&self.focus_handle)
@@ -188,11 +206,7 @@ impl Render for ConnectAgentModal {
                     .child(Icon::new(IconName::Terminal).size(IconSize::XSmall))
                     .child(Headline::new("Connect an agent").size(HeadlineSize::XSmall)),
             )
-            .child(div().px_3().pb_2().child(muted(
-                "On the other computer, run this command. It pairs that machine with this vault \
-                 for as long as you keep it connected; the agents there get the vault's memory \
-                 and can leave notes in it.",
-            )))
+            .child(div().px_3().pb_2().child(muted(explanation)))
             .child(
                 v_flex()
                     .px_3()
@@ -232,11 +246,15 @@ impl Render for ConnectAgentModal {
                                         ))
                                         .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                                     )
-                                    .when(addresses.len() > 1, |this| {
+                                    .when(choices > 1, |this| {
+                                        let place = if is_for_this_computer {
+                                            "an agent on this computer"
+                                        } else {
+                                            "an agent on another computer"
+                                        };
                                         this.child(muted(&format!(
-                                            "address {} of {} — up/down for another",
+                                            "{place} · {} of {choices} — up/down for another",
                                             self.address_index + 1,
-                                            addresses.len()
                                         )))
                                     }),
                             ),
@@ -251,7 +269,7 @@ impl Render for ConnectAgentModal {
             .when(self.invite.is_some(), |this| {
                 this.child(div().px_3().py_2().child(muted(
                     "The code works for 10 minutes and once. Then `thock-bridge connect claude` \
-                     (or codex, gemini) there installs the skill. Press escape to close; Connect \
+                     (or codex, gemini) in the same place installs the skill. Press escape to close; Connect \
                      Agent in the command palette brings this back.",
                 )))
             })
@@ -452,6 +470,7 @@ mod tests {
                 let mut modal = ConnectAgentModal::new(WeakEntity::new_invalid(), window, cx);
                 modal.invite = Some(PairingInvite {
                     code: "maple-river-stone-ocean-lamp-fox".into(),
+                    local_code: Some("oak-fern-dune-sky-moss-tide".into()),
                     addresses: vec!["palloma.local".into(), "192.168.1.20".into()],
                     port: 7557,
                     expires_at: String::new(),
@@ -531,7 +550,13 @@ mod tests {
             Some("thock-bridge pair 192.168.1.20:7557 maple-river-stone-ocean-lamp-fox".into())
         );
         assert!(!entity.read_with(cx, |modal, _| modal.copied));
-        cx.simulate_keystrokes("up");
+        cx.simulate_keystrokes("down enter");
+        let copied = cx.read_from_clipboard().and_then(|item| item.text());
+        assert_eq!(
+            copied.as_deref(),
+            Some("thock-bridge pair 127.0.0.1:7557 oak-fern-dune-sky-moss-tide")
+        );
+        cx.simulate_keystrokes("up up");
         cx.run_until_parked();
         assert_eq!(entity.read_with(cx, |modal, _| modal.address_index), 0);
 

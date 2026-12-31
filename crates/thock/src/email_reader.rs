@@ -46,6 +46,7 @@ use crate::inbox_email::{
 use crate::inbox_view::{NextInboxMessage, PreviousInboxMessage, ToggleInboxFolds};
 use crate::markdown_conceal::vault_image_path;
 use crate::vault::Vault;
+use crate::vault_role;
 
 actions!(
     thock,
@@ -520,11 +521,13 @@ pub(crate) enum ComposerState {
 }
 
 /// What the reader says where the composer would be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReplyNotice {
     Sent,
     NeedsPermission,
     NotConnected,
+    /// Replies are sent from the vault's owner, with the sentence that says so.
+    NotHere(SharedString),
     /// A send failed while another note was showing; the words are kept.
     NotSent,
 }
@@ -631,10 +634,15 @@ impl EmailReader {
         let availability = self
             .gmail(cx)
             .map(|service| service.read(cx).reply_availability());
-        let blocked = match availability {
-            Some(ReplyAvailability::Ready) => None,
-            Some(ReplyAvailability::NeedsPermission) => Some(ReplyNotice::NeedsPermission),
-            Some(ReplyAvailability::NotConnected) | None => Some(ReplyNotice::NotConnected),
+        let not_here = self
+            .project
+            .as_ref()
+            .and_then(|project| vault_role::why_not_here(project, cx));
+        let blocked = match (not_here, availability) {
+            (Some(sentence), _) => Some(ReplyNotice::NotHere(sentence)),
+            (None, Some(ReplyAvailability::Ready)) => None,
+            (None, Some(ReplyAvailability::NeedsPermission)) => Some(ReplyNotice::NeedsPermission),
+            (None, Some(ReplyAvailability::NotConnected) | None) => Some(ReplyNotice::NotConnected),
         };
         if let Some(notice) = blocked {
             self.reply_notice = Some(notice);
@@ -1207,12 +1215,17 @@ impl EmailReader {
         if self.composer.is_some() {
             return Some(self.render_composer(window, cx));
         }
-        let notice = self.reply_notice?;
-        let text = match notice {
-            ReplyNotice::Sent => "Reply sent. It joins the note at the next sync.",
-            ReplyNotice::NeedsPermission => "Replying needs permission to send from your Gmail.",
-            ReplyNotice::NotConnected => "Connect Google Workspace to reply from Thock.",
-            ReplyNotice::NotSent => "Your reply here wasn't sent. It is kept: reply to pick it up.",
+        let notice = self.reply_notice.clone()?;
+        let text: SharedString = match &notice {
+            ReplyNotice::Sent => "Reply sent. It joins the note at the next sync.".into(),
+            ReplyNotice::NeedsPermission => {
+                "Replying needs permission to send from your Gmail.".into()
+            }
+            ReplyNotice::NotConnected => "Connect Google Workspace to reply from Thock.".into(),
+            ReplyNotice::NotHere(sentence) => sentence.clone(),
+            ReplyNotice::NotSent => {
+                "Your reply here wasn't sent. It is kept: reply to pick it up.".into()
+            }
         };
         Some(
             h_flex()

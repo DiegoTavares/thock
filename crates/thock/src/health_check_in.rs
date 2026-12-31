@@ -785,6 +785,7 @@ async fn write_section(
         fs,
         projects,
         &path,
+        &[],
         |text| {
             let text = text.unwrap_or_default();
             entry.other = parse_health_section(text)
@@ -893,6 +894,7 @@ async fn write_energy(
         fs,
         projects,
         &vault.root.join(&relative),
+        &[],
         |text| {
             let applied = apply(text, &write, seed.as_deref());
             (applied.outcome != Outcome::Noop).then_some(applied.text)

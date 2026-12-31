@@ -34,8 +34,11 @@ use workspace::Workspace;
 use crate::calendar_service::{ManualSyncFinished, show_sync_toast};
 use crate::history;
 use crate::notes::{NoteKind, expand_template};
+use crate::owner_sync::{self, FileEdit, SmallEdit};
 pub use crate::routines::AGENTS_ROUTINE_ID;
+use crate::sync_write::save_after_pause;
 use crate::vault::{VAULT_CONFIG_FILE, VAULT_MARKER_DIR, Vault, VaultStatus};
+use crate::vault_role::{self, NotHere};
 
 /// Port and bind address, created on activation (§6.1).
 pub const BRIDGE_CONFIG_PATH: &str = ".thock/routines/agents/bridge.toml";
@@ -123,6 +126,9 @@ pub fn init(cx: &mut App) {
 pub(crate) fn register_workspace_actions(workspace: &mut Workspace) {
     {
         workspace.register_action(|workspace, _: &ConnectOtherAgent, window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let Some(service) = service_for_project(workspace.project(), cx) else {
                 return;
             };
@@ -140,6 +146,9 @@ pub(crate) fn register_workspace_actions(workspace: &mut Workspace) {
             });
         });
         workspace.register_action(|workspace, _: &DisconnectAgent, window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let Some(service) = service_for_project(workspace.project(), cx) else {
                 return;
             };
@@ -154,11 +163,17 @@ pub(crate) fn register_workspace_actions(workspace: &mut Workspace) {
             });
         });
         workspace.register_action(|workspace, _: &ToggleBridge, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.toggle(cx));
             }
         });
         workspace.register_action(|workspace, action: &ShowAgentDetails, window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let Some(service) = service_for_project(workspace.project(), cx) else {
                 return;
             };
@@ -211,6 +226,11 @@ pub enum BridgeState {
         port: u16,
         error: String,
     },
+    /// This vault is a copy, and `owner` is the computer that serves it
+    /// (V65 §9.1).
+    RunsElsewhere {
+        owner: String,
+    },
 }
 
 impl BridgeState {
@@ -229,6 +249,7 @@ impl BridgeState {
                 format!("Serving on {address}:{port} · {agents}")
             }
             Self::Failed { port, error } => format!("Not serving: {error} (port {port})"),
+            Self::RunsElsewhere { owner } => vault_role::runs_on(owner),
         }
     }
 }
@@ -286,6 +307,9 @@ impl ClientView {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingInvite {
     pub code: String,
+    /// The code for an agent on this computer, which the health wall is not
+    /// for (V65 §9.7). `None` when the server isn't reachable from here.
+    pub local_code: Option<String>,
     /// The desk's addresses as the modal can see them: `.local` name first.
     pub addresses: Vec<String>,
     pub port: u16,
@@ -296,6 +320,22 @@ impl PairingInvite {
     pub fn command(&self, address: &str) -> String {
         format!("thock-bridge pair {address}:{} {}", self.port, self.code)
     }
+
+    /// What pairs an agent on this computer.
+    pub fn local_command(&self) -> Option<String> {
+        let code = self.local_code.as_ref()?;
+        Some(format!("thock-bridge pair 127.0.0.1:{} {code}", self.port))
+    }
+}
+
+type SharedIndex = Arc<std::sync::RwLock<Option<SearchIndex>>>;
+
+/// Each is built by the first query that needs it.
+#[derive(Clone, Default)]
+struct Indexes {
+    walled: SharedIndex,
+    /// For the agents on this computer.
+    whole: SharedIndex,
 }
 
 /// What the listener thread and the service both read: the paired clients
@@ -349,6 +389,8 @@ struct Incoming {
     /// The paired client's name, once the token checked out; `None` on
     /// `/v1/pair`.
     client: Option<String>,
+    /// Whether it came from this computer.
+    is_loopback: bool,
     harness: String,
     /// The `Host` header: the desk address the machine reached.
     host: String,
@@ -422,8 +464,8 @@ pub struct BridgeService {
     clients_write: Option<SharedFuture<Task<Result<(), String>>>>,
     start_task: Option<Task<()>>,
     /// Shared with the background thread a query runs on; the foreground
-    /// only writes it, one entry per file event.
-    index: Arc<std::sync::RwLock<Option<SearchIndex>>>,
+    /// only writes them, one entry per file event.
+    indexes: Indexes,
     seen: Rc<RefCell<SeenCalls>>,
     /// How many history checkpoints the bridge asked for, so a test can see
     /// that every write that changes a file took one first.
@@ -440,8 +482,9 @@ impl BridgeService {
         &self.config.today_heading
     }
 
-    fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let project_subscription = cx.subscribe(&project, Self::handle_project_event);
+        vault_role::observe(&project, cx, Self::apply_state);
         let mut this = Self::bare(project, vec![project_subscription]);
         this.reload(cx);
         this
@@ -461,7 +504,7 @@ impl BridgeService {
             stopping: None,
             clients_write: None,
             start_task: None,
-            index: Arc::new(std::sync::RwLock::new(None)),
+            indexes: Indexes::default(),
             seen: Rc::new(RefCell::new(SeenCalls::default())),
             checkpoints: Rc::new(std::cell::Cell::new(0)),
             serving_since: String::new(),
@@ -531,6 +574,7 @@ impl BridgeService {
                 last_seen: "2026-11-04T08:00:00Z".into(),
                 last_harness: "claude-code".into(),
                 paired_via: "palloma.local:7557".into(),
+                local: false,
             });
         }
     }
@@ -578,7 +622,7 @@ impl BridgeService {
                         reload = true;
                     } else if path == BRIDGE_CONFIG_PATH {
                         bridge_config_changed = true;
-                    } else if SearchIndex::indexes(path) {
+                    } else if SearchIndex::unwalled().indexes(path) {
                         self.index_changed(
                             path,
                             matches!(change, project::PathChange::Removed),
@@ -639,14 +683,19 @@ impl BridgeService {
     /// Keeps the search index current from the worktree's events (§9.3).
     /// Nothing happens before a first `search` builds it.
     fn index_changed(&mut self, path: &str, removed: bool, cx: &mut Context<Self>) {
-        if self.index.read().ok().is_none_or(|index| index.is_none()) {
+        let is_built = |index: &SharedIndex| index.read().is_ok_and(|index| index.is_some());
+        let indexes = [self.indexes.walled.clone(), self.indexes.whole.clone()];
+        let indexes: Vec<SharedIndex> = indexes.into_iter().filter(is_built).collect();
+        if indexes.is_empty() {
             return;
         }
         if removed {
-            if let Ok(mut index) = self.index.write()
-                && let Some(index) = index.as_mut()
-            {
-                index.remove(path);
+            for index in indexes {
+                if let Ok(mut index) = index.write()
+                    && let Some(index) = index.as_mut()
+                {
+                    index.remove(path);
+                }
             }
             return;
         }
@@ -654,14 +703,18 @@ impl BridgeService {
             return;
         };
         let fs = self.fs(cx);
-        let index = self.index.clone();
         let path = path.to_string();
         cx.spawn(async move |_, _| {
-            if let Some(entry) = read_index_entry(&fs, &vault.root, &path).await
-                && let Ok(mut index) = index.write()
-                && let Some(index) = index.as_mut()
-            {
-                index.upsert(&path, entry.0, entry.1);
+            let Some((modified, body)) = read_index_entry(&fs, &vault.root, &path).await else {
+                return;
+            };
+            for index in indexes {
+                if let Ok(mut index) = index.write()
+                    && let Some(index) = index.as_mut()
+                    && index.indexes(&path)
+                {
+                    index.upsert(&path, modified, body.clone());
+                }
             }
         })
         .detach();
@@ -686,21 +739,23 @@ impl BridgeService {
         self.vault = vault;
         if changed_root {
             self.stop(BridgeState::Off, cx);
-            if let Ok(mut index) = self.index.write() {
-                *index = None;
-            }
+            self.indexes = Indexes::default();
             *self.seen.borrow_mut() = SeenCalls::default();
         }
         self.apply_state(cx);
     }
 
     fn apply_state(&mut self, cx: &mut Context<Self>) {
-        let should_serve = self.vault.is_some() && self.enabled && !self.paused;
+        let not_here = vault_role::not_here(&self.project, cx);
+        let should_serve =
+            self.vault.is_some() && self.enabled && !self.paused && not_here.is_none();
         if !should_serve {
-            let state = if self.enabled && self.paused {
-                BridgeState::Paused
-            } else {
-                BridgeState::Off
+            let state = match not_here.and_then(NotHere::place) {
+                Some(owner) if self.enabled => BridgeState::RunsElsewhere {
+                    owner: owner.to_string(),
+                },
+                _ if self.enabled && self.paused => BridgeState::Paused,
+                _ => BridgeState::Off,
             };
             self.stop(state, cx);
             cx.notify();
@@ -892,8 +947,17 @@ impl BridgeService {
             }
         };
         let code = thock_bridge::generate_code();
+        let is_reachable_here = match self.config.bind.parse::<IpAddr>() {
+            Ok(bind) => bind.is_unspecified() || bind == std::net::Ipv4Addr::LOCALHOST,
+            Err(_) => false,
+        };
+        let local_code = is_reachable_here.then(thock_bridge::generate_code);
         let pending = PendingCode {
             code_sha256: thock_bridge::sha256_hex(&code),
+            local_code_sha256: local_code
+                .as_deref()
+                .map(thock_bridge::sha256_hex)
+                .unwrap_or_default(),
             expires_at: (Utc::now()
                 + chrono::Duration::minutes(thock_bridge::PAIRING_CODE_MINUTES))
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
@@ -906,6 +970,7 @@ impl BridgeService {
             write_state_file(&fs, &vault.root, PENDING_PATH, &pending.render()).await?;
             Ok(PairingInvite {
                 code,
+                local_code,
                 addresses: desk_addresses(port),
                 port,
                 expires_at: pending.expires_at,
@@ -982,7 +1047,7 @@ fn routine_enabled(vault: &Vault) -> bool {
 }
 
 /// The machine's short host name, for `via` labels and the pairing command.
-fn desk_name() -> String {
+pub(crate) fn desk_name() -> String {
     gethostname::gethostname()
         .to_string_lossy()
         .split('.')
@@ -995,7 +1060,7 @@ fn desk_name() -> String {
 /// does on the other machine too), else the first non-loopback IPv4 the
 /// machine would route out through, with the name second as a hint (§7).
 /// Resolving blocks: call from a background thread.
-fn desk_addresses(port: u16) -> Vec<String> {
+pub(crate) fn desk_addresses(port: u16) -> Vec<String> {
     let local_name = format!("{}.local", desk_name());
     let mut addresses = Vec::new();
     if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0")
@@ -1046,6 +1111,36 @@ async fn load_server_files(
         None
     };
     Ok((config, clients, pending))
+}
+
+/// Takes the mark of an agent on this computer from every client of the vault in
+/// `root`, for when another computer becomes its owner: whoever has it is on the
+/// former owner (V65 §9.7). Their tokens go on working. The caller does this
+/// before it writes that this computer is the owner, so the server never starts
+/// with the marks.
+pub(crate) async fn forget_local_agents(fs: &Arc<dyn Fs>, root: &Path) -> Result<()> {
+    let path = root.join(CLIENTS_PATH);
+    if !fs.is_file(&path).await {
+        return Ok(());
+    }
+    let content = fs.load_bytes(&path).await?;
+    let clients = std::str::from_utf8(&content)
+        .ok()
+        .and_then(|text| thock_bridge::parse_clients(text).ok());
+    let Some(mut clients) = clients else {
+        // The server doesn't start with such a list either.
+        log::warn!("Thock: {CLIENTS_PATH} can't be read, so it was left as it is");
+        return Ok(());
+    };
+    if !clients.iter().any(|client| client.local) {
+        return Ok(());
+    }
+    for client in &mut clients {
+        client.local = false;
+    }
+    fs.atomic_write_durably(path, thock_bridge::render_clients(&clients))
+        .await
+        .with_context(|| format!("writing {CLIENTS_PATH}"))
 }
 
 async fn write_state_file(fs: &Arc<dyn Fs>, root: &Path, relative: &str, text: &str) -> Result<()> {
@@ -1170,6 +1265,9 @@ fn handle_connection(
     release: &dyn Fn(),
 ) {
     let opened = std::time::Instant::now();
+    let is_loopback = stream
+        .peer_addr()
+        .is_ok_and(|peer| peer.ip().to_canonical().is_loopback());
     stream.set_write_timeout(Some(CONNECTION_DEADLINE)).ok();
     let outgoing = {
         let Ok(reading) = stream.try_clone() else {
@@ -1181,7 +1279,15 @@ fn handle_connection(
             opened + HEAD_DEADLINE,
         ));
         match thock_bridge::read_request_head(&mut reader) {
-            Ok(head) => answer(head, &mut reader, opened, shared, sender, release),
+            Ok(head) => answer(
+                head,
+                &mut reader,
+                opened,
+                is_loopback,
+                shared,
+                sender,
+                release,
+            ),
             Err(status) => Outgoing::error(status, "the desk couldn't read that request"),
         }
     };
@@ -1201,6 +1307,7 @@ fn answer(
     head: thock_bridge::RequestHead,
     reader: &mut BufReader<thock_bridge::DeadlineStream>,
     opened: std::time::Instant,
+    is_loopback: bool,
     shared: &Arc<Mutex<Shared>>,
     sender: &mpsc::UnboundedSender<(Incoming, oneshot::Sender<Outgoing>)>,
     release: &dyn Fn(),
@@ -1262,6 +1369,7 @@ fn answer(
     let incoming = Incoming {
         route,
         client,
+        is_loopback,
         harness: thock_bridge::sanitize_harness(harness),
         host,
         body,
@@ -1282,7 +1390,7 @@ struct RequestContext {
     vault: Vault,
     config: BridgeConfig,
     shared: Arc<Mutex<Shared>>,
-    index: Arc<std::sync::RwLock<Option<SearchIndex>>>,
+    indexes: Indexes,
     seen: Rc<RefCell<SeenCalls>>,
     checkpoints: Rc<std::cell::Cell<usize>>,
     project: Entity<Project>,
@@ -1309,7 +1417,7 @@ async fn handle_incoming(
             vault,
             config: service.config.clone(),
             shared: service.shared.clone(),
-            index: service.index.clone(),
+            indexes: service.indexes.clone(),
             seen: service.seen.clone(),
             checkpoints: service.checkpoints.clone(),
             project: service.project.clone(),
@@ -1321,7 +1429,7 @@ async fn handle_incoming(
         return Outgoing::error(503, "the vault is closed");
     };
     let outgoing = match incoming.route {
-        Route::Pair => handle_pair(&context, &incoming.body, &incoming.host, &service, cx).await,
+        Route::Pair => handle_pair(&context, &incoming, &service, cx).await,
         Route::Health => Outgoing::json(
             200,
             serde_json::to_string(&thock_bridge::HealthResponse {
@@ -1399,12 +1507,11 @@ fn vault_name(vault: &Vault) -> String {
 
 async fn handle_pair(
     context: &RequestContext,
-    body: &[u8],
-    host: &str,
+    incoming: &Incoming,
     service: &Entity<BridgeService>,
     cx: &mut AsyncApp,
 ) -> Outgoing {
-    let Ok(request) = serde_json::from_slice::<PairRequest>(body) else {
+    let Ok(request) = serde_json::from_slice::<PairRequest>(&incoming.body) else {
         return Outgoing::error(400, "pair needs {\"code\", \"name\"}");
     };
     let name = request.name.trim();
@@ -1417,9 +1524,13 @@ async fn handle_pair(
     if !plain_host_name {
         return Outgoing::error(400, "the client's name must be a plain host name");
     }
+    let mut is_local = false;
     let accepted = match context.shared.lock() {
         Ok(mut shared) => match shared.pending.take() {
             Some(pending) if !pending.is_expired(Utc::now()) && pending.matches(&request.code) => {
+                // Neither is enough: a tunnel ends at this computer's own
+                // address, and the code can be typed on another one.
+                is_local = incoming.is_loopback && pending.matches_local(&request.code);
                 true
             }
             Some(pending) if pending.is_expired(Utc::now()) => false,
@@ -1447,7 +1558,8 @@ async fn handle_pair(
                 paired_at: now.clone(),
                 last_seen: now,
                 last_harness: String::new(),
-                paired_via: host.to_string(),
+                paired_via: incoming.host.clone(),
+                local: is_local,
             });
             shared.clients.clone()
         }
@@ -1473,6 +1585,11 @@ async fn handle_pair(
             token,
             vault: vault_name(&context.vault),
             desk: desk_name(),
+            vault_folder: if is_local {
+                context.vault.root.to_string_lossy().into_owned()
+            } else {
+                String::new()
+            },
         })
         .unwrap_or_default(),
     )
@@ -1490,8 +1607,16 @@ async fn handle_mcp(context: &RequestContext, incoming: &Incoming, cx: &mut Asyn
     let Some(client) = incoming.client.as_deref() else {
         return Outgoing::error(401, "unknown client; pair again from the desk");
     };
+    // Asked for each call: the token of a client on this computer may be used
+    // from another one.
+    let is_local = incoming.is_loopback
+        && context.shared.lock().is_ok_and(|shared| {
+            let mut clients = shared.clients.iter();
+            clients.any(|known| known.name == client && known.local)
+        });
     let mut host = DeskHost {
         context,
+        is_walled: !is_local,
         identity: ClientIdentity::new(&incoming.harness, client),
         cx: cx.clone(),
     };
@@ -1614,6 +1739,8 @@ async fn resolves_behind_wall(fs: &Arc<dyn Fs>, root: &Path, path: &Path) -> boo
 /// The tools over the project `Fs` (§11) and the tag index (V59 §5.4).
 struct DeskHost<'a> {
     context: &'a RequestContext,
+    /// Off only for an agent on this computer (V65 §9.7).
+    is_walled: bool,
     identity: ClientIdentity,
     cx: AsyncApp,
 }
@@ -1621,6 +1748,14 @@ struct DeskHost<'a> {
 impl DeskHost<'_> {
     fn root(&self) -> &Path {
         &self.context.vault.root
+    }
+
+    fn index(&self) -> &SharedIndex {
+        if self.is_walled {
+            &self.context.indexes.walled
+        } else {
+            &self.context.indexes.whole
+        }
     }
 
     async fn forbidden_topics(&self) -> Vec<String> {
@@ -1633,16 +1768,15 @@ impl DeskHost<'_> {
 
     async fn ensure_index(&self) -> Result<(), HostError> {
         if self
-            .context
-            .index
+            .index()
             .read()
             .ok()
             .is_some_and(|index| index.is_some())
         {
             return Ok(());
         }
-        let index = build_index(&self.context.fs, self.root()).await?;
-        if let Ok(mut slot) = self.context.index.write() {
+        let index = build_index(&self.context.fs, self.root(), self.is_walled).await?;
+        if let Ok(mut slot) = self.index().write() {
             *slot = Some(index);
         }
         Ok(())
@@ -1654,7 +1788,7 @@ impl DeskHost<'_> {
         &self,
         read: impl FnOnce(&SearchIndex) -> R + Send + 'static,
     ) -> Option<R> {
-        let index = self.context.index.clone();
+        let index = self.index().clone();
         self.cx
             .background_spawn(async move {
                 let guard = index.read().ok()?;
@@ -1736,6 +1870,51 @@ impl DeskHost<'_> {
         .log_err();
     }
 
+    /// The path with other computers editing the vault (V65 §8.4): a recorded
+    /// change. `None` when there are none.
+    async fn apply_as_owner(
+        &mut self,
+        absolute: &Path,
+        write: &Write,
+        seed: &Option<String>,
+    ) -> Result<Option<WriteOutcome>, HostError> {
+        let project = self.context.project.clone();
+        // The caller waits for the answer, so a note being typed in gets a
+        // few seconds and not the half minute sync gives it.
+        let mut checks_left = 3;
+        for _ in 0..5 {
+            let mut outcome = Outcome::Noop;
+            let edited = owner_sync::edit_file(
+                &project,
+                absolute,
+                SmallEdit::As(write),
+                |text| {
+                    let applied = apply(text, write, seed.as_deref());
+                    outcome = applied.outcome;
+                    Some(applied.text)
+                },
+                &mut self.cx,
+            )
+            .await
+            .map_err(HostError::from)?;
+            match edited {
+                FileEdit::NotShared => return Ok(None),
+                FileEdit::Written => return Ok(Some(WriteOutcome::from_outcome(outcome))),
+                FileEdit::Unchanged | FileEdit::Changed => return Ok(Some(WriteOutcome::Noop)),
+                FileEdit::Unsaved => {}
+            }
+            let is_saved = save_after_pause(&project, absolute, &mut checks_left, &mut self.cx)
+                .await
+                .map_err(HostError::from)?;
+            if !is_saved {
+                break;
+            }
+        }
+        Err(HostError::from(anyhow!(
+            "the note is being typed in on the desk; try again in a moment"
+        )))
+    }
+
     /// Applies a sync-core write to a note through the `Fs`, after the
     /// history checkpoint every AI write takes.
     async fn apply_write(
@@ -1760,6 +1939,9 @@ impl DeskHost<'_> {
             return Ok(WriteOutcome::Noop);
         }
         take_checkpoint(self.context, &mut self.cx);
+        if let Some(outcome) = self.apply_as_owner(&absolute, write, &seed).await? {
+            return Ok(outcome);
+        }
         if let Some(parent) = absolute.parent() {
             self.context
                 .fs
@@ -1777,14 +1959,23 @@ impl DeskHost<'_> {
 }
 
 impl ToolHost for DeskHost<'_> {
+    fn is_walled(&self) -> bool {
+        self.is_walled
+    }
+
     async fn context(&mut self) -> Result<String, HostError> {
         let today = (self.context.now)().date_naive();
         let vault = self.context.vault.clone();
         let fs = self.context.fs.clone();
+        let is_walled = self.is_walled;
         let base = self
             .cx
             .background_spawn(async move {
-                crate::hosted_agent::gather_bridge_vault_context(&fs, &vault, today).await
+                if is_walled {
+                    crate::hosted_agent::gather_bridge_vault_context(&fs, &vault, today).await
+                } else {
+                    crate::hosted_agent::gather_vault_context(&fs, Some(&vault), today).await
+                }
             })
             .await
             .unwrap_or_default();
@@ -1794,6 +1985,7 @@ impl ToolHost for DeskHost<'_> {
             &self.identity,
             &forbidden,
             &self.context.config.today_heading,
+            (!self.is_walled).then(|| self.root()),
         ))
     }
 
@@ -1802,7 +1994,13 @@ impl ToolHost for DeskHost<'_> {
         Ok(
             crate::memory::read_index_capped(&self.context.fs, self.root(), lines)
                 .await
-                .map(|index| thock_bridge::HealthWall::note(&index))
+                .map(|index| {
+                    if self.is_walled {
+                        thock_bridge::HealthWall::note(&index)
+                    } else {
+                        index
+                    }
+                })
                 .unwrap_or_else(|| {
                     "Nothing yet: no session has learned anything about them.".into()
                 }),
@@ -1847,12 +2045,13 @@ impl ToolHost for DeskHost<'_> {
         };
         let missing = || HostError::Refused(format!("{relative} is not in the vault"));
         // Behind the wall a note answers as a missing one would (V59 §10).
-        if thock_bridge::HealthWall::hides_path(&relative) {
+        if self.is_walled && thock_bridge::HealthWall::hides_path(&relative) {
             return Err(missing());
         }
         let absolute = self.note_path(&relative).await?;
         if !self.context.fs.is_file(&absolute).await
-            || resolves_behind_wall(&self.context.fs, self.root(), &absolute).await
+            || (self.is_walled
+                && resolves_behind_wall(&self.context.fs, self.root(), &absolute).await)
         {
             return Err(missing());
         }
@@ -1862,6 +2061,9 @@ impl ToolHost for DeskHost<'_> {
             .load(&absolute)
             .await
             .map_err(HostError::from)?;
+        if !self.is_walled {
+            return Ok(text);
+        }
         if thock_bridge::HealthWall::hides_note(&text) {
             return Err(missing());
         }
@@ -2006,6 +2208,10 @@ impl ToolHost for DeskHost<'_> {
             if kept.len() == query.limit {
                 break;
             }
+            if !self.is_walled {
+                kept.push(line);
+                continue;
+            }
             // The nearest heading comes from the index's own reading, which
             // may be of unsaved text the disk doesn't have yet.
             let under_health = line.heading.as_deref().is_some_and(|heading| {
@@ -2086,8 +2292,16 @@ async fn read_index_entry(
 
 /// Walks the vault for every `.md` outside a dot-folder (§9.3). A cold
 /// first `search` pays for this once per vault open.
-async fn build_index(fs: &Arc<dyn Fs>, root: &Path) -> Result<SearchIndex, HostError> {
-    let mut index = SearchIndex::default();
+async fn build_index(
+    fs: &Arc<dyn Fs>,
+    root: &Path,
+    is_walled: bool,
+) -> Result<SearchIndex, HostError> {
+    let mut index = if is_walled {
+        SearchIndex::default()
+    } else {
+        SearchIndex::unwalled()
+    };
     let mut pending = vec![root.to_path_buf()];
     while let Some(dir) = pending.pop() {
         let Ok(mut entries) = fs.read_dir(&dir).await else {
@@ -2123,7 +2337,7 @@ async fn build_index(fs: &Arc<dyn Fs>, root: &Path) -> Result<SearchIndex, HostE
                 .map(|component| component.as_os_str().to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
                 .join("/");
-            if !SearchIndex::indexes(&relative) {
+            if !index.indexes(&relative) {
                 continue;
             }
             if let Some((modified, body)) = read_index_entry(fs, root, &relative).await {
@@ -2286,6 +2500,11 @@ mod tests {
     }
 
     async fn pair(cx: &mut TestAppContext, desk: &Desk, name: &str) -> String {
+        let invite = invite(cx, desk).await;
+        pair_with(cx, desk, name, &invite.code).token
+    }
+
+    async fn invite(cx: &mut TestAppContext, desk: &Desk) -> PairingInvite {
         let invite = desk
             .service
             .update(cx, |service, cx| service.begin_pairing(cx))
@@ -2297,18 +2516,22 @@ mod tests {
                 .command(&invite.addresses[0])
                 .starts_with("thock-bridge pair ")
         );
+        invite
+    }
+
+    fn pair_with(cx: &mut TestAppContext, desk: &Desk, name: &str, code: &str) -> PairResponse {
         let (status, body) = roundtrip(
             cx,
             desk.port,
             "POST",
             "/v1/pair",
             &[("Content-Type", "application/json")],
-            &json!({"code": invite.code, "name": name, "version": "test"}).to_string(),
+            &json!({"code": code, "name": name, "version": "test"}).to_string(),
         );
         assert_eq!(status, 200, "{body}");
         let paired: PairResponse = serde_json::from_str(&body).unwrap();
         assert_eq!(paired.vault, "vault");
-        paired.token
+        paired
     }
 
     fn call_tool(
@@ -2825,6 +3048,124 @@ mod tests {
         assert!(text.contains("**Ana**"), "{text}");
         assert!(!text.contains("**Health**"), "{text}");
         assert!(text.contains("**Agents**"), "{text}");
+    }
+
+    /// Asks each read tool for what is behind the wall.
+    fn health_reads(cx: &mut TestAppContext, desk: &Desk, token: &str) -> Vec<String> {
+        let calls = [
+            ("read", json!({"path": "health/medications.md"})),
+            ("read", json!({"path": "daily/2026-11-04.md"})),
+            ("search", json!({"query": "sumatriptan"})),
+            ("recent", json!({"days": 30})),
+            ("tagged", json!({"tag": "health/alcohol"})),
+            ("context", json!({})),
+        ];
+        let mut texts: Vec<String> = calls
+            .into_iter()
+            .map(|(tool, arguments)| {
+                let answer = call_tool(cx, desk, token, tool, arguments, None);
+                answer.first_text().to_string()
+            })
+            .collect();
+        let index = thock_bridge::INDEX_RESOURCE_URI;
+        texts.push(read_resource(cx, desk, token, index));
+        texts
+    }
+
+    #[gpui::test]
+    async fn an_agent_on_this_computer_reads_past_the_wall(cx: &mut TestAppContext) {
+        let (desk, remote) = walled_desk(cx).await;
+        let invite = invite(cx, &desk).await;
+        let command = invite.local_command().unwrap();
+        assert!(command.starts_with("thock-bridge pair 127.0.0.1:"));
+        let paired = pair_with(cx, &desk, "home-server", &invite.local_code.unwrap());
+        assert_eq!(paired.vault_folder, "/vault");
+        let clients = desk.fs.load(&Path::new("/vault").join(CLIENTS_PATH)).await;
+        let clients = thock_bridge::parse_clients(&clients.unwrap()).unwrap();
+        let is_local = |name: &str| {
+            clients
+                .iter()
+                .any(|client| client.name == name && client.local)
+        };
+        assert!(is_local("home-server"));
+        assert!(!is_local("robin"));
+
+        let expected = [
+            "50 mg",
+            "zinfandel",
+            "health/medications.md",
+            "health/medications.md",
+            "zinfandel",
+            "/vault",
+            "insomnia",
+        ];
+        for (text, word) in health_reads(cx, &desk, &paired.token).iter().zip(expected) {
+            assert!(text.contains(word), "{word}: {text}");
+        }
+        for text in health_reads(cx, &desk, &remote) {
+            // It may name what was asked for, as missing.
+            let text = text.replace("health/medications.md is not in the vault", "");
+            assert_walled("a remote read", &text.replace("sumatriptan", ""));
+        }
+        // What is written stays behind the wall.
+        let fact = json!({"fact": "sleeps badly #health"});
+        assert!(call_tool(cx, &desk, &paired.token, "remember", fact, None).is_error);
+    }
+
+    /// The mark needs both the code and the address, and counts only while the
+    /// calls come from that address.
+    #[gpui::test]
+    async fn a_client_from_another_address_is_never_local(cx: &mut TestAppContext) {
+        let (desk, _) = walled_desk(cx).await;
+        let invite = invite(cx, &desk).await;
+        let local_code = invite.local_code.unwrap();
+        let ask = async |route, client: Option<&str>, is_loopback, body: serde_json::Value| {
+            let incoming = Incoming {
+                route,
+                client: client.map(str::to_string),
+                is_loopback,
+                harness: "claude-code".into(),
+                host: "127.0.0.1:7557".into(),
+                body: body.to_string().into_bytes(),
+            };
+            let mut cx = cx.to_async();
+            let answer = handle_incoming(desk.service.clone(), incoming, &mut cx).await;
+            String::from_utf8(answer.body).unwrap()
+        };
+        let body = json!({"code": local_code, "name": "laptop"});
+        let paired = ask(Route::Pair, None, false, body).await;
+        let paired: PairResponse = serde_json::from_str(&paired).unwrap();
+        assert_eq!(paired.vault_folder, "");
+        let clients = desk.service.read_with(cx, |service, _| {
+            service.shared.lock().unwrap().clients.clone()
+        });
+        assert!(clients.iter().all(|client| !client.local));
+
+        desk.service.update(cx, |service, _| {
+            for client in &mut service.shared.lock().unwrap().clients {
+                client.local = true;
+            }
+        });
+        let ask = async |is_loopback| {
+            let request = JsonRpcRequest::new(
+                json!(1),
+                "tools/call",
+                json!({"name": "read", "arguments": {"path": "health/medications.md"}}),
+            );
+            let incoming = Incoming {
+                route: Route::Mcp,
+                client: Some("laptop".into()),
+                is_loopback,
+                harness: "claude-code".into(),
+                host: "127.0.0.1:7557".into(),
+                body: serde_json::to_vec(&request).unwrap(),
+            };
+            let mut cx = cx.to_async();
+            let answer = handle_incoming(desk.service.clone(), incoming, &mut cx).await;
+            String::from_utf8(answer.body).unwrap()
+        };
+        assert!(!ask(false).await.contains("50 mg"));
+        assert!(ask(true).await.contains("50 mg"));
     }
 
     #[gpui::test]
@@ -3941,5 +4282,82 @@ mod tests {
             .label(2),
             "Serving on palloma.local:7557 · 2 agents"
         );
+    }
+
+    #[gpui::test]
+    async fn only_the_owner_serves_agents(cx: &mut TestAppContext) {
+        use crate::vault_role::tests::{all_roles, become_editor, vault_as};
+        for role in all_roles() {
+            let files = [
+                (
+                    ".thock/config.toml",
+                    "schema = 1\n[[routines.installed]]\nid = \"agents\"\nenabled = true\n",
+                ),
+                (
+                    ".thock/routines/agents/bridge.toml",
+                    "port = 0\nbind = \"127.0.0.1\"\n",
+                ),
+            ];
+            let vault = vault_as(&role, &files, cx).await;
+            let service = cx.new(|cx| BridgeService::new(vault.project.clone(), cx));
+            cx.run_until_parked();
+            let elsewhere = BridgeState::RunsElsewhere {
+                owner: "home-server".to_string(),
+            };
+            service.read_with(cx, |service, _| {
+                assert!(service.is_enabled());
+                let is_copy = matches!(role, crate::vault_role::VaultRole::Editor { .. });
+                assert_eq!(service.listener.is_none(), is_copy, "{role:?}");
+                assert_eq!(*service.state() == elsewhere, is_copy, "{role:?}");
+            });
+            become_editor(&vault, cx).await;
+            service.update(cx, |service, cx| service.toggle(cx));
+            service.update(cx, |service, cx| service.toggle(cx));
+            cx.run_until_parked();
+            service.read_with(cx, |service, _| {
+                assert!(service.listener.is_none());
+                assert_eq!(*service.state(), elsewhere);
+                assert_eq!(service.state().label(0), "Runs on home-server");
+            });
+        }
+    }
+
+    /// An agent's line and a computer's older edit of the same note are both
+    /// kept in it, because the line is recorded as a small write.
+    #[gpui::test]
+    async fn an_agents_line_is_added_again_to_a_computers_edit(cx: &mut TestAppContext) {
+        const NOTE: &str = "daily/2026-11-04.md";
+        let desk = serve(cx, true).await;
+        let token = pair(cx, &desk, "work-laptop").await;
+        desk.fs
+            .insert_file(
+                "/vault/daily/2026-11-04.md",
+                b"# Wednesday\n\nfirst\n".to_vec(),
+            )
+            .await;
+        cx.run_until_parked();
+        crate::owner_sync::tests::init_test(cx);
+        let home =
+            crate::owner_sync::tests::Home::over(cx, desk.fs.clone(), desk.project.clone()).await;
+        let laptop = home.connect(cx).await;
+        let before = home.text(NOTE).await.unwrap();
+        let response = call_tool(
+            cx,
+            &desk,
+            &token,
+            "note_today",
+            json!({"line": "Shipped the parser"}),
+            None,
+        );
+        assert!(!response.is_error, "{response:?}");
+        let with_line = home.text(NOTE).await.unwrap();
+        assert!(with_line.contains("Shipped the parser"));
+
+        let edited = before.replace("first\n", "first\nsecond\n");
+        let result = laptop.put(cx, "1", NOTE, Some(&before), &edited).await;
+        assert_eq!(result.outcome, thock_sync_core::ChangeOutcome::Applied);
+        let both = home.text(NOTE).await.unwrap();
+        assert!(both.contains("first\nsecond\n"), "{both}");
+        assert_eq!(both.matches("Shipped the parser").count(), 1, "{both}");
     }
 }

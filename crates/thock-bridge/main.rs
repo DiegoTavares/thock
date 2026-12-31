@@ -246,6 +246,7 @@ fn pair(args: &[String]) -> Result<(), String> {
         token: paired.token,
         vault: paired.vault.clone(),
         client_name: hostname(),
+        vault_folder: paired.vault_folder,
     };
     home.save_config(&config)?;
     println!(
@@ -284,6 +285,13 @@ enum ForwardFailure {
 }
 
 impl Proxy {
+    /// Whether this is the desk's own computer.
+    fn is_local(&self) -> bool {
+        self.config
+            .as_ref()
+            .is_some_and(|config| !config.vault_folder.is_empty())
+    }
+
     fn desk_label(&self) -> String {
         self.config
             .as_ref()
@@ -597,6 +605,8 @@ impl Proxy {
                 None => Ok(()),
             },
             Some("search") => match search_key(arguments) {
+                // Unwalled hits are not kept outside the vault.
+                Some(_) if self.is_local() => Ok(()),
                 Some(key) => self.cache.store_search(&key, text),
                 None => Ok(()),
             },
@@ -685,16 +695,20 @@ impl Proxy {
             Some("recent") => thock_bridge::CallToolResponse::error(format!(
                 "recent needs the desk, and the desk at {desk} is unreachable ({reason})"
             )),
-            Some("tagged") => match thock_bridge::validate_tool_arguments("tagged", arguments) {
-                Err(refusal) => thock_bridge::CallToolResponse::refused(refusal.message()),
-                Ok(()) => thock_bridge::CallToolResponse::error(format!(
-                    "tagged needs the desk, and the desk at {desk} is unreachable ({reason})"
-                )),
-            },
+            Some("tagged") => {
+                match thock_bridge::validate_tool_arguments("tagged", arguments, !self.is_local()) {
+                    Err(refusal) => thock_bridge::CallToolResponse::refused(refusal.message()),
+                    Ok(()) => thock_bridge::CallToolResponse::error(format!(
+                        "tagged needs the desk, and the desk at {desk} is unreachable ({reason})"
+                    )),
+                }
+            }
             Some(name @ ("remember" | "note_today")) => {
                 // A line the desk would refuse anyway never enters the queue,
                 // so one bad call can't hold the rest back (M3).
-                if let Err(refusal) = thock_bridge::validate_tool_arguments(name, arguments) {
+                if let Err(refusal) =
+                    thock_bridge::validate_tool_arguments(name, arguments, !self.is_local())
+                {
                     return thock_bridge::result_response(
                         id,
                         json!(thock_bridge::CallToolResponse::refused(refusal.message())),
@@ -1238,52 +1252,72 @@ fn link_skill(target_dir: &Path) -> Result<(), String> {
     }
 }
 
-fn mcp_add_command(harness: &Harness, binary: &str) -> Vec<String> {
-    let serve = ["serve", "--harness", harness.id];
+/// How the agents on the vault's own computer are told where it is (V65 §9.7).
+const VAULT_VARIABLE: &str = "THOCK_VAULT";
+
+/// `vault_folder` is empty on another computer than the vault's.
+fn mcp_add_command(harness: &Harness, binary: &str, vault_folder: &str) -> Vec<String> {
+    let variable = |flag: &str| {
+        if vault_folder.is_empty() {
+            Vec::new()
+        } else {
+            vec![flag.to_string(), format!("{VAULT_VARIABLE}={vault_folder}")]
+        }
+    };
+    let words =
+        |words: &[&str]| -> Vec<String> { words.iter().map(|word| word.to_string()).collect() };
+    let serve = words(&[binary, "serve", "--harness", harness.id]);
     match harness.id {
+        // Its `--env` takes every word up to the next flag.
         "claude-code" => [
-            "claude",
-            "mcp",
-            "add",
-            "--scope",
-            "user",
-            "--transport",
-            "stdio",
-            "thock",
-            "--",
-            binary,
+            words(&["claude", "mcp", "add", "--scope", "user"]),
+            variable("--env"),
+            words(&["--transport", "stdio", "thock", "--"]),
+            serve,
         ]
-        .into_iter()
-        .chain(serve)
-        .map(String::from)
-        .collect(),
-        "codex" => ["codex", "mcp", "add", "thock", "--", binary]
-            .into_iter()
-            .chain(serve)
-            .map(String::from)
-            .collect(),
-        _ => ["gemini", "mcp", "add", "-s", "user", "thock", binary]
-            .into_iter()
-            .chain(serve)
-            .map(String::from)
-            .collect(),
+        .concat(),
+        "codex" => [
+            words(&["codex", "mcp", "add", "thock"]),
+            variable("--env"),
+            words(&["--"]),
+            serve,
+        ]
+        .concat(),
+        _ => [
+            words(&["gemini", "mcp", "add", "-s", "user"]),
+            variable("-e"),
+            words(&["thock"]),
+            serve,
+        ]
+        .concat(),
     }
 }
 
 /// What to add by hand when the CLI's own command isn't available.
-fn manual_block(harness: &Harness, binary: &str) -> String {
+fn manual_block(harness: &Harness, binary: &str, vault_folder: &str) -> String {
+    let mut server = json!({"command": binary, "args": ["serve", "--harness", harness.id]});
+    if !vault_folder.is_empty() {
+        server["env"] = json!({VAULT_VARIABLE: vault_folder});
+    }
+    let json_block = |server: Value| {
+        serde_json::to_string_pretty(&json!({"mcpServers": {"thock": server}})).unwrap_or_default()
+    };
     match harness.id {
-        "claude-code" => format!(
-            "~/.claude.json (user scope):\n{}",
-            serde_json::to_string_pretty(&json!({"mcpServers": {"thock": {"type": "stdio", "command": binary, "args": ["serve", "--harness", "claude-code"]}}})).unwrap_or_default()
-        ),
-        "codex" => format!(
-            "~/.codex/config.toml:\n[mcp_servers.thock]\ncommand = \"{binary}\"\nargs = [\"serve\", \"--harness\", \"codex\"]\n"
-        ),
-        _ => format!(
-            "~/.gemini/settings.json:\n{}",
-            serde_json::to_string_pretty(&json!({"mcpServers": {"thock": {"command": binary, "args": ["serve", "--harness", "gemini"]}}})).unwrap_or_default()
-        ),
+        "claude-code" => {
+            server["type"] = json!("stdio");
+            format!("~/.claude.json (user scope):\n{}", json_block(server))
+        }
+        "codex" => {
+            let mut block = format!(
+                "~/.codex/config.toml:\n[mcp_servers.thock]\ncommand = \"{binary}\"\nargs = [\"serve\", \"--harness\", \"codex\"]\n"
+            );
+            if !vault_folder.is_empty() {
+                let folder = toml::Value::String(vault_folder.to_string());
+                block.push_str(&format!("env = {{ {VAULT_VARIABLE} = {folder} }}\n"));
+            }
+            block
+        }
+        _ => format!("~/.gemini/settings.json:\n{}", json_block(server)),
     }
 }
 
@@ -1364,6 +1398,12 @@ fn connect(args: &[String]) -> Result<(), String> {
     let config = home
         .load_config()
         .ok_or("not paired; run `thock-bridge pair` first")?;
+    let claude_settings = home_dir().join(".claude/settings.json");
+    // Read before anything is done, so that a file that can't be stops it all.
+    let current = match harness.id {
+        "claude-code" => read_settings(&claude_settings)?,
+        _ => serde_json::Map::new(),
+    };
     let skill = fetch_skill(&config)?;
     let binary = std::env::current_exe()
         .ok()
@@ -1394,8 +1434,8 @@ fn connect(args: &[String]) -> Result<(), String> {
         warning: None,
         apply: Box::new(move || link_skill(&skills_dir)),
     });
-    let command = mcp_add_command(&harness, &binary);
-    let block = manual_block(&harness, &binary);
+    let command = mcp_add_command(&harness, &binary, &config.vault_folder);
+    let block = manual_block(&harness, &binary, &config.vault_folder);
     steps.push(Step {
         describe: format!("run `{}`", command.join(" ")),
         warning: None,
@@ -1422,10 +1462,20 @@ fn connect(args: &[String]) -> Result<(), String> {
         }),
     });
     let mirror_dir = home.agents_dir().join(harness.id);
+    if harness.id == "claude-code" && !config.vault_folder.is_empty() {
+        let settings = claude_settings.clone();
+        let folder = config.vault_folder.clone();
+        let variable = current.get("env").and_then(|env| env.get(VAULT_VARIABLE));
+        steps.push(Step {
+            describe: format!("set {VAULT_VARIABLE} = {folder} in {}", settings.display()),
+            // The server's own environment doesn't reach the agent's shell.
+            warning: replaces(VAULT_VARIABLE, variable, &folder),
+            apply: Box::new(move || set_vault_variable(&settings, &folder)),
+        });
+    }
     if harness.id == "claude-code" {
-        let settings = home_dir().join(".claude/settings.json");
         let projects = claude_project_memories();
-        let warning = format!(
+        let mut warning = format!(
             "This points Claude Code's auto memory for EVERY project at one folder. {} \
              Pass --import to copy them into the mirror first (under imported/), where \
              Reflect and search can still reach them.",
@@ -1441,6 +1491,11 @@ fn connect(args: &[String]) -> Result<(), String> {
                 ),
             }
         );
+        let folder = mirror_dir.display().to_string();
+        let current = current.get("autoMemoryDirectory");
+        if let Some(replaces) = replaces("autoMemoryDirectory", current, &folder) {
+            warning = format!("{replaces} {warning}");
+        }
         if import {
             steps.push(Step {
                 describe: format!(
@@ -1463,10 +1518,10 @@ fn connect(args: &[String]) -> Result<(), String> {
             describe: format!(
                 "set autoMemoryDirectory = {} in {}",
                 mirror_dir.display(),
-                settings.display()
+                claude_settings.display()
             ),
             warning: Some(warning),
-            apply: Box::new(move || set_auto_memory_directory(&settings, &mirror_dir)),
+            apply: Box::new(move || set_auto_memory_directory(&claude_settings, &mirror_dir)),
         });
     } else {
         steps.push(Step {
@@ -1513,20 +1568,96 @@ fn connect(args: &[String]) -> Result<(), String> {
 
 fn set_auto_memory_directory(settings: &Path, mirror_dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(mirror_dir).map_err(|error| error.to_string())?;
-    let mut value: Value = match std::fs::read_to_string(settings) {
-        Ok(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)
-            .map_err(|error| format!("{} isn't valid JSON: {error}", settings.display()))?,
-        _ => json!({}),
+    edit_settings(settings, |object| {
+        object.insert(
+            "autoMemoryDirectory".into(),
+            Value::String(mirror_dir.display().to_string()),
+        );
+        Ok(())
+    })
+}
+
+fn set_vault_variable(settings: &Path, folder: &str) -> Result<(), String> {
+    edit_settings(settings, |object| {
+        object
+            .entry("env")
+            .or_insert_with(|| json!({}))
+            .as_object_mut()
+            .ok_or_else(|| format!("`env` in {} isn't a JSON object", settings.display()))?
+            .insert(VAULT_VARIABLE.into(), Value::String(folder.to_string()));
+        Ok(())
+    })
+}
+
+/// What to say before `current` is replaced by another value.
+fn replaces(name: &str, current: Option<&Value>, new: &str) -> Option<String> {
+    let current = match current? {
+        Value::String(current) if current == new => return None,
+        Value::String(current) => current.clone(),
+        other => other.to_string(),
     };
-    let object = value
-        .as_object_mut()
-        .ok_or_else(|| format!("{} isn't a JSON object", settings.display()))?;
-    object.insert(
-        "autoMemoryDirectory".into(),
-        Value::String(mirror_dir.display().to_string()),
-    );
-    let text = serde_json::to_string_pretty(&value).map_err(|error| error.to_string())?;
-    write_text(settings, &format!("{text}\n"))
+    Some(format!(
+        "{name} is already set. This replaces {current} with {new}."
+    ))
+}
+
+/// The person's settings; none when there is no file yet. Any other file that
+/// can't be read is an error, so that it is never written over.
+fn read_settings(settings: &Path) -> Result<serde_json::Map<String, Value>, String> {
+    let path = settings.display();
+    let raw = match std::fs::read_to_string(settings) {
+        Ok(raw) => raw,
+        // A link that leads nowhere is not a missing file.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && settings.symlink_metadata().is_err() =>
+        {
+            String::new()
+        }
+        Err(error) => {
+            return Err(format!(
+                "{path} couldn't be read, so it was left as it is: {error}"
+            ));
+        }
+    };
+    if raw.trim().is_empty() {
+        return Ok(serde_json::Map::new());
+    }
+    match serde_json::from_str(&raw) {
+        Ok(Value::Object(object)) => Ok(object),
+        Ok(_) => Err(format!("{path} isn't a JSON object")),
+        Err(error) => Err(format!("{path} isn't valid JSON: {error}")),
+    }
+}
+
+/// Replaces the file at `path` in one step and keeps its permissions. A link
+/// stays one: what it leads to is replaced.
+fn replace_text(path: &Path, text: &str) -> std::io::Result<()> {
+    let path = match path.symlink_metadata() {
+        Ok(_) => path.canonicalize()?,
+        Err(_) => path.to_path_buf(),
+    };
+    let folder = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(folder)?;
+    let mut file = tempfile::NamedTempFile::new_in(folder)?;
+    file.write_all(text.as_bytes())?;
+    if let Ok(metadata) = path.metadata() {
+        file.as_file().set_permissions(metadata.permissions())?;
+    }
+    file.as_file().sync_all()?;
+    file.persist(&path)?;
+    Ok(())
+}
+
+fn edit_settings(
+    settings: &Path,
+    edit: impl FnOnce(&mut serde_json::Map<String, Value>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut object = read_settings(settings)?;
+    edit(&mut object)?;
+    let text = serde_json::to_string_pretty(&object).map_err(|error| error.to_string())?;
+    replace_text(settings, &format!("{text}\n"))
+        .map_err(|error| format!("{} couldn't be written: {error}", settings.display()))
 }
 
 fn update() -> Result<(), String> {
@@ -1547,4 +1678,82 @@ fn update() -> Result<(), String> {
     write_text(&canonical, &skill)?;
     println!("Updated {}", canonical.display());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agent_on_the_vaults_computer_is_told_its_folder() {
+        for name in ["claude", "codex", "gemini"] {
+            let harness = harness_for(name).unwrap();
+            let folder = "/home/ana/My vault";
+            let command = mcp_add_command(&harness, "thock-bridge", folder);
+            assert!(command.contains(&format!("THOCK_VAULT={folder}")), "{name}");
+            assert!(manual_block(&harness, "thock-bridge", folder).contains(folder));
+            let elsewhere = mcp_add_command(&harness, "thock-bridge", "").join(" ");
+            assert!(!elsewhere.contains("THOCK_VAULT"), "{name}");
+            assert!(elsewhere.ends_with(&format!("thock-bridge serve --harness {}", harness.id)));
+            assert!(!manual_block(&harness, "thock-bridge", "").contains("THOCK_VAULT"));
+        }
+    }
+
+    #[test]
+    fn the_vaults_folder_goes_beside_the_other_settings() {
+        let folder = tempfile::tempdir().unwrap();
+        let settings = folder.path().join("settings.json");
+        std::fs::write(&settings, r#"{"model": "x", "env": {"A": "b"}}"#).unwrap();
+        set_vault_variable(&settings, "/vault").unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
+        assert_eq!(
+            written,
+            json!({"model": "x", "env": {"A": "b", "THOCK_VAULT": "/vault"}})
+        );
+    }
+
+    #[test]
+    fn settings_that_cant_be_read_are_left_as_they_are() {
+        let folder = tempfile::tempdir().unwrap();
+        let settings = folder.path().join("settings.json");
+        let mirror = folder.path().join("mirror");
+        for content in [&b"{\"model\": \"\xff\"}"[..], b"{\"model\": ", b"[]"] {
+            std::fs::write(&settings, content).unwrap();
+            set_vault_variable(&settings, "/vault").unwrap_err();
+            set_auto_memory_directory(&settings, &mirror).unwrap_err();
+            assert_eq!(std::fs::read(&settings).unwrap(), content);
+        }
+        std::fs::write(&settings, "").unwrap();
+        set_vault_variable(&settings, "/vault").unwrap();
+        assert!(!read_settings(&settings).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn settings_keep_their_permissions_and_their_link() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+        let folder = tempfile::tempdir().unwrap();
+        let (real, link) = (folder.path().join("real.json"), folder.path().join("link"));
+        std::fs::write(&real, "{}").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o640)).unwrap();
+        symlink(&real, &link).unwrap();
+        set_vault_variable(&link, "/vault").unwrap();
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(real.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+        assert!(std::fs::read_to_string(&real).unwrap().contains("/vault"));
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 2);
+
+        std::fs::remove_file(&real).unwrap();
+        set_vault_variable(&link, "/vault").unwrap_err();
+        assert!(link.symlink_metadata().unwrap().is_symlink() && !real.exists());
+    }
+
+    #[test]
+    fn only_another_value_is_said_to_be_replaced() {
+        assert_eq!(replaces("X", None, "/new"), None);
+        assert_eq!(replaces("X", Some(&json!("/new")), "/new"), None);
+        let said = replaces("X", Some(&json!("/old")), "/new").unwrap();
+        assert!(said.contains("replaces /old with /new"), "{said}");
+    }
 }
