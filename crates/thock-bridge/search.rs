@@ -47,12 +47,22 @@ pub enum LinkResolution {
     Missing,
 }
 
+/// Behind the health wall, unless made with [`SearchIndex::unwalled`].
 #[derive(Debug, Default, Clone)]
 pub struct SearchIndex {
     entries: BTreeMap<String, IndexEntry>,
+    is_unwalled: bool,
 }
 
 impl SearchIndex {
+    /// An index of whole notes, for the agents on the desk's own computer.
+    pub fn unwalled() -> Self {
+        Self {
+            is_unwalled: true,
+            ..Self::default()
+        }
+    }
+
     pub fn len(&self) -> usize {
         self.entries.len()
     }
@@ -61,15 +71,17 @@ impl SearchIndex {
         self.entries.is_empty()
     }
 
-    /// Indexes the note at `path` as the wall leaves it: a note behind the
-    /// wall is not indexed, and every other note loses its health sections
-    /// and lines first, so no word of them is found or snippeted.
-    pub fn upsert(&mut self, path: &str, modified: NaiveDate, body: String) {
-        if HealthWall::hides_path(path) || HealthWall::hides_note(&body) {
-            self.entries.remove(path);
-            return;
+    /// Indexes the note at `path`. Behind the wall, as the wall leaves it: a
+    /// note behind it is not indexed, and every other note loses its health
+    /// sections and lines first, so no word of them is found or snippeted.
+    pub fn upsert(&mut self, path: &str, modified: NaiveDate, mut body: String) {
+        if !self.is_unwalled {
+            if HealthWall::hides_path(path) || HealthWall::hides_note(&body) {
+                self.entries.remove(path);
+                return;
+            }
+            body = HealthWall::note(&body);
         }
-        let body = HealthWall::note(&body);
         let title = note_title(path, &body);
         let title_words = word_list(&title);
         let body_words = word_list(&body);
@@ -95,11 +107,11 @@ impl SearchIndex {
     }
 
     /// Whether a path is one the index would hold: a `.md` file outside
-    /// any dot-directory and outside the health wall.
-    pub fn indexes(path: &str) -> bool {
+    /// any dot-directory and, behind the health wall, outside its folders.
+    pub fn indexes(&self, path: &str) -> bool {
         path.ends_with(".md")
             && crate::rules::validate_vault_path(path).is_ok()
-            && !HealthWall::hides_path(path)
+            && (self.is_unwalled || !HealthWall::hides_path(path))
     }
 
     /// Keyword search (§9.3): every term must match (whole word,
@@ -458,9 +470,9 @@ mod tests {
 
     #[test]
     fn only_markdown_outside_dot_folders_is_indexed() {
-        assert!(SearchIndex::indexes("daily/x.md"));
-        assert!(!SearchIndex::indexes(".thock/x.md"));
-        assert!(!SearchIndex::indexes("images/x.png"));
+        assert!(SearchIndex::default().indexes("daily/x.md"));
+        assert!(!SearchIndex::default().indexes(".thock/x.md"));
+        assert!(!SearchIndex::default().indexes("images/x.png"));
     }
 
     #[test]
@@ -474,7 +486,8 @@ mod tests {
         );
         index.upsert("health/medications.md", today, "# Sumatriptan\n".into());
         assert!(index.get("health/medications.md").is_none());
-        assert!(!SearchIndex::indexes("health/medications.md"));
+        assert!(!SearchIndex::default().indexes("health/medications.md"));
+        assert!(SearchIndex::unwalled().indexes("health/medications.md"));
         assert!(index.search(&query("migraine"), today).is_empty());
         assert!(index.search(&query("sumatriptan"), today).is_empty());
         let hits = index.search(&query("zinfandel"), today);

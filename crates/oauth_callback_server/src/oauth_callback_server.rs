@@ -154,6 +154,9 @@ mod server {
         pub fallback_port: Option<u16>,
         /// Callback path on the redirect URI (e.g. `/callback`, `/auth/callback`).
         pub path: &'static str,
+        /// How long to wait for the browser to complete the OAuth flow before
+        /// giving up and releasing the loopback port.
+        pub timeout: Duration,
     }
 
     impl Default for OAuthCallbackServerConfig {
@@ -163,6 +166,7 @@ mod server {
                 preferred_port: 0,
                 fallback_port: None,
                 path: "/callback",
+                timeout: Duration::from_secs(2 * 60),
             }
         }
     }
@@ -218,10 +222,6 @@ mod server {
         }
     }
 
-    /// How long to wait for the browser to complete the OAuth flow before giving
-    /// up and releasing the loopback port.
-    const OAUTH_CALLBACK_TIMEOUT: Duration = Duration::from_secs(2 * 60);
-
     /// Start a loopback HTTP server to receive the OAuth authorization callback.
     ///
     /// Binds to an ephemeral loopback port. Returns `(redirect_uri, callback_future)`.
@@ -257,7 +257,7 @@ mod server {
         let (tx, rx) = futures::channel::oneshot::channel();
 
         std::thread::spawn(move || {
-            let deadline = std::time::Instant::now() + OAUTH_CALLBACK_TIMEOUT;
+            let deadline = std::time::Instant::now() + config.timeout;
 
             loop {
                 if tx.is_canceled() {

@@ -653,6 +653,16 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   nothing, and a day with no reading is unknown, never average. Spec
   `specs/v63-energy-check-in.md`. _(shipped 2026-12-24: merged as #233, TestFlight build 31, by-hand checks passed)_
 
+- [ ] **One owner, and other computers that edit a copy:** a vault can be edited on several of your
+  computers. One of them owns it: it keeps the record and runs the syncing, the phone, the
+  connectors and the agents. The others hold a whole copy, work offline, and send their changes to
+  the owner directly over your own network, encrypted, never through the Plus server. When the same
+  note was edited in two places at once, both texts are kept, the second beside the first; a
+  small write from the phone or a connector is added to the edited note instead. An owner can run without a screen
+  (`thock --headless`), *Move vault to* gives the vault and its history to another computer, and
+  the Thock Agent works on a computer you allow it on. With one computer and a phone nothing
+  changes. Spec `specs/v65-vault-owner.md`. _(implemented, not yet shipped)_
+
 ---
 
 _This is a starting point, not a spec. It exists to give designers and engineers a shared picture of the destination so we can argue productively about the route._

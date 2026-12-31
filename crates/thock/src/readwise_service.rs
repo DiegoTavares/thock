@@ -27,16 +27,21 @@ use workspace::{ModalView, Workspace};
 
 use crate::backlog::apply_edits;
 use crate::calendar_service::{ManualSyncFinished, SyncState, show_sync_toast};
+use crate::owner_sync::{self, FileEdit, SmallEdit};
 use crate::readwise::{
     DEFAULT_CONFIG_TOML, ExportPage, LandedState, NoteChange, NoteWrite, READWISE_CONFIG_FILE,
     ReadwiseConfig, ReadwiseSource, ReadwiseVaultScan, append_highlights_edit,
     parse_readwise_config, plan_readwise_sync, scan_markers,
 };
 use crate::vault::{VAULT_CONFIG_FILE, VAULT_MARKER_DIR, Vault, VaultStatus};
+use crate::vault_role;
 
 /// The keychain slot (spec §8.4): one token per machine, shared by every vault.
 pub const KEYCHAIN_URL: &str = "https://readwise.io";
 const KEYCHAIN_USERNAME: &str = "readwise";
+/// Where `thock owner sign-in readwise` leaves a token for the service that
+/// runs, so that it goes over no socket.
+pub(crate) const OFFERED_URL: &str = "https://readwise.io/offered";
 /// Where the user copies the token from; opened by `ConnectReadwise`.
 pub const TOKEN_PAGE_URL: &str = "https://readwise.io/access_token";
 const EXPORT_URL: &str = "https://readwise.io/api/v2/export/";
@@ -95,6 +100,9 @@ pub fn init(cx: &mut App) {
         .detach();
 
         workspace.register_action(|workspace, _: &ConnectReadwise, window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             let Some(service) = service_for_project(workspace.project(), cx) else {
                 return;
             };
@@ -113,11 +121,19 @@ pub fn init(cx: &mut App) {
             });
         });
         workspace.register_action(|workspace, _: &DisconnectReadwise, _window, cx| {
+            if vault_role::says_not_here(workspace, cx)
+                || vault_role::says_sign_ins_stay(workspace, cx)
+            {
+                return;
+            }
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.disconnect(cx));
             }
         });
         workspace.register_action(|workspace, _: &SyncReadwiseNow, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.sync_now(cx));
             }
@@ -305,6 +321,10 @@ pub async fn validate_token(http: &Arc<dyn HttpClient>, token: &str) -> Result<(
     Ok(())
 }
 
+pub(crate) fn kept_secret() -> crate::vault_secrets::KeptSecret {
+    crate::vault_secrets::KeptSecret::new("the Readwise token", KEYCHAIN_URL)
+}
+
 async fn read_token(cx: &AsyncApp) -> Result<Option<String>> {
     let provider = cx.update(|cx| zed_credentials_provider::global(cx));
     let Some((_, token)) = provider.read_credentials(KEYCHAIN_URL, cx).await? else {
@@ -322,6 +342,7 @@ async fn write_token(token: &str, cx: &AsyncApp) -> Result<()> {
 }
 
 async fn delete_token(cx: &AsyncApp) -> Result<()> {
+    vault_role::ensure_none_is_moving(cx)?;
     let provider = cx.update(|cx| zed_credentials_provider::global(cx));
     provider.delete_credentials(KEYCHAIN_URL, cx).await
 }
@@ -371,6 +392,7 @@ impl EventEmitter<ManualSyncFinished> for ReadwiseService {}
 impl ReadwiseService {
     fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let project_subscription = cx.subscribe(&project, Self::handle_project_event);
+        vault_role::observe(&project, cx, Self::reload);
         let mut this = Self {
             project,
             vault: None,
@@ -509,6 +531,13 @@ impl ReadwiseService {
         };
         self.config_error = None;
 
+        if config.is_some()
+            && let Some(not_here) = vault_role::not_here(&self.project, cx)
+        {
+            self.clear_sync(not_here.into());
+            cx.notify();
+            return;
+        }
         match config {
             None => self.clear_sync(SyncState::NoConfig),
             Some(config) => {
@@ -599,6 +628,22 @@ impl ReadwiseService {
                 }
             })?;
             Ok(())
+        })
+    }
+
+    /// Adopts the token that was left at [`OFFERED_URL`].
+    pub(crate) fn adopt_offered_token(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
+        cx.spawn(async move |this, cx| {
+            let provider = cx.update(|cx| zed_credentials_provider::global(cx));
+            let (_, token) = provider
+                .read_credentials(OFFERED_URL, cx)
+                .await?
+                .context("no token was given")?;
+            // Whoever left it can be gone before it could take it back.
+            provider.delete_credentials(OFFERED_URL, cx).await?;
+            let token = String::from_utf8(token).context("this is not a Readwise token")?;
+            this.update(cx, |this, cx| this.adopt_token(token, cx))?
+                .await
         })
     }
 
@@ -858,6 +903,27 @@ impl ReadwiseService {
                 .cloned()
                 .collect()
         };
+
+        // With other computers editing the vault, a recorded change (V65 §8.4).
+        let mut is_missing = false;
+        let edited = owner_sync::edit_file(
+            project,
+            path,
+            SmallEdit::InSection(Vec::new()),
+            |text| {
+                is_missing = text.is_none();
+                let text = text?;
+                let pending = pending(text);
+                (!pending.is_empty())
+                    .then(|| apply_edits(text, vec![append_highlights_edit(text, &pending)]))
+            },
+            cx,
+        )
+        .await?;
+        if matches!(edited, FileEdit::Written | FileEdit::Unchanged) {
+            anyhow::ensure!(!is_missing, "{} is missing", path.display());
+            return Ok(());
+        }
 
         let Some(buffer) = buffer else {
             let text = fs
@@ -1774,5 +1840,34 @@ mod tests {
         assert!(buffer.read_with(cx, |buffer, _| buffer.is_dirty()));
         // The file on disk is untouched: the buffer owns it until saved.
         assert_eq!(fs.load(Path::new(BOOK_PATH)).await.unwrap(), existing);
+    }
+
+    #[gpui::test]
+    async fn only_the_owner_reads_readwise(cx: &mut TestAppContext) {
+        use crate::vault_role::VaultRole;
+        use crate::vault_role::tests::{all_roles, become_editor, vault_as};
+        let files = [
+            (".thock/config.toml", "schema = 1\n"),
+            (".thock/readwise.toml", "schema = 1\n"),
+        ];
+        for role in all_roles() {
+            let vault = vault_as(&role, &files, cx).await;
+            let service = cx.new(|cx| ReadwiseService::new(vault.project.clone(), cx));
+            cx.run_until_parked();
+            let elsewhere = SyncState::RunsElsewhere {
+                owner: "home-server".into(),
+            };
+            service.read_with(cx, |service, _| {
+                let is_copy = matches!(role, VaultRole::Editor { .. });
+                assert_eq!(service.poll_task.is_none(), is_copy, "{role:?}");
+                assert_eq!(service.state == elsewhere, is_copy, "{role:?}");
+            });
+            // The vault becomes a copy of another computer's.
+            become_editor(&vault, cx).await;
+            service.read_with(cx, |service, _| {
+                assert!(service.poll_task.is_none());
+                assert_eq!(service.state, elsewhere);
+            });
+        }
     }
 }

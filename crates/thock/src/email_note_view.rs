@@ -1219,6 +1219,33 @@ mod tests {
         }
 
         #[gpui::test]
+        async fn on_a_copy_a_reply_says_where_it_is_sent_from(cx: &mut TestAppContext) {
+            let mut setup = setup(cx).await;
+            open(&mut setup, "archives/inbox/farm.md").await;
+            let project = setup
+                .workspace
+                .read_with(&setup.cx, |workspace, _| workspace.project().clone());
+            let fs = project.read_with(&setup.cx, |project, _| project.fs().clone());
+            let state = Path::new("/vault").join(crate::vault_sync::STATE_FILE);
+            fs.create_dir(state.parent().unwrap()).await.unwrap();
+            fs.write(&state, crate::vault_role::tests::EDITOR_STATE.as_bytes())
+                .await
+                .unwrap();
+            setup
+                .cx
+                .update(|_, cx| crate::vault_role::attach(&project, cx));
+            setup.cx.run_until_parked();
+            setup.cx.simulate_keystrokes("r");
+            let view = reader(&setup).unwrap();
+            view.read_with(&setup.cx, |view, _| {
+                assert_eq!(
+                    view.reader.reply_notice,
+                    Some(ReplyNotice::NotHere("Runs on home-server".into()))
+                );
+            });
+        }
+
+        #[gpui::test]
         async fn without_gmail_a_reply_says_to_connect(cx: &mut TestAppContext) {
             let mut setup = setup(cx).await;
             open(&mut setup, "archives/inbox/farm.md").await;

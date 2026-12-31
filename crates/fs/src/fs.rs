@@ -134,6 +134,15 @@ pub trait Fs: Send + Sync {
     async fn atomic_write(&self, path: PathBuf, text: String) -> Result<()>;
     async fn save(&self, path: &Path, text: &Rope, line_ending: LineEnding) -> Result<()>;
     async fn write(&self, path: &Path, content: &[u8]) -> Result<()>;
+    /// Adds `content` to the end of the file at `path`, creating it if needed,
+    /// and returns once the storage device has it.
+    async fn append_durably(&self, path: &Path, content: &[u8]) -> Result<()>;
+    /// `atomic_write` that returns once the storage device has the file under
+    /// its name. A power cut leaves the old content or the new one, whole.
+    async fn atomic_write_durably(&self, path: PathBuf, text: String) -> Result<()>;
+    /// Returns once the storage device has what is at `path` now: the file and
+    /// its name, or that no file is there. Never creates anything.
+    async fn sync_to_disk(&self, path: &Path) -> Result<()>;
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf>;
     async fn is_file(&self, path: &Path) -> bool;
     async fn is_dir(&self, path: &Path) -> bool;
@@ -710,6 +719,55 @@ fn read_dir_entries(path: PathBuf) -> Result<impl Send + Iterator<Item = Result<
     }))
 }
 
+/// Has the storage device keep what is in `file`, as far as its volume can.
+#[cfg(not(target_os = "windows"))]
+fn sync_file(file: &std::fs::File) -> io::Result<()> {
+    let is_refused = |error: &io::Error| {
+        error.raw_os_error().is_some_and(|code| {
+            code == libc::EINVAL
+                || code == libc::ENOTTY
+                || code == libc::ENOTSUP
+                || code == libc::EOPNOTSUPP
+        })
+    };
+    let synced = file.sync_all();
+    // On a Mac this asks for F_FULLFSYNC, which network volumes can refuse
+    // though they can do a plain fsync.
+    #[cfg(target_os = "macos")]
+    let synced = match synced {
+        Err(error) if is_refused(&error) => rustix::fs::fsync(file).map_err(io::Error::from),
+        synced => synced,
+    };
+    match synced {
+        Err(error) if is_refused(&error) => Ok(()),
+        synced => synced,
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn sync_file(file: &std::fs::File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// Whether nothing is at a path, or can be: a folder on the way to it may be a
+/// file now.
+fn is_nothing_there(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
+/// Has the storage device keep the names in `folder`.
+#[cfg(not(target_os = "windows"))]
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    match std::fs::File::open(folder) {
+        Ok(folder) => sync_file(&folder),
+        Err(error) if is_nothing_there(&error) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 #[async_trait::async_trait]
 impl Fs for RealFs {
     async fn create_dir(&self, path: &Path) -> Result<()> {
@@ -1023,6 +1081,74 @@ impl Fs for RealFs {
         self.executor
             .spawn(async move {
                 std::fs::write(path, contents)?;
+                Ok(())
+            })
+            .await
+    }
+
+    async fn append_durably(&self, path: &Path, content: &[u8]) -> Result<()> {
+        if let Some(path) = path.parent() {
+            self.create_dir(path)
+                .await
+                .with_context(|| format!("Failed to create directory at {:?}", path))?;
+        }
+        let path = path.to_owned();
+        let content = content.to_owned();
+        self.executor
+            .spawn(async move {
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)?;
+                file.write_all(&content)?;
+                sync_file(&file)?;
+                Ok(())
+            })
+            .await
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    async fn atomic_write_durably(&self, path: PathBuf, data: String) -> Result<()> {
+        smol::unblock(move || {
+            let folder = path.parent().unwrap_or(paths::temp_dir());
+            let mut tmp_file = tempfile::NamedTempFile::new_in(folder)?;
+            tmp_file.write_all(data.as_bytes())?;
+            sync_file(tmp_file.as_file())?;
+            tmp_file.persist(&path)?;
+            sync_folder(folder)?;
+            anyhow::Ok(())
+        })
+        .await
+    }
+
+    #[cfg(target_os = "windows")]
+    async fn atomic_write_durably(&self, path: PathBuf, data: String) -> Result<()> {
+        self.atomic_write(path.clone(), data).await?;
+        self.sync_to_disk(&path).await
+    }
+
+    async fn sync_to_disk(&self, path: &Path) -> Result<()> {
+        let path = path.to_owned();
+        self.executor
+            .spawn(async move {
+                // Windows flushes only a file that is open for writing, which
+                // a folder can't be.
+                if cfg!(target_os = "windows") && path.is_dir() {
+                    return Ok(());
+                }
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(cfg!(target_os = "windows"))
+                    .open(&path);
+                match file {
+                    Ok(file) => sync_file(&file)?,
+                    Err(error) if is_nothing_there(&error) => {}
+                    Err(error) => return Err(error.into()),
+                }
+                #[cfg(not(target_os = "windows"))]
+                if let Some(folder) = path.parent() {
+                    sync_folder(folder)?;
+                }
                 Ok(())
             })
             .await
@@ -1418,6 +1544,9 @@ struct FakeFsState {
     job_event_subscribers: Arc<Mutex<Vec<JobEventSender>>>,
     trash: Mutex<SlotMap<TrashId, (TrashedEntry, FakeFsEntry)>>,
     remove_dir_errors: std::collections::HashMap<PathBuf, String>,
+    synced_paths: Vec<PathBuf>,
+    unsyncable_paths: std::collections::BTreeSet<PathBuf>,
+    ignores_case: bool,
 }
 
 /// The kernel's side of file watching, as far as the real watcher code above
@@ -1795,6 +1924,9 @@ impl FakeFs {
             job_event_subscribers: Arc::new(Mutex::new(Vec::new())),
             trash: Mutex::new(SlotMap::with_key()),
             remove_dir_errors: Default::default(),
+            synced_paths: Vec::new(),
+            unsyncable_paths: Default::default(),
+            ignores_case: false,
         }));
         let native_watcher = fs_watcher::OsWatcher::with_backend(
             fs_watcher::OsWatcherKind::Native,
@@ -2701,6 +2833,27 @@ impl FakeFs {
         self.state.lock().metadata_call_count
     }
 
+    /// What [`Fs::is_path_case_sensitive`] answers. Paths are told apart by
+    /// case either way.
+    pub fn set_case_sensitive(&self, is_case_sensitive: bool) {
+        self.state.lock().ignores_case = !is_case_sensitive;
+    }
+
+    /// Every path whose content the storage device was made to keep, in order.
+    pub fn synced_paths(&self) -> Vec<PathBuf> {
+        self.state.lock().synced_paths.clone()
+    }
+
+    /// Makes [`Fs::sync_to_disk`] fail for `path`, or work again.
+    pub fn set_syncable(&self, path: impl AsRef<Path>, is_syncable: bool) {
+        let path = path.as_ref().to_path_buf();
+        let mut state = self.state.lock();
+        match is_syncable {
+            true => state.unsyncable_paths.remove(&path),
+            false => state.unsyncable_paths.insert(path),
+        };
+    }
+
     /// How many write operations have been issued for a specific path.
     pub fn write_count_for_path(&self, path: impl AsRef<Path>) -> usize {
         let path = path.as_ref().to_path_buf();
@@ -3182,6 +3335,36 @@ impl Fs for FakeFs {
         Ok(())
     }
 
+    async fn append_durably(&self, path: &Path, content: &[u8]) -> Result<()> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        if let Some(path) = path.parent() {
+            self.create_dir(path).await?;
+        }
+        let mut new_content = self.read_file_sync(&path).unwrap_or_default();
+        new_content.extend_from_slice(content);
+        self.write_file_internal(&path, new_content, false)?;
+        self.state.lock().synced_paths.push(path);
+        Ok(())
+    }
+
+    async fn atomic_write_durably(&self, path: PathBuf, data: String) -> Result<()> {
+        self.atomic_write(path.clone(), data).await?;
+        self.sync_to_disk(&path).await
+    }
+
+    async fn sync_to_disk(&self, path: &Path) -> Result<()> {
+        self.simulate_random_delay().await;
+        let path = normalize_path(path);
+        let mut state = self.state.lock();
+        anyhow::ensure!(
+            !state.unsyncable_paths.contains(&path),
+            "can't flush {path:?}"
+        );
+        state.synced_paths.push(path);
+        Ok(())
+    }
+
     async fn canonicalize(&self, path: &Path) -> Result<PathBuf> {
         let path = normalize_path(path);
         self.simulate_random_delay().await;
@@ -3360,7 +3543,7 @@ impl Fs for FakeFs {
     }
 
     fn is_path_case_sensitive(&self, _path: &Path) -> bool {
-        true
+        !self.state.lock().ignores_case
     }
 
     fn requires_poll_watcher(&self, _path: &Path) -> bool {

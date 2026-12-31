@@ -56,7 +56,13 @@ Examples:
     `thock path-to-your-vault`
           Open your vault in Thock
     `thock -n path-to-file `
-          Open file/folder in a new window",
+          Open file/folder in a new window
+    `thock --headless path-to-your-vault`
+          Look after your vault without a window
+    `thock service install path-to-your-vault`
+          Have that started for you
+    `thock owner --help`
+          What you can ask it",
     after_help = "To read from stdin, append '-', e.g. 'ps axf | thock -'"
 )]
 struct Args {
@@ -290,6 +296,24 @@ fn main() {
     }
 }
 
+/// Lets the app take over this terminal, with its input, output and exit code.
+fn run_in_app(app: &Path, arguments: &[std::ffi::OsString]) -> Result<()> {
+    let mut command = std::process::Command::new(app);
+    command.args(arguments);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt as _;
+        Err(command.exec()).with_context(|| format!("starting {}", app.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let status = command
+            .status()
+            .with_context(|| format!("starting {}", app.display()))?;
+        std::process::exit(status.code().unwrap_or(1));
+    }
+}
+
 fn run() -> Result<()> {
     #[cfg(unix)]
     util::prevent_root_execution();
@@ -299,6 +323,12 @@ fn run() -> Result<()> {
     if let Ok(socket) = std::env::var("ZED_ASKPASS_SOCKET") {
         askpass::main_from_args(&socket, std::env::args().skip(1));
         return Ok(());
+    }
+
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if cli::is_app_command(&arguments) {
+        let app = Detect::detect(None).context("Bundle detection")?;
+        return run_in_app(&app.path(), &arguments);
     }
 
     let args = Args::parse();

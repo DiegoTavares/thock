@@ -58,6 +58,7 @@ use crate::inbox_suggest::{
 use crate::plus;
 use crate::tasks_google::GoogleTasksSource;
 use crate::vault::{VAULT_CONFIG_FILE, VAULT_MARKER_DIR, Vault, VaultStatus};
+use crate::vault_role;
 
 const BACKOFF_CEILING: Duration = Duration::from_secs(60 * 60);
 
@@ -66,6 +67,8 @@ const STATE_FILE: &str = "imported.jsonl";
 /// The ritual's watermark (V13 §4.4); the view reads it and never writes it.
 const LAST_TRIAGE_FILE: &str = "last-triage";
 const SUGGESTIONS_FILE: &str = "suggestions.jsonl";
+/// How soon state files that are being written are read again.
+const READ_AGAIN: Duration = Duration::from_millis(50);
 const DECISIONS_FILE: &str = "decisions.jsonl";
 /// The editable judgment both the ritual and the suggestion follow.
 pub(crate) const POLICY_PATH: &str = "routines/inbox/triage-policy.md";
@@ -126,6 +129,9 @@ pub fn init(cx: &mut App) {
         .detach();
 
         workspace.register_action(|workspace, _: &SyncInboxNow, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.sync_now(cx));
             }
@@ -141,6 +147,9 @@ pub fn init(cx: &mut App) {
             dispatch_triage(vault_root, window, cx);
         });
         workspace.register_action(|workspace, _: &RunInboxAutoArchive, _window, cx| {
+            if vault_role::says_not_here(workspace, cx) {
+                return;
+            }
             if let Some(service) = service_for_project(workspace.project(), cx) {
                 service.update(cx, |service, cx| service.run_auto_archive_now(cx));
             }
@@ -343,28 +352,81 @@ struct Suggestions {
     loading: Option<Task<()>>,
     /// By note hash: the answer and the policy hash it was asked under.
     cached: HashMap<String, (Suggestion, Option<String>)>,
-    /// The cache file's text, rewritten whole on each append so concurrent
-    /// answers can't drop each other's lines.
+    /// The cache file's text.
     cache_text: String,
     decisions_text: String,
     in_flight: HashMap<String, Task<()>>,
     failed: HashMap<String, SharedString>,
     paused: Option<SharedString>,
     session_cost: f64,
-    /// State files to write, in order; one writer drains the queue so a
-    /// later snapshot never loses to an earlier one.
-    write_queue: std::collections::VecDeque<(&'static str, String)>,
+    /// Changes of the state files, in order; one writer carries them out.
+    write_queue: std::collections::VecDeque<(&'static str, RecordEdit)>,
     writing: bool,
+    /// How many were ever queued.
+    edits: usize,
+    /// Latest-wins re-read of the state files after one changed on disk.
+    refreshing: Option<Task<()>>,
     /// Decisions made before the log finished loading; appended once it
-    /// has, so the file is never rewritten from a partial copy.
+    /// has.
     pending_decisions: Vec<DecisionRecord>,
+}
+
+/// A change of one state file. It is made to what the file holds when its turn
+/// comes, because another computer or window adds lines of its own.
+enum RecordEdit {
+    Append(String),
+    /// The last line equal to `old` becomes `new`.
+    Replace {
+        old: String,
+        new: String,
+    },
+}
+
+impl RecordEdit {
+    fn apply(&self, text: &mut String) {
+        match self {
+            Self::Append(line) => {
+                if !text.is_empty() && !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(line);
+                text.push('\n');
+            }
+            Self::Replace { old, new } => {
+                let mut lines: Vec<&str> = text.lines().collect();
+                if let Some(index) = lines.iter().rposition(|line| line == old)
+                    && let Some(line) = lines.get_mut(index)
+                {
+                    *line = new;
+                    *text = lines.join("\n") + "\n";
+                }
+            }
+        }
+    }
+}
+
+/// The three state files as they were read together.
+struct Records {
+    cache: String,
+    decisions: String,
+    auto_archive: String,
+}
+
+impl Records {
+    async fn read(fs: &Arc<dyn Fs>, vault: &Vault) -> Self {
+        let read = async |file| fs.load(&state_path(vault, file)).await.unwrap_or_default();
+        Self {
+            cache: read(SUGGESTIONS_FILE).await,
+            decisions: read(DECISIONS_FILE).await,
+            auto_archive: read(AUTO_ARCHIVE_FILE).await,
+        }
+    }
 }
 
 /// The morning run's side of the service (V57 §7), loaded with the cache.
 #[derive(Default)]
 struct AutoArchive {
-    /// `auto-archive.jsonl` as last written; the in-memory text is the
-    /// source of truth, like the cache's.
+    /// The text of `auto-archive.jsonl`.
     log_text: String,
     log: RunLog,
     /// A poll or a scan asked for the run; it starts once what it reads is
@@ -460,6 +522,13 @@ impl EventEmitter<InboxEvent> for InboxService {}
 impl InboxService {
     fn new(project: Entity<Project>, cx: &mut Context<Self>) -> Self {
         let project_subscription = cx.subscribe(&project, Self::handle_project_event);
+        vault_role::observe(&project, cx, |this, cx| {
+            // Another computer may have written the records meanwhile, and the
+            // jobs that start now go by them.
+            this.suggestions.loaded = false;
+            this.suggestions.loading = None;
+            this.reload(cx);
+        });
         // A grant arriving after the view opened (the keychain read is
         // asynchronous at startup) starts the requests.
         let entitlement_subscription =
@@ -626,6 +695,15 @@ impl InboxService {
                 {
                     self.load_policy(cx);
                 }
+                let records = [SUGGESTIONS_FILE, DECISIONS_FILE, AUTO_ARCHIVE_FILE];
+                let state_prefix = format!("{VAULT_MARKER_DIR}/{STATE_DIR}/");
+                if changes.iter().any(|(path, _, _)| {
+                    path.as_unix_str()
+                        .strip_prefix(&state_prefix)
+                        .is_some_and(|file| records.contains(&file))
+                }) {
+                    self.refresh_records(cx);
+                }
                 let archive_prefix = format!("{}/", thock_sync_core::INBOX_ARCHIVE_DIR);
                 if changes
                     .iter()
@@ -733,6 +811,22 @@ impl InboxService {
         // every decision the view records, grant or not, so they load as
         // soon as there is a vault to read them from.
         self.load_suggestion_state(cx);
+        if !vault_role::runs_here(&self.project, cx) {
+            // The next owner takes the run up from its record.
+            self.auto_archive.running = None;
+            self.auto_archive.asking.clear();
+        }
+        if let Some(config) = &config
+            && let Some(not_here) = vault_role::not_here(&self.project, cx)
+        {
+            // The view still reads what the owner captured.
+            let config = config.clone();
+            self.clear_sync(not_here.into());
+            self.config = Some(config);
+            self.refresh_items(cx);
+            cx.notify();
+            return;
+        }
         match config {
             None => self.clear_sync(SyncState::NoConfig),
             Some(config) if account.is_none() => {
@@ -1299,9 +1393,9 @@ impl InboxService {
             SuggestionRecord::new(hash, stem, &suggestion, &Utc::now().to_rfc3339(), policy);
         match serde_json::to_string(&record) {
             Ok(line) => {
-                self.suggestions.cache_text.push_str(&line);
-                self.suggestions.cache_text.push('\n');
-                self.persist(SUGGESTIONS_FILE, self.suggestions.cache_text.clone(), cx);
+                let edit = RecordEdit::Append(line);
+                edit.apply(&mut self.suggestions.cache_text);
+                self.persist(SUGGESTIONS_FILE, edit, cx);
             }
             Err(error) => log::warn!("Thock: couldn't record a suggestion: {error:#}"),
         }
@@ -1321,33 +1415,13 @@ impl InboxService {
         };
         let fs = self.project.read(cx).fs().clone();
         self.suggestions.loading = Some(cx.spawn(async move |this, cx| {
-            let cache_text = fs
-                .load(&state_path(&vault, SUGGESTIONS_FILE))
-                .await
-                .unwrap_or_default();
-            let decisions_text = fs
-                .load(&state_path(&vault, DECISIONS_FILE))
-                .await
-                .unwrap_or_default();
-            let auto_archive_text = fs
-                .load(&state_path(&vault, AUTO_ARCHIVE_FILE))
-                .await
-                .unwrap_or_default();
+            let Some(records) = Self::read_records(&this, &fs, &vault, cx).await else {
+                return;
+            };
             this.update(cx, |service, cx| {
-                // The newest record for a note wins, so a re-ask under a new
-                // policy replaces the stale answer.
-                let cached = cache_text
-                    .lines()
-                    .filter_map(|line| serde_json::from_str::<SuggestionRecord>(line).ok())
-                    .map(|record| (record.hash.clone(), (record.suggestion(), record.policy)))
-                    .collect();
-                service.suggestions.cached = cached;
-                service.suggestions.cache_text = cache_text;
-                service.suggestions.decisions_text = decisions_text;
                 service.suggestions.loaded = true;
                 service.suggestions.loading = None;
-                service.auto_archive.log = RunLog::parse(&auto_archive_text);
-                service.auto_archive.log_text = auto_archive_text;
+                service.take_records(records);
                 for record in std::mem::take(&mut service.suggestions.pending_decisions) {
                     service.record_decision(&record, cx);
                 }
@@ -1362,6 +1436,76 @@ impl InboxService {
         }));
     }
 
+    /// Reads the state files again after one changed on disk: on a computer
+    /// that shares the vault, others write them too.
+    fn refresh_records(&mut self, cx: &mut Context<Self>) {
+        if !self.suggestions.loaded {
+            return;
+        }
+        let Some(vault) = self.vault.clone() else {
+            return;
+        };
+        let fs = self.project.read(cx).fs().clone();
+        self.suggestions.refreshing = Some(cx.spawn(async move |this, cx| {
+            let Some(records) = Self::read_records(&this, &fs, &vault, cx).await else {
+                return;
+            };
+            this.update(cx, |service, cx| {
+                let is_known = service.suggestions.cache_text == records.cache
+                    && service.suggestions.decisions_text == records.decisions
+                    && service.auto_archive.log_text == records.auto_archive;
+                if is_known || !service.suggestions.loaded {
+                    return;
+                }
+                service.take_records(records);
+                service.refresh_group(cx);
+                cx.emit(InboxEvent::SuggestionsChanged);
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    /// The state files, once they hold every change made here.
+    async fn read_records(
+        this: &WeakEntity<Self>,
+        fs: &Arc<dyn Fs>,
+        vault: &Vault,
+        cx: &mut AsyncApp,
+    ) -> Option<Records> {
+        let edits = |cx: &mut AsyncApp| {
+            this.read_with(cx, |service, _| {
+                (!service.suggestions.writing).then_some(service.suggestions.edits)
+            })
+            .ok()
+        };
+        loop {
+            let before = edits(cx)?;
+            if before.is_some() {
+                let records = Records::read(fs, vault).await;
+                if edits(cx)? == before {
+                    return Some(records);
+                }
+            }
+            cx.background_executor().timer(READ_AGAIN).await;
+        }
+    }
+
+    fn take_records(&mut self, records: Records) {
+        // The newest record for a note wins, so a re-ask under a new policy
+        // replaces the stale answer.
+        self.suggestions.cached = records
+            .cache
+            .lines()
+            .filter_map(|line| serde_json::from_str::<SuggestionRecord>(line).ok())
+            .map(|record| (record.hash.clone(), (record.suggestion(), record.policy)))
+            .collect();
+        self.suggestions.cache_text = records.cache;
+        self.suggestions.decisions_text = records.decisions;
+        self.auto_archive.log = RunLog::parse(&records.auto_archive);
+        self.auto_archive.log_text = records.auto_archive;
+    }
+
     /// Appends a filing to `.thock/state/inbox/decisions.jsonl` (§7.6),
     /// after the writes landed.
     pub fn record_decision(&mut self, record: &DecisionRecord, cx: &mut Context<Self>) {
@@ -1373,9 +1517,9 @@ impl InboxService {
         let Ok(line) = serde_json::to_string(record) else {
             return;
         };
-        self.suggestions.decisions_text.push_str(&line);
-        self.suggestions.decisions_text.push('\n');
-        self.persist(DECISIONS_FILE, self.suggestions.decisions_text.clone(), cx);
+        let edit = RecordEdit::Append(line);
+        edit.apply(&mut self.suggestions.decisions_text);
+        self.persist(DECISIONS_FILE, edit, cx);
         if record.corrects.is_some() {
             self.refresh_group(cx);
         }
@@ -1413,39 +1557,35 @@ impl InboxService {
             pending.undone = true;
             return;
         }
-        let mut lines: Vec<String> = self
+        let target = self
             .suggestions
             .decisions_text
             .lines()
-            .map(str::to_string)
-            .collect();
-        let target = lines.iter().rposition(|line| {
-            serde_json::from_str::<DecisionRecord>(line).is_ok_and(|record| matches(&record))
-        });
-        let Some(index) = target else {
-            return;
-        };
-        let Ok(mut record) = serde_json::from_str::<DecisionRecord>(&lines[index]) else {
+            .rev()
+            .find_map(|line| {
+                let record = serde_json::from_str::<DecisionRecord>(line).ok()?;
+                matches(&record).then(|| (line.to_string(), record))
+            });
+        let Some((old, mut record)) = target else {
             return;
         };
         record.undone = true;
-        let Ok(line) = serde_json::to_string(&record) else {
+        let Ok(new) = serde_json::to_string(&record) else {
             return;
         };
-        lines[index] = line;
-        let mut text = lines.join("\n");
-        text.push('\n');
-        self.suggestions.decisions_text = text.clone();
-        self.persist(DECISIONS_FILE, text, cx);
+        let edit = RecordEdit::Replace { old, new };
+        edit.apply(&mut self.suggestions.decisions_text);
+        self.persist(DECISIONS_FILE, edit, cx);
     }
 
-    /// Writes a whole state file; the in-memory text is the source of truth
-    /// and writes land in the order they were queued.
-    fn persist(&mut self, file: &'static str, text: String, cx: &mut Context<Self>) {
+    /// Changes a state file on disk; changes land in the order they were
+    /// queued.
+    fn persist(&mut self, file: &'static str, edit: RecordEdit, cx: &mut Context<Self>) {
         let Some(vault) = self.vault.clone() else {
             return;
         };
-        self.suggestions.write_queue.push_back((file, text));
+        self.suggestions.edits += 1;
+        self.suggestions.write_queue.push_back((file, edit));
         if self.suggestions.writing {
             return;
         }
@@ -1457,12 +1597,12 @@ impl InboxService {
                     .update(cx, |service, _| service.suggestions.write_queue.pop_front())
                     .ok()
                     .flatten();
-                let Some((file, text)) = next else {
+                let Some((file, edit)) = next else {
                     this.update(cx, |service, _| service.suggestions.writing = false)
                         .ok();
                     return;
                 };
-                write_state(&fs, state_path(&vault, file), text)
+                edit_state(&fs, state_path(&vault, file), &edit)
                     .await
                     .with_context(|| format!("writing .thock/{STATE_DIR}/{file}"))
                     .log_err();
@@ -1578,7 +1718,7 @@ impl InboxService {
     /// so the first run looks only at what arrives after it was turned on.
     /// A vault that never turns it on never gets the file (G1).
     fn note_auto_archive_setting(&mut self, cx: &mut Context<Self>) {
-        if !self.suggestions.loaded {
+        if !self.suggestions.loaded || !vault_role::runs_here(&self.project, cx) {
             return;
         }
         let on = self.auto_archive_on();
@@ -1597,9 +1737,9 @@ impl InboxService {
     fn append_run_event(&mut self, event: RunEvent, cx: &mut Context<Self>) {
         match event.to_json_line() {
             Ok(line) => {
-                self.auto_archive.log_text.push_str(&line);
-                self.auto_archive.log_text.push('\n');
-                self.persist(AUTO_ARCHIVE_FILE, self.auto_archive.log_text.clone(), cx);
+                let edit = RecordEdit::Append(line);
+                edit.apply(&mut self.auto_archive.log_text);
+                self.persist(AUTO_ARCHIVE_FILE, edit, cx);
             }
             Err(error) => log::warn!("Thock: couldn't record the auto-archive run: {error:#}"),
         }
@@ -1617,7 +1757,10 @@ impl InboxService {
     /// Starts the run when one was asked for, everything it reads is in,
     /// and it is due (§7.3). Safe to call often.
     fn try_auto_archive(&mut self, cx: &mut Context<Self>) {
-        if !self.auto_archive.triggered || self.auto_archive.running.is_some() {
+        if !self.auto_archive.triggered
+            || self.auto_archive.running.is_some()
+            || !vault_role::runs_here(&self.project, cx)
+        {
             return;
         }
         let Some(vault) = self.vault.clone() else {
@@ -2124,6 +2267,16 @@ async fn write_state(fs: &Arc<dyn Fs>, path: PathBuf, contents: String) -> Resul
         fs.create_dir(parent).await?;
     }
     fs.atomic_write(path, contents).await
+}
+
+async fn edit_state(fs: &Arc<dyn Fs>, path: PathBuf, edit: &RecordEdit) -> Result<()> {
+    let mut text = if fs.is_file(&path).await {
+        fs.load(&path).await?
+    } else {
+        String::new()
+    };
+    edit.apply(&mut text);
+    write_state(fs, path, text).await
 }
 
 /// One decision request (§7.3): a 429 or 5xx retries with backoff, a 402
@@ -3625,5 +3778,180 @@ mod tests {
                 .unwrap_or_default()
                 .is_empty()
         );
+    }
+
+    /// The files travel between computers, so a line that arrived while Thock
+    /// was open must outlive what this one writes.
+    #[gpui::test]
+    async fn records_of_another_computer_are_kept(cx: &mut TestAppContext) {
+        let (fs, service) = service_with_notes(cx, 1).await;
+        let path = Path::new("/vault/.thock/state/inbox/decisions.jsonl");
+        let decision = |stem: &str| DecisionRecord {
+            stem: stem.to_string(),
+            suggested: None,
+            confidence: None,
+            chosen: "today".to_string(),
+            via: "t".to_string(),
+            at: "2026-10-10T09:00:00Z".to_string(),
+            undone: false,
+            run: None,
+            corrects: None,
+        };
+        let line = |stem: &str| serde_json::to_string(&decision(stem)).unwrap();
+        service.update(cx, |service, cx| {
+            service.record_decision(&decision("here"), cx)
+        });
+        cx.run_until_parked();
+        let arrived = format!("{}\n{}\n", line("here"), line("elsewhere"));
+        fs.write(path, arrived.as_bytes()).await.unwrap();
+        // Also before anything here has noticed the file.
+        service.update(cx, |service, cx| {
+            service.record_decision(&decision("here-again"), cx);
+        });
+        cx.run_until_parked();
+        let text = fs.load(path).await.unwrap();
+        assert_eq!(text, format!("{arrived}{}\n", line("here-again")));
+
+        // What arrived can be undone, and undoing drops nothing.
+        let more = format!("{text}{}\n", line("elsewhere-again"));
+        fs.write(path, more.as_bytes()).await.unwrap();
+        cx.run_until_parked();
+        service.update(cx, |service, cx| {
+            service.mark_decision_undone("elsewhere-again", "2026-10-10T09:00:00Z", cx);
+        });
+        cx.run_until_parked();
+        let after = fs.load(path).await.unwrap();
+        assert_eq!(after.lines().count(), 4, "{after}");
+        let last: DecisionRecord = serde_json::from_str(after.lines().last().unwrap()).unwrap();
+        assert!(last.undone && last.stem == "elsewhere-again");
+        assert!(after.starts_with(&text));
+    }
+
+    /// The former owner's run of today counts for the new one, whose Thock was
+    /// open while it was made.
+    #[gpui::test]
+    async fn a_new_owner_goes_by_the_records_it_was_given(cx: &mut TestAppContext) {
+        use crate::vault_role::tests::{editor, vault_as};
+        let log = ".thock/state/inbox/auto-archive.jsonl";
+        let enabled = "{\"event\":\"enabled\",\"at\":\"2026-01-01T00:00:00Z\"}\n";
+        let files = [
+            (
+                ".thock/config.toml",
+                "schema = 1\n[inbox]\nauto_archive = true\n",
+            ),
+            ("inbox/call-ana.md", "# Call Ana\n"),
+            ("routines/inbox/triage-policy.md", STAMPED_POLICY),
+        ];
+        let vault = vault_as(&editor(), &files, cx).await;
+        cx.update(|cx| plus::set_current_entitlement(Some(entitlement(false)), cx));
+        let service = cx.new(|cx| InboxService::new(vault.project.clone(), cx));
+        cx.run_until_parked();
+        let at = Utc::now();
+        let run = run_id(at);
+        let started = RunEvent::Started {
+            run: run.clone(),
+            at,
+            watermark: at,
+            policy: "p".to_string(),
+            threshold: 0.9,
+            candidates: 0,
+        };
+        let finished = RunEvent::Finished {
+            run,
+            at,
+            archived: 0,
+            skipped: 0,
+            stopped: None,
+        };
+        let text = format!(
+            "{enabled}{}\n{}\n",
+            started.to_json_line().unwrap(),
+            finished.to_json_line().unwrap()
+        );
+        let path = vault.root.join(log);
+        vault.fs.create_dir(path.parent().unwrap()).await.unwrap();
+        // The events haven't reached this Thock when it becomes the owner.
+        vault.fs.pause_events();
+        vault.fs.write(&path, text.as_bytes()).await.unwrap();
+        let state = vault.root.join(crate::vault_sync::STATE_FILE);
+        vault
+            .fs
+            .write(&state, br#"{"role":"owner"}"#)
+            .await
+            .unwrap();
+        cx.update(|cx| vault_role::reload(&vault.project, cx)).await;
+        cx.run_until_parked();
+        service.update(cx, |service, cx| {
+            assert!(vault_role::runs_here(&service.project, cx));
+            service.auto_archive.triggered = true;
+            service.try_auto_archive(cx);
+            assert!(service.auto_archive.running.is_none());
+        });
+        assert_eq!(vault.fs.load(&path).await.unwrap(), text);
+    }
+
+    /// Auto-archive also works on Gmail's captures, without an `inbox.toml`.
+    #[gpui::test]
+    async fn a_run_stops_when_the_vault_moves_away(cx: &mut TestAppContext) {
+        use crate::vault_role::VaultRole;
+        use crate::vault_role::tests::{become_editor, vault_as};
+        let files = [(".thock/config.toml", "schema = 1\n")];
+        let vault = vault_as(&VaultRole::Solo, &files, cx).await;
+        let service = cx.new(|cx| InboxService::new(vault.project.clone(), cx));
+        cx.run_until_parked();
+        service.update(cx, |service, cx| {
+            service.auto_archive.running = Some(cx.background_spawn(futures::future::pending()));
+        });
+        become_editor(&vault, cx).await;
+        service.read_with(cx, |service, _| {
+            assert!(service.auto_archive.running.is_none())
+        });
+    }
+
+    #[gpui::test]
+    async fn only_the_owner_captures_and_archives(cx: &mut TestAppContext) {
+        use crate::vault_role::VaultRole;
+        use crate::vault_role::tests::{all_roles, become_editor, vault_as};
+        let files = [
+            (
+                ".thock/config.toml",
+                "schema = 1\n[inbox]\nauto_archive = true\n",
+            ),
+            (
+                ".thock/google.toml",
+                "account = \"me@example.com\"\n[google]\nclient_id = \"test\"\n",
+            ),
+            (".thock/inbox.toml", "schema = 1\n"),
+            ("inbox/call-ana.md", "# Call Ana\n"),
+        ];
+        for role in all_roles() {
+            let vault = vault_as(&role, &files, cx).await;
+            let service = cx.new(|cx| InboxService::new(vault.project.clone(), cx));
+            cx.run_until_parked();
+            let elsewhere = SyncState::RunsElsewhere {
+                owner: "home-server".into(),
+            };
+            service.read_with(cx, |service, _| {
+                let is_copy = matches!(role, VaultRole::Editor { .. });
+                assert_eq!(service.poll_task.is_none(), is_copy, "{role:?}");
+                assert_eq!(service.state == elsewhere, is_copy, "{role:?}");
+            });
+            // The items are shown either way; only the owner keeps the record
+            // of the archive runs.
+            service.read_with(cx, |service, _| assert_eq!(service.queue_depth(), 1));
+            service.update(cx, |service, cx| service.run_auto_archive_now(cx));
+            cx.run_until_parked();
+            let record = vault.root.join(".thock/state/inbox/auto-archive.jsonl");
+            assert_eq!(
+                vault.fs.is_file(&record).await,
+                !matches!(role, VaultRole::Editor { .. })
+            );
+            // The vault becomes a copy of another computer's.
+            become_editor(&vault, cx).await;
+            service.read_with(cx, |service, _| {
+                assert!(service.poll_task.is_none());
+                assert_eq!(service.state, elsewhere);
+            });
+        }
     }
 }

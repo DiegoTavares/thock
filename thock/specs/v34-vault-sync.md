@@ -105,6 +105,8 @@ As with every other Thock sync (V13, V15, V31): what is on the desk's disk is th
 can be wiped and rebuilt from the desk. The phone can be wiped and rebuilt from the server. The
 desk is never rebuilt from either without the user asking (a *restore* is a later V33 tier).
 
+With more than one computer, "the desk" here is the vault's **owner**: `v65-vault-owner.md`.
+
 ## 5. Architecture
 
 ```
@@ -477,6 +479,8 @@ the first iteration that touches the area decides it and records the decision he
 10. **A third device** — a second desk would need the desk role to become *any device that
     uploads snapshots*, with `expected_version` conflicts resolved by the three-way merge of #1
     rather than refused. Not planned; recorded so #1 is chosen with it in mind.
+    V65 (`v65-vault-owner.md`) adds a second computer another way: it edits a copy, and one owner
+    keeps the desk role.
 
 ## 17. Delivery
 

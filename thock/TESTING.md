@@ -84,6 +84,35 @@ two parts that each passed their own tests. Prefer the test that crosses the sea
   shipped assets fails on every legitimate change; read the expected value from the manifest.
 - In GPUI tests use the executor's timers, never `smol::Timer`.
 
+## By hand: more than one computer
+
+The suites run both ends of V65 (`handover::`, `editor_sync::`, `owner_sync::`), but on one machine
+with a stand-in Plus server. Before a release that touches them, run spec `v65-vault-owner.md` §11
+between two real computers, ideally a Mac and a Linux one, with a test vault and a paired phone:
+
+- [ ] **A move to a new computer.** *Receive a vault* into an empty folder there, *Move vault to*
+  here with its link. While it runs, save a note here and send a capture from the phone. Both end
+  up on the new owner, and the phone's next note arrives there.
+- [ ] **The former owner.** It shows as a computer that edits a copy, its keychain has no vault key,
+  Plus credential or sign-in for the vault, and its Thock Agent still answers.
+- [ ] **The history.** When the status no longer says that earlier history is on its way, the new
+  owner can go back to a day before the move.
+- [ ] **A cut.** Move again and take one computer off the network, or quit it, half-way. After both
+  are back there is one owner and nothing is missing.
+- [ ] **A third computer** that was off during the move finds the new owner by itself.
+- [ ] **Back again** with the same action, and once with `thock owner move-to` to a computer that
+  runs `thock --headless --receive <empty folder>`.
+- [ ] **The agents.** The old address no longer serves them; after `thock-bridge pair` with the new
+  owner they work. An agent paired there as *an agent on this computer* can read a health note,
+  and one on another computer can't.
+- [ ] **A lost owner.** *Keep as own vault* on a copy, with the owner off, gives a vault that follows
+  nobody.
+- [ ] **A service.** After `thock service install` on the owner, restart that machine and log in
+  nowhere. From another computer `thock owner status` there (over SSH) says it is running, and a
+  note saved on an editing computer arrives.
+- [ ] **Timing.** On the home network a saved note shows on the other computer in about a second,
+  and an edit made a week ago on a computer that was off arrives when it is back.
+
 ## CI
 
 `.github/workflows/ci.yml` — a `Plan` job maps the pull request's files to suites; each suite is a

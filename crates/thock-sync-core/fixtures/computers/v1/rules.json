@@ -1,0 +1,1138 @@
+[
+  {
+    "name": "the owner already has this text",
+    "rule": "1",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nlaptop\n"
+    },
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "noop",
+    "outcome": "noop",
+    "after": {
+      "note.md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "both computers made the same new note",
+    "rule": "1",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nlaptop\n"
+    },
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": null,
+      "content": "base\nlaptop\n"
+    },
+    "decision": "noop",
+    "outcome": "noop",
+    "after": {
+      "note.md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "applied before, and the phone has added a line since",
+    "rule": "2",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nlaptop\n- phone\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-2",
+          "base": "base\n",
+          "content": "base\nlaptop\n",
+          "outcome": "applied"
+        }
+      },
+      {
+        "small_write": {
+          "before": "base\nlaptop\n",
+          "after": "base\nlaptop\n- phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "noop",
+    "outcome": "applied",
+    "after": {
+      "note.md": "base\nlaptop\n- phone\n"
+    }
+  },
+  {
+    "name": "an older copy of a note the phone has added to",
+    "rule": "2",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nlaptop\n- phone\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "base\nlaptop\n",
+          "after": "base\nlaptop\n- phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": null,
+      "content": "base\nlaptop\n"
+    },
+    "decision": "noop",
+    "outcome": "noop",
+    "after": {
+      "note.md": "base\nlaptop\n- phone\n"
+    }
+  },
+  {
+    "name": "a line dangling from a crash does not break the chain",
+    "rule": "2",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nlaptop\n- phone\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "base\nlaptop\n",
+          "after": "base\nlaptop\n- lost\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---lost",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- lost"
+            ]
+          }
+        }
+      },
+      {
+        "small_write": {
+          "before": "base\nlaptop\n",
+          "after": "base\nlaptop\n- phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\nlaptop\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "noop",
+    "outcome": "noop",
+    "after": {
+      "note.md": "base\nlaptop\n- phone\n"
+    }
+  },
+  {
+    "name": "kept as a second version before, and its answer was lost",
+    "rule": "3",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-2",
+          "base": "base\n",
+          "content": "base\nlaptop\n",
+          "outcome": "kept_both",
+          "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md"
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "noop",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "text the sender did not edit is in a second version already",
+    "rule": "3",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-1",
+          "base": "base\n",
+          "content": "base\nlaptop\n",
+          "outcome": "kept_both",
+          "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md"
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\nlaptop\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "noop",
+    "outcome": "noop",
+    "after": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "the owner has what the sender started from",
+    "rule": "4",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\n"
+    },
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "apply",
+    "outcome": "applied",
+    "after": {
+      "note.md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "a new note",
+    "rule": "4",
+    "path": "note.md",
+    "files": {},
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": null,
+      "content": "base\nlaptop\n"
+    },
+    "decision": "apply",
+    "outcome": "applied",
+    "after": {
+      "note.md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "an empty note",
+    "rule": "4",
+    "path": "note.md",
+    "files": {},
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": null,
+      "content": ""
+    },
+    "decision": "apply",
+    "outcome": "applied",
+    "after": {
+      "note.md": ""
+    }
+  },
+  {
+    "name": "the sender took the phone's line out again",
+    "rule": "4",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\n- phone\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "base\n",
+          "after": "base\n- phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\n- phone\n",
+      "content": "base\n"
+    },
+    "decision": "apply",
+    "outcome": "applied",
+    "after": {
+      "note.md": "base\n"
+    }
+  },
+  {
+    "name": "a second version's text is copied into the note",
+    "rule": "4",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-1",
+          "base": "base\n",
+          "content": "base\nlaptop\n",
+          "outcome": "kept_both",
+          "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md"
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\nby hand\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "apply",
+    "outcome": "applied",
+    "after": {
+      "note.md": "base\nlaptop\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "the sender goes on typing after a collision",
+    "rule": "5",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-1",
+          "base": "base\n",
+          "content": "base\nlaptop\n",
+          "outcome": "kept_both",
+          "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md"
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\nlaptop\n",
+      "content": "base\nlaptop\nmore\n"
+    },
+    "decision": "update_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\nmore\n"
+    }
+  },
+  {
+    "name": "the same after the owner deleted the note",
+    "rule": "5",
+    "path": "note.md",
+    "files": {
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-1",
+          "base": "base\n",
+          "content": "base\nlaptop\n",
+          "outcome": "kept_both",
+          "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md"
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\nlaptop\n",
+      "content": "base\nlaptop\nmore\n"
+    },
+    "decision": "update_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\nmore\n"
+    }
+  },
+  {
+    "name": "the note was deleted on the owner meanwhile",
+    "rule": "6",
+    "path": "note.md",
+    "files": {},
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "create",
+    "outcome": "created",
+    "after": {
+      "note.md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "the phone added a line since the base",
+    "rule": "7",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\n- phone\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "base\n",
+          "after": "base\n- phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "replay",
+    "outcome": "applied",
+    "after": {
+      "note.md": "base\nlaptop\n- phone\n"
+    }
+  },
+  {
+    "name": "two lines, with one dangling from a crash between them",
+    "rule": "7",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\n- one\n- two\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "base\n",
+          "after": "base\n- one\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---one",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- one"
+            ]
+          }
+        }
+      },
+      {
+        "small_write": {
+          "before": "base\n- one\n",
+          "after": "base\n- one\n- lost\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---lost",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- lost"
+            ]
+          }
+        }
+      },
+      {
+        "small_write": {
+          "before": "base\n- one\n",
+          "after": "base\n- one\n- two\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---two",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- two"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "replay",
+    "outcome": "applied",
+    "after": {
+      "note.md": "base\nlaptop\n- one\n- two\n"
+    }
+  },
+  {
+    "name": "a new note on both sides, the owner's from the phone",
+    "rule": "7",
+    "path": "note.md",
+    "files": {
+      "note.md": "- phone\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": null,
+          "after": "- phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": null,
+      "content": "laptop\n"
+    },
+    "decision": "replay",
+    "outcome": "applied",
+    "after": {
+      "note.md": "laptop\n- phone\n"
+    }
+  },
+  {
+    "name": "the sender took one phone line out and another came since",
+    "rule": "7",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\n- one\n- two\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "base\n",
+          "after": "base\n- one\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---one",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- one"
+            ]
+          }
+        }
+      },
+      {
+        "small_write": {
+          "before": "base\n- one\n",
+          "after": "base\n- one\n- two\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---two",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- two"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\n- one\n",
+      "content": "base\n"
+    },
+    "decision": "replay",
+    "outcome": "applied",
+    "after": {
+      "note.md": "base\n- two\n"
+    }
+  },
+  {
+    "name": "two edits of a section with the same first line",
+    "rule": "7",
+    "path": "note.md",
+    "files": {
+      "note.md": "## Notes\n- one\n- by the phone\n\n- one <!--thock:also-->\n- by the desk\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "## Notes\n- one\n- old\n",
+          "after": "## Notes\n- one\n- by the phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "replace_section",
+            "heading": {
+              "text": "Notes",
+              "level": 2
+            },
+            "base_hash": "e364b73d19225186",
+            "lines": [
+              "- one",
+              "- by the phone"
+            ]
+          }
+        }
+      },
+      {
+        "small_write": {
+          "before": "## Notes\n- one\n- by the phone\n",
+          "after": "## Notes\n- one\n- by the phone\n\n- one <!--thock:also-->\n- by the desk\n",
+          "write": {
+            "v": 1,
+            "client_id": "desk",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "replace_section",
+            "heading": {
+              "text": "Notes",
+              "level": 2
+            },
+            "base_hash": "e364b73d19225186",
+            "lines": [
+              "- one",
+              "- by the desk"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "## Notes\n- one\n- old\n",
+      "content": "## Notes\n- one\n- old\n- by the laptop\n"
+    },
+    "decision": "replay",
+    "outcome": "applied",
+    "after": {
+      "note.md": "## Notes\n- one\n- old\n- by the laptop\n\n- one <!--thock:also-->\n- by the phone\n\n- one <!--thock:also-->\n- by the desk\n"
+    }
+  },
+  {
+    "name": "an older marked copy with the same first line is not the phone's edit",
+    "rule": "7",
+    "path": "note.md",
+    "files": {
+      "note.md": "## Notes\n- one\n- by the phone\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "## Notes\n- one\n- old\n",
+          "after": "## Notes\n- one\n- by the phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "replace_section",
+            "heading": {
+              "text": "Notes",
+              "level": 2
+            },
+            "base_hash": "e364b73d19225186",
+            "lines": [
+              "- one",
+              "- by the phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "## Notes\n- one\n- old\n",
+      "content": "## Notes\n- one\n- old\n- by the laptop\n\n- one <!--thock:also-->\n- from long ago\n"
+    },
+    "decision": "replay",
+    "outcome": "applied",
+    "after": {
+      "note.md": "## Notes\n- one\n- old\n- by the laptop\n\n- one <!--thock:also-->\n- from long ago\n\n- one <!--thock:also-->\n- by the phone\n"
+    }
+  },
+  {
+    "name": "both sides changed the note",
+    "rule": "8",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n"
+    },
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "new_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "different new notes with one name",
+    "rule": "8",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n"
+    },
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": null,
+      "content": "base\nlaptop\n"
+    },
+    "decision": "new_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "an edit by hand breaks the chain",
+    "rule": "8",
+    "path": "note.md",
+    "files": {
+      "note.md": "changed\n- phone\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "base\n",
+          "after": "base\n- phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "new_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "changed\n- phone\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "small writes to another note prove nothing",
+    "rule": "8",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "path": "other.md",
+          "before": "base\n",
+          "after": "base\nby hand\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone-by-hand",
+            "path": "other.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "by hand"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "new_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "content that is not text can't take small writes",
+    "rule": "8",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\n- phone\n"
+    },
+    "log": [
+      {
+        "small_write": {
+          "before": "base\n",
+          "after": "base\n- phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n",
+      "not_text": true
+    },
+    "decision": "new_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "base\n- phone\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "the second version was edited on the owner",
+    "rule": "8",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\nby hand\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-1",
+          "base": "base\n",
+          "content": "base\nlaptop\n",
+          "outcome": "kept_both",
+          "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md"
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\nlaptop\n",
+      "content": "base\nlaptop\nmore\n"
+    },
+    "decision": "new_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05 2).md",
+    "after": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05 2).md": "base\nlaptop\nmore\n"
+    }
+  },
+  {
+    "name": "the recorded second version was deleted",
+    "rule": "8",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-1",
+          "base": "base\n",
+          "content": "base\nlaptop\n",
+          "outcome": "kept_both",
+          "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md"
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\nlaptop\n",
+      "content": "base\nlaptop\nmore\n"
+    },
+    "decision": "new_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\nmore\n"
+    }
+  },
+  {
+    "name": "an unrecorded file with the name holds the same text",
+    "rule": "8",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "new_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "a second version's text over a note that changed too",
+    "rule": "8",
+    "path": "note.md",
+    "files": {
+      "note.md": "other\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-1",
+          "base": "base\n",
+          "content": "base\nlaptop\n",
+          "outcome": "kept_both",
+          "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md"
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "base\nby hand\n",
+      "content": "base\nlaptop\n"
+    },
+    "decision": "new_second_version",
+    "outcome": "kept_both",
+    "second_version": "note (second version, work-laptop, 2026-12-30 14.05).md",
+    "after": {
+      "note.md": "other\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    }
+  },
+  {
+    "name": "the note is what the sender deleted",
+    "rule": "delete-applied",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\n"
+    },
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": null
+    },
+    "decision": "remove",
+    "outcome": "applied",
+    "after": {}
+  },
+  {
+    "name": "the note is gone already",
+    "rule": "delete-missing",
+    "path": "note.md",
+    "files": {},
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": null
+    },
+    "decision": "noop",
+    "outcome": "noop",
+    "after": {}
+  },
+  {
+    "name": "the note changed on the owner meanwhile",
+    "rule": "delete-changed",
+    "path": "note.md",
+    "files": {
+      "note.md": "base\nby hand\n"
+    },
+    "log": [],
+    "change": {
+      "id": "change-2",
+      "base": "base\n",
+      "content": null
+    },
+    "decision": "keep",
+    "outcome": "noop",
+    "after": {
+      "note.md": "base\nby hand\n"
+    }
+  },
+  {
+    "name": "deleted before, and the phone made it again",
+    "rule": "delete-changed",
+    "path": "note.md",
+    "files": {
+      "note.md": "- phone\n"
+    },
+    "log": [
+      {
+        "computer_change": {
+          "id": "change-2",
+          "base": "- phone\n",
+          "content": null,
+          "outcome": "applied"
+        }
+      },
+      {
+        "small_write": {
+          "before": null,
+          "after": "- phone\n",
+          "write": {
+            "v": 1,
+            "client_id": "phone---phone",
+            "path": "note.md",
+            "made_at": "2026-12-30T13:00:00Z",
+            "device_id": "phone",
+            "kind": "append",
+            "heading": null,
+            "lines": [
+              "- phone"
+            ]
+          }
+        }
+      }
+    ],
+    "change": {
+      "id": "change-2",
+      "base": "- phone\n",
+      "content": null
+    },
+    "decision": "keep",
+    "outcome": "noop",
+    "after": {
+      "note.md": "- phone\n"
+    }
+  }
+]

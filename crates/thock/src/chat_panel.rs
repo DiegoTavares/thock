@@ -27,10 +27,10 @@ use editor::{
     scroll::Autoscroll,
 };
 use gpui::{
-    Action, AnyWindowHandle, App, Bounds, Context, Entity, EntityId, FocusHandle, Focusable,
-    FontFeatures, FontWeight, HighlightStyle, KeyContext, Pixels, ScrollHandle, SharedString,
-    Subscription, Task, TextStyleRefinement, UnderlineStyle, WeakEntity, Window, actions, div,
-    point, px, relative, size,
+    Action, AnyWindowHandle, App, AsyncApp, Bounds, Context, Entity, EntityId, FocusHandle,
+    Focusable, FontFeatures, FontWeight, HighlightStyle, KeyContext, Pixels, ScrollHandle,
+    SharedString, Subscription, Task, TextStyleRefinement, UnderlineStyle, WeakEntity, Window,
+    actions, div, point, px, relative, size,
 };
 use language::language_settings::SoftWrap;
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
@@ -54,11 +54,15 @@ use workspace::{OpenOptions, OpenVisible, ThreadRoom, Workspace};
 
 use crate::ThockSettings;
 use crate::agent::{self, ConnectionMode, ModelTier};
+use crate::agent_credential::{self, AgentCredentialEpoch};
 use crate::agent_panel::{AgentPanel, ConnectionEpoch, LaunchRequest, RunSkill};
+use crate::computer_link::Secret;
+use crate::computer_service::agent_access;
 use crate::hosted_agent;
 use crate::nudges::{self, Ledger, Moment, NudgeOffer, VaultSnapshot};
 use crate::plus::{self, Entitlement, PlusError};
 use crate::vault::{Vault, VaultStatus};
+use crate::{computer_service, vault_role};
 
 const CHAT_PANEL_KEY: &str = "ThockChatPanel";
 
@@ -470,13 +474,34 @@ enum PlusConnection {
     Loading,
     Disconnected,
     Connected {
-        credential: String,
+        credential: Credential,
         entitlement: Entitlement,
         /// The "running low" toast fires once per crossing, not per poll.
         warned_low: bool,
     },
     /// The backend turned this credential off; the message is its sentence.
     Revoked(SharedString),
+}
+
+/// What the entitlement is read with.
+#[derive(Clone)]
+enum Credential {
+    Plus(String),
+    /// An editing computer's, which is good for the Thock Agent only (V65
+    /// §7.8).
+    Agent {
+        secret: Secret,
+        vault_id: String,
+    },
+}
+
+impl Credential {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Plus(credential) => credential,
+            Self::Agent { secret, .. } => secret.as_str(),
+        }
+    }
 }
 
 struct ChatSession {
@@ -1325,6 +1350,15 @@ pub struct ChatPanel {
     hovered_entry: Option<usize>,
     vault_status: VaultStatus,
     connection: PlusConnection,
+    /// Dropped when the connection is read again, so that an old answer can't
+    /// replace a newer one.
+    connection_load: Option<Task<()>>,
+    /// The owner's name when the vault is a copy, whose Thock Plus is the
+    /// owner's. `None` until that is known.
+    copied_from: Option<Option<SharedString>>,
+    /// An agent credential is kept here, whether or not the server could be
+    /// asked with it.
+    has_agent_credential: bool,
     /// The explicit `[agent] mode` choice, if any.
     mode: Option<ConnectionMode>,
     view: PanelView,
@@ -1479,6 +1513,9 @@ impl ChatPanel {
                 hovered_entry: None,
                 vault_status: VaultStatus::NotAVault,
                 connection: PlusConnection::Loading,
+                connection_load: None,
+                copied_from: None,
+                has_agent_credential: false,
                 mode: None,
                 view: PanelView::Chat,
                 session: None,
@@ -1512,10 +1549,17 @@ impl ChatPanel {
                     workspace_subscription,
                     focus_out,
                     activation,
+                    cx.observe_global::<AgentCredentialEpoch>(Self::load_connection),
                 ],
             };
             this.refresh_vault_status(cx);
             this.load_connection(cx);
+            let observed = this.project.clone();
+            vault_role::observe(&observed, cx, |this, cx| {
+                if this.copied_from != vault_role::copied_from(&this.project, cx) {
+                    this.load_connection(cx);
+                }
+            });
             // The workspace is still leased by the observer constructing this
             // view; look at its active note once that lease is returned.
             let chat = cx.weak_entity();
@@ -2170,21 +2214,37 @@ impl ChatPanel {
     /// Reads the keychain and the mode setting, then the entitlement when a
     /// credential exists. Runs at construction and after every change.
     fn load_connection(&mut self, cx: &mut Context<Self>) {
+        let was_copy = self.vault_owner().is_some();
+        self.copied_from = vault_role::copied_from(&self.project, cx);
+        let is_copy = self.copied_from.as_ref().map(Option::is_some);
+        if is_copy != Some(was_copy) {
+            // What was connected was another part's.
+            self.connection = PlusConnection::Loading;
+        }
         let mode = cx.background_spawn(async move { agent::load_global_connection_mode() });
         let http = cx.http_client();
-        cx.spawn(async move |this, cx| {
+        let load = cx.spawn(async move |this, cx| {
             let mode = mode.await;
             this.update(cx, |this, _| this.mode = mode)?;
-            let credential = match plus::read_credential(cx).await {
+            // Which credential to read isn't known before that. This runs again
+            // when it is.
+            let Some(is_copy) = is_copy else {
+                return Ok(());
+            };
+            let credential = match Self::read_credential(&this, is_copy, cx).await {
                 Ok(credential) => credential,
                 Err(error) => {
                     log::error!("Thock: couldn't read the Thock Plus credential: {error:#}");
                     None
                 }
             };
+            this.update(cx, |this, _| {
+                this.has_agent_credential = matches!(credential, Some(Credential::Agent { .. }))
+            })?;
             let Some(credential) = credential else {
                 return this.update(cx, |this, cx| {
                     this.connection = PlusConnection::Disconnected;
+                    this.publish_entitlement(cx);
                     this.continue_pending_launch(cx);
                     cx.notify();
                 });
@@ -2192,13 +2252,52 @@ impl ChatPanel {
             let base_url = cx
                 .background_spawn(async move { plus::backend_url() })
                 .await;
-            let fetched = plus::fetch_entitlement(&http, &base_url, &credential).await;
+            let fetched = plus::fetch_entitlement(&http, &base_url, credential.as_str()).await;
             this.update(cx, |this, cx| {
                 this.apply_entitlement_result(credential, fetched, cx);
                 this.continue_pending_launch(cx);
             })
-        })
-        .detach_and_log_err(cx);
+        });
+        self.connection_load = Some(cx.spawn(async move |_, _| {
+            load.await.log_err();
+        }));
+    }
+
+    /// What this computer reads the entitlement with. A copy never touches the
+    /// Thock Plus credential, which is the owner's. A vault that was a copy and
+    /// is this computer's own now keeps what it was allowed.
+    async fn read_credential(
+        this: &WeakEntity<Self>,
+        is_copy: bool,
+        cx: &mut AsyncApp,
+    ) -> Result<Option<Credential>> {
+        if !is_copy {
+            if let Some(credential) = plus::read_credential(cx).await? {
+                return Ok(Some(Credential::Plus(credential)));
+            }
+            if !cx.update(|cx| computer_service::is_switched_on(cx)) {
+                return Ok(None);
+            }
+        }
+        let (fs, root) = this.read_with(cx, |this, cx| {
+            let project = this.project.read(cx);
+            let root = project.visible_worktrees(cx).next();
+            let root = root.map(|worktree| worktree.read(cx).abs_path().to_path_buf());
+            (project.fs().clone(), root)
+        })?;
+        let Some(root) = root else {
+            return Ok(None);
+        };
+        let Some(vault_id) = agent_credential::vault_id(&fs, &root).await? else {
+            return Ok(None);
+        };
+        let secret = agent_credential::read_own(&vault_id, cx).await?;
+        Ok(secret.map(|secret| Credential::Agent { secret, vault_id }))
+    }
+
+    /// The computer that owns the vault, when this one has a copy of it.
+    fn vault_owner(&self) -> Option<&SharedString> {
+        self.copied_from.as_ref()?.as_ref()
     }
 
     /// Folds a `GET /v1/entitlement` result into the connection state: a
@@ -2206,10 +2305,14 @@ impl ChatPanel {
     /// the free path), or a transient failure that keeps what we had.
     fn apply_entitlement_result(
         &mut self,
-        credential: String,
+        credential: Credential,
         fetched: Result<Entitlement>,
         cx: &mut Context<Self>,
     ) {
+        if matches!(credential, Credential::Plus(_)) && self.vault_owner().is_some() {
+            // It was asked for before this vault became a copy.
+            return;
+        }
         match fetched {
             Ok(entitlement) => {
                 let warned_low = match &self.connection {
@@ -2234,9 +2337,30 @@ impl ChatPanel {
             }
             Err(error) => match error.downcast::<PlusError>() {
                 Ok(error) if error.invalidates_credential() => {
-                    self.connection = PlusConnection::Revoked(error.message().to_string().into());
-                    cx.spawn(async move |_, cx| plus::delete_credential(cx).await)
-                        .detach_and_log_err(cx);
+                    match credential {
+                        Credential::Plus(_) => {
+                            self.connection =
+                                PlusConnection::Revoked(error.message().to_string().into());
+                            // With a vault that is on offer it goes to the other
+                            // computer, which finds out by itself what it is worth.
+                            if !vault_role::is_any_moving(cx) {
+                                cx.spawn(async move |_, cx| plus::delete_credential(cx).await)
+                                    .detach_and_log_err(cx);
+                            }
+                        }
+                        // Not a revoked connection: this computer is where it
+                        // was before it was allowed.
+                        Credential::Agent { secret, vault_id } => {
+                            self.connection = PlusConnection::Disconnected;
+                            self.has_agent_credential = false;
+                            cx.spawn(async move |_, cx| {
+                                agent_credential::delete_own_if(&vault_id, &secret, cx).await?;
+                                cx.update(agent_credential::changed);
+                                anyhow::Ok(())
+                            })
+                            .detach_and_log_err(cx);
+                        }
+                    }
                 }
                 Ok(error) => {
                     log::warn!("Thock Plus refused the entitlement read: {error}");
@@ -2276,7 +2400,7 @@ impl ChatPanel {
             let base_url = cx
                 .background_spawn(async move { plus::backend_url() })
                 .await;
-            let fetched = plus::fetch_entitlement(&http, &base_url, &credential).await;
+            let fetched = plus::fetch_entitlement(&http, &base_url, credential.as_str()).await;
             this.update(cx, |this, cx| {
                 this.apply_entitlement_result(credential, fetched, cx)
             })
@@ -4583,6 +4707,28 @@ impl ChatPanel {
     }
 
     pub fn open_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.copied_from.is_none() {
+            self.pending_launch = None;
+            self.show_error(
+                "This vault is still opening. Try again in a moment.".to_string(),
+                cx,
+            );
+            return;
+        }
+        if self.vault_owner().is_some() {
+            // An invite would leave the Thock Plus credential here, which only
+            // the owner of a vault holds. The bubble says where to allow it.
+            self.pending_launch = None;
+            if self.has_agent_credential {
+                self.load_connection(cx);
+            }
+            if !self.thread_open {
+                self.float_now(Waiting::Connect, cx);
+                self.focus_bubble(window, cx);
+            }
+            cx.notify();
+            return;
+        }
         let code_editor = cx.new(|cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_placeholder_text("Invite code, like THOCK-7K3M-P9QX", window, cx);
@@ -4660,7 +4806,7 @@ impl ChatPanel {
             }
             this.update(cx, |this, cx| {
                 this.connection = PlusConnection::Connected {
-                    credential: connected.credential,
+                    credential: Credential::Plus(connected.credential),
                     entitlement: connected.entitlement,
                     warned_low: false,
                 };
@@ -4675,6 +4821,13 @@ impl ChatPanel {
     }
 
     pub fn disconnect(&mut self, cx: &mut Context<Self>) {
+        // What a copy uses the Thock Agent with goes nowhere.
+        if self.vault_owner().is_none()
+            && let Some(sentence) = vault_role::why_sign_ins_stay(&self.project, cx)
+        {
+            self.show_error(sentence.to_string(), cx);
+            return;
+        }
         let credential = match &self.connection {
             PlusConnection::Connected { credential, .. } => Some(credential.clone()),
             _ => None,
@@ -4684,24 +4837,67 @@ impl ChatPanel {
         self.connection = PlusConnection::Disconnected;
         self.publish_entitlement(cx);
         cx.notify();
+        let credential = match credential {
+            Some(Credential::Agent { vault_id, .. }) => {
+                self.disconnect_agent(vault_id, cx);
+                return;
+            }
+            Some(Credential::Plus(credential)) => Some(credential),
+            // The Thock Plus credential is not a copy's to delete.
+            None if !matches!(self.copied_from, Some(None)) => return,
+            None => None,
+        };
         let http = cx.http_client();
         cx.spawn(async move |this, cx| {
+            let mut is_ended = false;
             if let Some(credential) = credential {
                 let base_url = cx
                     .background_spawn(async move { plus::backend_url() })
                     .await;
-                if let Err(error) = plus::disconnect(&http, &base_url, &credential).await {
-                    this.update(cx, |this, cx| {
+                match plus::disconnect(&http, &base_url, &credential).await {
+                    Ok(()) => is_ended = true,
+                    Err(error) => this.update(cx, |this, cx| {
                         this.show_error(
                             format!(
                                 "Disconnected here, but Thock Plus couldn't be told: {error:#}"
                             ),
                             cx,
                         )
-                    })?;
+                    })?,
                 }
             }
-            plus::delete_credential(cx).await?;
+            let deleted = plus::delete_credential(cx).await;
+            if is_ended {
+                // Not before: whoever makes new agent credentials would still
+                // find the old connection.
+                cx.update(agent_access::plus_was_disconnected);
+            }
+            deleted?;
+            this.update(cx, |_, cx| {
+                cx.update_global::<ConnectionEpoch, ()>(|epoch, _| epoch.0 += 1);
+            })
+        })
+        .detach_and_log_err(cx);
+    }
+
+    /// Gives up what this computer uses the Thock Agent with, for the vault.
+    fn disconnect_agent(&mut self, vault_id: String, cx: &mut Context<Self>) {
+        self.has_agent_credential = false;
+        let owner = self.vault_owner().cloned();
+        cx.spawn(async move |this, cx| {
+            let is_ended = agent_credential::give_up(&vault_id, cx).await;
+            if !is_ended {
+                let place = owner.unwrap_or_else(|| "the computer that allowed it".into());
+                this.update(cx, |this, cx| {
+                    this.show_error(
+                        format!(
+                            "Disconnected here, but Thock Plus couldn't be told. Turn the Thock \
+                             Agent off for this computer on {place} too."
+                        ),
+                        cx,
+                    )
+                })?;
+            }
             this.update(cx, |_, cx| {
                 cx.update_global::<ConnectionEpoch, ()>(|epoch, _| epoch.0 += 1);
             })
@@ -5824,6 +6020,19 @@ impl ChatPanel {
             .into_any_element()
     }
 
+    /// The line for an editing computer that may not use the Thock Agent (V65
+    /// §7.8).
+    fn where_to_allow(&self) -> Option<String> {
+        if !matches!(self.connection, PlusConnection::Disconnected) || self.has_agent_credential {
+            return None;
+        }
+        let owner = self.vault_owner()?;
+        Some(format!(
+            "To use me on this computer, allow it on {owner}, where your vault lives: run \
+             \"thock: allow thock agent\" there."
+        ))
+    }
+
     /// Not connected (§5.11): one bubble, and the two ways in as chips.
     fn render_unconnected(&self, cx: &Context<Self>) -> AnyElement {
         let text: SharedString = match &self.connection {
@@ -5831,11 +6040,15 @@ impl ChatPanel {
             PlusConnection::Loading => "Checking your Thock Plus connection…".into(),
             _ => "I'm not connected yet.".into(),
         };
+        let text = match self.where_to_allow() {
+            Some(line) => v_flex().gap_2().child(text).child(line),
+            None => div().child(text),
+        };
         v_flex()
             .w_full()
             .items_start()
             .gap_2()
-            .child(self.thock_bubble(div().child(text).into_any_element(), cx))
+            .child(self.thock_bubble(text.into_any_element(), cx))
             .child(self.render_chips(
                 &Self::connect_choices(),
                 self.pair_choice,
@@ -6175,7 +6388,7 @@ impl Focusable for ChatPanel {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::backlog_panel::BacklogFolds;
     use crate::desk_panel::DeskPanel;
@@ -6503,6 +6716,105 @@ mod tests {
         });
     }
 
+    /// The chat over a project that a test has set up, in a window of its own.
+    pub(crate) struct Chat {
+        panel: Entity<ChatPanel>,
+        pub cx: VisualTestContext,
+    }
+
+    impl Chat {
+        pub fn over(project: &Entity<Project>, cx: &mut TestAppContext) -> Self {
+            cx.update(|cx| {
+                if cx.has_global::<ConnectionEpoch>() {
+                    return;
+                }
+                theme_settings::init(theme::LoadThemes::JustBase, cx);
+                release_channel::init(semver::Version::new(0, 0, 0), cx);
+                editor::init(cx);
+                crate::agent_panel::init(cx);
+                init(cx);
+            });
+            let project = project.clone();
+            let window =
+                cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+            let workspace = window
+                .read_with(cx, |multi, _| multi.workspace().clone())
+                .unwrap();
+            let panel = workspace.read_with(cx, |workspace, _| {
+                ChatPanel::in_workspace(workspace).expect("the chat is mounted")
+            });
+            let cx = VisualTestContext::from_window(window.into(), cx);
+            Self { panel, cx }
+        }
+
+        /// The gateway key the Thock Agent would run with.
+        pub fn key(&self) -> Option<String> {
+            self.panel.read_with(&self.cx, |panel, _| {
+                let gateway = panel.entitlement()?.gateway.as_ref()?;
+                Some(gateway.api_key.clone())
+            })
+        }
+
+        pub fn is_disconnected(&self) -> bool {
+            self.panel.read_with(&self.cx, |panel, _| {
+                matches!(panel.connection, PlusConnection::Disconnected)
+            })
+        }
+
+        pub fn where_to_allow(&self) -> Option<String> {
+            self.panel
+                .read_with(&self.cx, |panel, _| panel.where_to_allow())
+        }
+
+        /// Whether the bubble with the ways to connect is up.
+        pub fn offers_to_connect(&self) -> bool {
+            self.panel.read_with(&self.cx, |panel, _| {
+                panel.bubble_up && panel.waiting == Some(Waiting::Connect)
+            })
+        }
+
+        /// Whether it asks for an invite code.
+        pub fn asks_for_an_invite(&self) -> bool {
+            self.panel.read_with(&self.cx, |panel, _| {
+                matches!(panel.view, PanelView::Connect(_))
+            })
+        }
+
+        pub fn disconnect(&mut self) {
+            self.panel
+                .update(&mut self.cx, |panel, cx| panel.disconnect(cx));
+        }
+
+        /// The server says that the connection was ended.
+        pub fn is_refused(&mut self) {
+            self.panel.update(&mut self.cx, |panel, cx| {
+                let PlusConnection::Connected { credential, .. } = &panel.connection else {
+                    panic!("Thock Plus isn't connected");
+                };
+                let error = PlusError::Revoked("ended".into());
+                panel.apply_entitlement_result(credential.clone(), Err(error.into()), cx)
+            });
+        }
+
+        /// As after connecting.
+        pub fn connect_again(&mut self) {
+            self.panel
+                .update(&mut self.cx, |panel, cx| panel.load_connection(cx));
+        }
+
+        /// What it does after every turn.
+        pub fn read_again(&mut self) {
+            self.panel
+                .update(&mut self.cx, |panel, cx| panel.refresh_entitlement(cx));
+        }
+
+        pub fn close(mut self) {
+            self.cx.update(|window, _| window.remove_window());
+            drop(self.panel);
+            self.cx.run_until_parked();
+        }
+    }
+
     struct Setup {
         workspace: Entity<Workspace>,
         panel: Entity<ChatPanel>,
@@ -6643,7 +6955,7 @@ mod tests {
         .expect("a valid entitlement");
         setup.panel.update(&mut setup.cx, |panel, cx| {
             panel.connection = PlusConnection::Connected {
-                credential: "test".to_string(),
+                credential: Credential::Plus("test".to_string()),
                 entitlement,
                 warned_low: false,
             };

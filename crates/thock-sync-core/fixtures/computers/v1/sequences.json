@@ -1,0 +1,1429 @@
+[
+  {
+    "name": "three saves in a row, no other editor",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "1\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "2\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "3\n"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "3\n"
+    },
+    "after_computer": {
+      "note.md": "3\n"
+    },
+    "second_versions": 0,
+    "puts": 3
+  },
+  {
+    "name": "two saves closer together than a reply",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "1\n"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "2\n"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "3\n"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "3\n"
+    },
+    "after_computer": {
+      "note.md": "3\n"
+    },
+    "second_versions": 0,
+    "puts": 2
+  },
+  {
+    "name": "a save while the previous one's row and result are on their way",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "1\n"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "2\n"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "expect",
+        "computer": {
+          "note.md": "2\n"
+        }
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "expect",
+        "computer": {
+          "note.md": "2\n"
+        }
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "2\n"
+    },
+    "after_computer": {
+      "note.md": "2\n"
+    },
+    "second_versions": 0,
+    "puts": 2
+  },
+  {
+    "name": "a collision, then two more saves from the same sender",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\nby hand\n",
+          "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n1\n"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\nby hand\n",
+          "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n1\n"
+        }
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n2\n"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "expect",
+        "computer": {
+          "note.md": "base\nlaptop\n2\n",
+          "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n1\n"
+        }
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n2\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n2\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "a phone append between two saves",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---phone",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- phone"
+          ]
+        }
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\nmore\n"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\nmore\n- phone\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\nmore\n- phone\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "a week of phone appends and one laptop edit with the old base",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---monday",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- monday"
+          ]
+        }
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---tuesday",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- tuesday"
+          ]
+        }
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---wednesday",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- wednesday"
+          ]
+        }
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---thursday",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- thursday"
+          ]
+        }
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---friday",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- friday"
+          ]
+        }
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---saturday",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- saturday"
+          ]
+        }
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---sunday",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- sunday"
+          ]
+        }
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "expect",
+        "waiting": [
+          "note.md"
+        ]
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n- monday\n- tuesday\n- wednesday\n- thursday\n- friday\n- saturday\n- sunday\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n- monday\n- tuesday\n- wednesday\n- thursday\n- friday\n- saturday\n- sunday\n"
+    },
+    "second_versions": 0,
+    "puts": 1
+  },
+  {
+    "name": "a new note on both sides, the owner's from the phone",
+    "owner": {},
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---phone",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- phone"
+          ]
+        }
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "laptop\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "laptop\n- phone\n"
+    },
+    "after_computer": {
+      "note.md": "laptop\n- phone\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "the second version edited by hand on the owner, then another save",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note (second version, work-laptop, 2026-12-30 14.05).md",
+        "text": "base\nlaptop\nby hand\n"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\nmore\n"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05 2).md": "base\nlaptop\nmore\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05 2).md": "base\nlaptop\nmore\n"
+    },
+    "second_versions": 2
+  },
+  {
+    "name": "a lost result, the same change sent again",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n"
+    },
+    "second_versions": 0,
+    "puts": 2
+  },
+  {
+    "name": "a lost result after a collision",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\nby hand\n",
+          "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+        },
+        "computer": {
+          "note.md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "an answer of busy after the second version was written",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "owner_is_busy_after_next_change"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "clock",
+        "at": "2026-12-30T14:06:00Z"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "second_versions": 1,
+    "puts": 2
+  },
+  {
+    "name": "a task ticked, unticked on the phone and ticked again, after an owner that was busy",
+    "owner": {
+      "note.md": "- [ ] call\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "- [x] call\n"
+      },
+      {
+        "do": "owner_is_busy_after_next_change"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "- [x] call\n"
+        },
+        "computer": {
+          "note.md": "- [x] call\n"
+        },
+        "waiting": []
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone--untick",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "replace_line",
+          "heading": null,
+          "line_hash": "7edb360f06acaef2",
+          "ordinal": 0,
+          "new_line": "- [ ] call"
+        }
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "- [ ] call\n"
+        },
+        "computer": {
+          "note.md": "- [ ] call\n"
+        },
+        "waiting": []
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "- [x] call\n"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "- [x] call\n"
+    },
+    "after_computer": {
+      "note.md": "- [x] call\n"
+    },
+    "second_versions": 0,
+    "puts": 2
+  },
+  {
+    "name": "a task ticked and unticked on the phone before the owner could record it",
+    "owner": {
+      "note.md": "- [ ] call\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "- [x] call\n"
+      },
+      {
+        "do": "owner_cannot_record_next_change"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone--untick",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "replace_line",
+          "heading": null,
+          "line_hash": "7edb360f06acaef2",
+          "ordinal": 0,
+          "new_line": "- [ ] call"
+        }
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "- [ ] call\n"
+        },
+        "computer": {
+          "note.md": "- [x] call\n"
+        },
+        "waiting": [
+          "note.md"
+        ]
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "- [ ] call\n"
+    },
+    "after_computer": {
+      "note.md": "- [ ] call\n"
+    },
+    "second_versions": 0,
+    "puts": 2
+  },
+  {
+    "name": "a lost result, and the note edited again before it is sent again",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\nmore\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\nmore\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\nmore\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "a lost change, and the note edited again so its text is gone",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\nmore\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\nmore\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\nmore\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "a lost result, a phone line added, the change sent again",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---phone",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- phone"
+          ]
+        }
+      },
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n- phone\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n- phone\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "the owner crashes between its log and the file",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "owner_crashes_on_next_change"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\n"
+        }
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "the owner crashes the same way in a collision",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "deliver_to_computer"
+      },
+      {
+        "do": "owner_crashes_on_next_change"
+      },
+      {
+        "do": "deliver_to_owner"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\nby hand\n"
+        }
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "join into a folder that already holds different files",
+    "owner": {
+      "note.md": "base\nby hand\n",
+      "same.md": "same\n",
+      "owner.md": "owner\n"
+    },
+    "computer": {
+      "note.md": "base\nlaptop\n",
+      "same.md": "same\n",
+      "laptop.md": "laptop\n"
+    },
+    "steps": [
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n",
+      "same.md": "same\n",
+      "owner.md": "owner\n",
+      "laptop.md": "laptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n",
+      "same.md": "same\n",
+      "owner.md": "owner\n",
+      "laptop.md": "laptop\n"
+    },
+    "second_versions": 1,
+    "puts": 2
+  },
+  {
+    "name": "unsaved text keeps the file, and both texts exist after the save",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "computer_types",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "expect",
+        "computer": {
+          "note.md": "base\n"
+        },
+        "waiting": [
+          "note.md"
+        ]
+      },
+      {
+        "do": "computer_saves",
+        "path": "note.md"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "a delete, a new file and a rename",
+    "owner": {
+      "note.md": "base\n",
+      "old.md": "old\n"
+    },
+    "steps": [
+      {
+        "do": "computer_deletes",
+        "path": "note.md"
+      },
+      {
+        "do": "computer_writes",
+        "path": "new.md",
+        "text": "new\n"
+      },
+      {
+        "do": "computer_deletes",
+        "path": "old.md"
+      },
+      {
+        "do": "computer_writes",
+        "path": "renamed.md",
+        "text": "old\n"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "new.md": "new\n",
+      "renamed.md": "old\n"
+    },
+    "after_computer": {
+      "new.md": "new\n",
+      "renamed.md": "old\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "a delete of a note the owner changed: the note returns",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "computer_deletes",
+        "path": "note.md"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "an edit outlives a delete on the owner",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "owner_deletes",
+        "path": "note.md"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n"
+    },
+    "second_versions": 0
+  },
+  {
+    "name": "a delete on the owner reaches an unchanged file",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "owner_deletes",
+        "path": "note.md"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {},
+    "after_computer": {},
+    "second_versions": 0
+  },
+  {
+    "name": "the phone's line taken out on the laptop stays out",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "small_write",
+        "write": {
+          "v": 1,
+          "client_id": "phone---phone",
+          "path": "note.md",
+          "made_at": "2026-12-30T13:00:00Z",
+          "device_id": "phone",
+          "kind": "append",
+          "heading": null,
+          "lines": [
+            "- phone"
+          ]
+        }
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "expect",
+        "computer": {
+          "note.md": "base\n- phone\n"
+        }
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\n"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\n"
+    },
+    "after_computer": {
+      "note.md": "base\n"
+    },
+    "second_versions": 0,
+    "puts": 1
+  },
+  {
+    "name": "a second version tidied away on the laptop",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "disconnect"
+      },
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      },
+      {
+        "do": "expect",
+        "owner": {
+          "note.md": "base\nby hand\n",
+          "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+        },
+        "computer": {
+          "note.md": "base\nby hand\n",
+          "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+        }
+      },
+      {
+        "do": "computer_writes",
+        "path": "note.md",
+        "text": "base\nlaptop\n"
+      },
+      {
+        "do": "computer_deletes",
+        "path": "note (second version, work-laptop, 2026-12-30 14.05).md"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n"
+    },
+    "second_versions": 0,
+    "notice": true
+  },
+  {
+    "name": "bases from an offered index, a file edited after the offer",
+    "owner": {
+      "note.md": "base\n",
+      "same.md": "same\n"
+    },
+    "computer": {
+      "note.md": "base\nlaptop\n",
+      "same.md": "same\n"
+    },
+    "offered": {
+      "note.md": "base\n",
+      "same.md": "same\n"
+    },
+    "steps": [
+      {
+        "do": "expect",
+        "waiting": [
+          "note.md"
+        ]
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nlaptop\n",
+      "same.md": "same\n"
+    },
+    "after_computer": {
+      "note.md": "base\nlaptop\n",
+      "same.md": "same\n"
+    },
+    "second_versions": 0,
+    "puts": 1
+  },
+  {
+    "name": "bases from an offered index, the new owner edited it too",
+    "owner": {
+      "note.md": "base\n"
+    },
+    "computer": {
+      "note.md": "base\nlaptop\n"
+    },
+    "offered": {
+      "note.md": "base\n"
+    },
+    "steps": [
+      {
+        "do": "owner_writes",
+        "path": "note.md",
+        "text": "base\nby hand\n"
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "after_computer": {
+      "note.md": "base\nby hand\n",
+      "note (second version, work-laptop, 2026-12-30 14.05).md": "base\nlaptop\n"
+    },
+    "second_versions": 1
+  },
+  {
+    "name": "bases from an offered index, a file deleted after the offer",
+    "owner": {
+      "note.md": "base\n",
+      "same.md": "same\n"
+    },
+    "computer": {
+      "same.md": "same\n"
+    },
+    "offered": {
+      "note.md": "base\n",
+      "same.md": "same\n"
+    },
+    "steps": [
+      {
+        "do": "expect",
+        "waiting": [
+          "note.md"
+        ]
+      },
+      {
+        "do": "connect"
+      },
+      {
+        "do": "settle"
+      }
+    ],
+    "after_owner": {
+      "same.md": "same\n"
+    },
+    "after_computer": {
+      "same.md": "same\n"
+    },
+    "second_versions": 0,
+    "puts": 0
+  }
+]

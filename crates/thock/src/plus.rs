@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::agent::ModelTier;
+use crate::{vault_role, vault_sync};
 
 pub const DEFAULT_BACKEND_URL: &str = "https://plus.thethock.com";
 const KEYCHAIN_URL: &str = "https://plus.thethock.com/credential";
@@ -180,6 +181,15 @@ impl PlusError {
     pub fn invalidates_credential(&self) -> bool {
         matches!(self, Self::Revoked(_) | Self::Unauthorized(_))
     }
+
+    /// True when the service said no and did nothing, as opposed to failing on
+    /// the way.
+    pub fn is_refusal(&self) -> bool {
+        match self {
+            Self::Revoked(_) | Self::Unauthorized(_) => true,
+            Self::Rejected { status, .. } => (400..500).contains(status),
+        }
+    }
 }
 
 impl std::fmt::Display for PlusError {
@@ -195,7 +205,7 @@ struct ErrorBody {
     error: String,
 }
 
-async fn send_json(
+pub(crate) async fn send_json(
     http: &Arc<dyn HttpClient>,
     method: http::Method,
     url: &str,
@@ -230,7 +240,7 @@ fn error_message(status: http::StatusCode, body: &str) -> String {
         .unwrap_or_else(|_| format!("The Thock Plus service answered with status {status}."))
 }
 
-fn classify_failure(status: http::StatusCode, body: &str) -> anyhow::Error {
+pub(crate) fn classify_failure(status: http::StatusCode, body: &str) -> anyhow::Error {
     let message = error_message(status, body);
     let error = match status {
         http::StatusCode::UNAUTHORIZED => PlusError::Unauthorized(message),
@@ -309,6 +319,41 @@ pub async fn disconnect(
     Err(classify_failure(status, &text))
 }
 
+/// A Thock Plus credential for the account of another one, once
+/// [`rotate_credential`] has put it in that one's place.
+pub(crate) fn new_credential() -> String {
+    format!("tpk_{}", hex::encode(rand::random::<[u8; 32]>()))
+}
+
+/// Makes `next` the account's only credential in place of `current`, which
+/// stops working at once. Keep `next` before calling this: the server is only
+/// told its hash. Doing it again changes nothing.
+pub(crate) async fn rotate_credential(
+    http: &Arc<dyn HttpClient>,
+    base_url: &str,
+    current: &str,
+    next: &str,
+) -> Result<()> {
+    let hash = thock_sync_core::content_hash(next.as_bytes());
+    let (status, text) = send_json(
+        http,
+        http::Method::POST,
+        &format!("{base_url}/v1/credential/rotate"),
+        Some(current),
+        Some(serde_json::json!({ "new_credential_hash": hash }).to_string()),
+    )
+    .await?;
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(classify_failure(status, &text))
+    }
+}
+
+pub(crate) fn kept_secret() -> crate::vault_secrets::KeptSecret {
+    crate::vault_secrets::KeptSecret::new("the Thock Plus credential", KEYCHAIN_URL)
+}
+
 /// The stored credential, if the user has connected Thock Plus on this
 /// machine.
 pub async fn read_credential(cx: &AsyncApp) -> Result<Option<String>> {
@@ -328,9 +373,13 @@ pub async fn write_credential(credential: &str, cx: &AsyncApp) -> Result<()> {
         .await
 }
 
+/// Refuses while a vault is being handed over, which it goes with.
 pub async fn delete_credential(cx: &AsyncApp) -> Result<()> {
+    vault_role::ensure_none_is_moving(cx)?;
     let provider = cx.update(|cx| zed_credentials_provider::global(cx));
-    provider.delete_credentials(KEYCHAIN_URL, cx).await
+    provider.delete_credentials(KEYCHAIN_URL, cx).await?;
+    cx.update(vault_sync::credential_was_deleted);
+    Ok(())
 }
 
 /// A short, non-identifying device label for the backend's records.

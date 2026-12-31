@@ -10429,6 +10429,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rcgen"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "75e669e5202259b5314d1ea5397316ad400819437857b90861765f24c4cf80a2"
+dependencies = [
+ "aws-lc-rs",
+ "rustls-pki-types",
+ "time",
+ "yasna",
+]
+
+[[package]]
 name = "read-fonts"
 version = "0.35.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12877,14 +12889,18 @@ dependencies = [
  "agent-client-protocol",
  "agent_servers",
  "anyhow",
+ "async-tungstenite",
  "base64 0.22.1",
  "block2 0.6.2",
  "chrono",
+ "clap",
  "clock",
  "collections",
  "command_palette_hooks",
+ "credentials_provider",
  "db",
  "editor",
+ "encoding_rs",
  "fs",
  "futures 0.3.32",
  "fuzzy",
@@ -12910,8 +12926,11 @@ dependencies = [
  "pulldown-cmark 0.13.0",
  "qrcode",
  "rand 0.9.4",
+ "rcgen",
  "release_channel",
  "remote",
+ "rustix 1.1.2",
+ "rustls",
  "schemars 1.0.4",
  "semver",
  "serde",
@@ -12920,6 +12939,8 @@ dependencies = [
  "settings",
  "sha2",
  "shlex",
+ "signal-hook",
+ "smol",
  "socket2",
  "task",
  "tempfile",
@@ -12928,6 +12949,7 @@ dependencies = [
  "text",
  "theme",
  "theme_settings",
+ "thiserror 2.0.17",
  "thock_bridge",
  "thock_sync_core",
  "title_bar",
@@ -16685,6 +16707,15 @@ name = "yansi"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfe53a6657fd280eaa890a3bc59152892ffa3e30101319d168b781ed6529b049"
+
+[[package]]
+name = "yasna"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e17bb3549cc1321ae1296b9cdc2698e2b6cb1992adfa19a8c72e5b7a738f44cd"
+dependencies = [
+ "time",
+]
 
 [[package]]
 name = "yawc"

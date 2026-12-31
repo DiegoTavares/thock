@@ -12,7 +12,8 @@ use gpui::{
 use menu::{
     Cancel, Confirm, SelectChild, SelectFirst, SelectLast, SelectNext, SelectParent, SelectPrevious,
 };
-use project::Project;
+use project::{Project, WorktreeId};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 use ui::prelude::*;
@@ -27,16 +28,25 @@ use crate::calendar_service::{
     self, AddPlannerHeading, CalendarService, ChoosePlannerHeading, ConnectGoogleWorkspace,
     HoldReason, SyncCalendarNow, SyncState,
 };
+use crate::computer_pickers::{SecondVersion, second_versions};
+use crate::computer_service::{
+    self, AddOwnerAddress, ComputerService, ComputerView, JoinVault, ListenerState,
+    ShowSecondVersions,
+};
+use crate::editor_sync::{self, CopyStatus};
 use crate::gmail_service::{self, ArchiveStatus, EnableGmailArchive, GmailService, SyncGmailNow};
+use crate::handover;
 use crate::inbox_auto_archive::{RunStatus, popover_line};
 use crate::inbox_service::{
     self, InboxService, RefreshInboxPolicy, RunInboxAutoArchive, SyncInboxNow,
 };
 use crate::inbox_suggest::format_cost;
 use crate::inbox_view::OpenInbox;
+use crate::owner_sync;
 use crate::readwise_service::{self, ConnectReadwise, ReadwiseService, SyncReadwiseNow};
 use crate::reminder_day::DayHold;
 use crate::reminder_service::{self, ReminderService, ReminderStatus, RetryReminders};
+use crate::vault_role::{self, NotHere, VaultRole, runs_on};
 use crate::vault_sync::{
     self, ConnectPhone, PhoneSyncState, SkippedFile, SyncVaultNow, VaultSyncService,
 };
@@ -82,6 +92,7 @@ pub enum Connector {
     Readwise,
     Phone,
     Reminders,
+    Computers,
 }
 
 impl Connector {
@@ -93,6 +104,7 @@ impl Connector {
             Self::Readwise => "Readwise",
             Self::Phone => "Phone",
             Self::Reminders => "Reminders",
+            Self::Computers => "Computers",
         }
     }
 }
@@ -131,6 +143,9 @@ pub enum ActionKind {
     RefreshInboxPolicy,
     RetryReminders,
     ShowSyncStatus,
+    ShowSecondVersions,
+    AddOwnerAddress,
+    JoinVault,
 }
 
 impl ActionKind {
@@ -152,6 +167,9 @@ impl ActionKind {
             Self::RefreshInboxPolicy => RefreshInboxPolicy.boxed_clone(),
             Self::RetryReminders => RetryReminders.boxed_clone(),
             Self::ShowSyncStatus => ToggleSyncStatus.boxed_clone(),
+            Self::ShowSecondVersions => ShowSecondVersions.boxed_clone(),
+            Self::AddOwnerAddress => AddOwnerAddress.boxed_clone(),
+            Self::JoinVault => JoinVault.boxed_clone(),
         }
     }
 
@@ -293,6 +311,7 @@ pub fn status_for_calendar(state: &SyncState) -> Option<ConnectorStatus> {
         SyncState::Disconnected => ConnectorStatus::new(connector, "sign-in expired")
             .attention(Attention::Error)
             .action(connect, "Reconnect"),
+        SyncState::RunsElsewhere { owner } => ConnectorStatus::new(connector, runs_on(owner)),
     })
 }
 
@@ -375,6 +394,7 @@ fn status_for_gmail_capture(state: &SyncState) -> Option<ConnectorStatus> {
         SyncState::Disconnected => ConnectorStatus::new(connector, "sign-in needed")
             .attention(Attention::Error)
             .action(connect, "Reconnect"),
+        SyncState::RunsElsewhere { owner } => ConnectorStatus::new(connector, runs_on(owner)),
     })
 }
 
@@ -420,6 +440,7 @@ pub fn status_for_inbox(
         SyncState::Disconnected => ConnectorStatus::new(connector, "sign-in expired")
             .attention(Attention::Error)
             .action(connect, "Reconnect"),
+        SyncState::RunsElsewhere { owner } => ConnectorStatus::new(connector, runs_on(owner)),
     })
 }
 
@@ -475,6 +496,7 @@ pub fn status_for_readwise(state: &SyncState, extras: ReadwiseExtras) -> Option<
         SyncState::Disconnected => ConnectorStatus::new(connector, "token rejected")
             .attention(Attention::Error)
             .action(connect, "Reconnect"),
+        SyncState::RunsElsewhere { owner } => ConnectorStatus::new(connector, runs_on(owner)),
     })
 }
 
@@ -486,6 +508,8 @@ pub struct PhoneExtras<'a> {
     pub skipped: &'a [SkippedFile],
     /// Files over the vault's quota, not uploaded.
     pub held_back: &'a [String],
+    /// The open note whose unsaved text the phone's next write waits for.
+    pub waiting_for: Option<&'a str>,
 }
 
 /// The phone row (V34 §10.1). `None` until Thock Plus is connected. Pairing
@@ -497,6 +521,7 @@ pub fn status_for_phone(state: &PhoneSyncState, extras: PhoneExtras) -> Option<C
     let connect = ActionKind::ConnectPhone;
     Some(match state {
         PhoneSyncState::Hidden => return None,
+        PhoneSyncState::RunsElsewhere { owner } => ConnectorStatus::new(connector, runs_on(owner)),
         PhoneSyncState::Off => {
             ConnectorStatus::new(connector, "not connected").action(connect, "Connect phone")
         }
@@ -504,11 +529,19 @@ pub fn status_for_phone(state: &PhoneSyncState, extras: PhoneExtras) -> Option<C
             .attention(Attention::Warning)
             .action(connect, "Connect phone"),
         PhoneSyncState::Starting => ConnectorStatus::new(connector, "connecting…").busy(),
-        PhoneSyncState::Working => ConnectorStatus::new(connector, "syncing…").busy(),
+        PhoneSyncState::Working => match extras.waiting_for {
+            Some(path) => ConnectorStatus::new(connector, waiting_summary(path))
+                .detail(waiting_detail(path))
+                .busy(),
+            None => ConnectorStatus::new(connector, "syncing…").busy(),
+        },
         PhoneSyncState::Paused => ConnectorStatus::new(connector, "paused, renew Thock Plus")
             .attention(Attention::Warning),
         PhoneSyncState::UpToDate { at } => {
-            let mut summary = format!("up to date · {}", format_ago(at.elapsed()));
+            let mut summary = match extras.waiting_for {
+                Some(path) => waiting_summary(path),
+                None => format!("up to date · {}", format_ago(at.elapsed())),
+            };
             match extras.writes_pending {
                 0 => {}
                 1 => summary.push_str(" · 1 waiting from your phone"),
@@ -516,7 +549,13 @@ pub fn status_for_phone(state: &PhoneSyncState, extras: PhoneExtras) -> Option<C
             }
             let not_sent = extras.skipped.len() + extras.held_back.len();
             let status = match not_sent {
-                0 => ConnectorStatus::new(connector, summary),
+                0 => {
+                    let status = ConnectorStatus::new(connector, summary);
+                    match extras.waiting_for {
+                        Some(path) => status.detail(waiting_detail(path)),
+                        None => status,
+                    }
+                }
                 not_sent => {
                     if not_sent == 1 {
                         summary.push_str(" · 1 file not sent");
@@ -525,9 +564,15 @@ pub fn status_for_phone(state: &PhoneSyncState, extras: PhoneExtras) -> Option<C
                     }
                     let detail =
                         extras
-                            .skipped
-                            .iter()
-                            .map(|file| format!("{}: {}", file.path, file.reason))
+                            .waiting_for
+                            .map(waiting_detail)
+                            .into_iter()
+                            .chain(
+                                extras
+                                    .skipped
+                                    .iter()
+                                    .map(|file| format!("{}: {}", file.path, file.reason)),
+                            )
                             .chain(extras.held_back.iter().map(|path| {
                                 format!("{path}: held back, the vault is at its quota")
                             }))
@@ -545,6 +590,286 @@ pub fn status_for_phone(state: &PhoneSyncState, extras: PhoneExtras) -> Option<C
             .attention(Attention::Error)
             .action(sync_now, "Retry"),
     })
+}
+
+fn waiting_summary(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    format!("waiting for {}", name.strip_suffix(".md").unwrap_or(name))
+}
+
+fn waiting_detail(path: &str) -> String {
+    format!("{path}: a change from your phone goes in once this note is saved")
+}
+
+/// How long a second version asks to be looked at outside the popover.
+const SECOND_VERSION_IS_NEW: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// What the computers row is made from.
+#[derive(Debug, Default)]
+pub struct ComputersState<'a> {
+    /// The computers that edit the vault this one owns.
+    pub computers: &'a [ComputerView],
+    /// Why none of them can reach this one, if that is so.
+    pub unreachable: Option<&'a str>,
+    /// What went wrong last with a computer's change or the vault's record.
+    pub failure: Option<String>,
+    /// Why the Thock Agent is not on or off yet where the person chose that.
+    pub agent_problem: Option<String>,
+    /// The open note whose unsaved text a computer's change waits for.
+    pub waiting_for: Option<&'a str>,
+    pub new_second_versions: usize,
+    /// The sentence about this vault's files having been restored or rebuilt.
+    pub restored: Option<String>,
+    /// The former owner whose history isn't here yet.
+    pub history_from: Option<String>,
+}
+
+/// The row of the person's other computers (V65 §9.3). `None` when there is
+/// nothing to say.
+pub fn status_for_computers(state: ComputersState) -> Option<ConnectorStatus> {
+    let connector = Connector::Computers;
+    if let Some(error) = state.unreachable {
+        return Some(
+            ConnectorStatus::new(connector, "can't reach this one")
+                .detail(error.to_string())
+                .attention(Attention::Error),
+        );
+    }
+    if let Some(failure) = state.failure {
+        return Some(
+            ConnectorStatus::new(connector, "a change couldn't be saved")
+                .detail(failure)
+                .attention(Attention::Error),
+        );
+    }
+    if state.new_second_versions > 0 {
+        return Some(status_for_second_versions(
+            state.new_second_versions,
+            state.restored,
+        ));
+    }
+    if let Some(path) = state.waiting_for {
+        return Some(
+            ConnectorStatus::new(connector, waiting_summary(path))
+                .detail(format!(
+                    "{path}: a change from another computer goes in once this note is saved"
+                ))
+                .busy(),
+        );
+    }
+    if let Some(restored) = state.restored {
+        return Some(ConnectorStatus::new(connector, "restored or rebuilt").detail(restored));
+    }
+    // Also when the last computer is gone: its use may not have ended yet.
+    if let Some(problem) = state.agent_problem {
+        return Some(
+            ConnectorStatus::new(connector, "the Thock Agent needs another try")
+                .detail(problem)
+                .attention(Attention::Warning),
+        );
+    }
+    if let Some(former) = state.history_from {
+        return Some(
+            ConnectorStatus::new(connector, "earlier history on its way")
+                .detail(history_to_come(&former)),
+        );
+    }
+    let connected = state
+        .computers
+        .iter()
+        .filter(|computer| computer.is_open)
+        .count();
+    let summary = match (state.computers.len(), connected) {
+        (0, _) => return None,
+        (_, 0) => "none connected".to_string(),
+        (_, connected) => format!("{connected} connected"),
+    };
+    Some(ConnectorStatus::new(connector, summary))
+}
+
+/// What a new owner lacks until the former one has sent it (V65 §11.1).
+pub(crate) fn history_to_come(former: &str) -> String {
+    format!(
+        "Until the history from {former} is here, time-travel reaches back only to the day this \
+         computer joined."
+    )
+}
+
+/// The row while the vault moves to another computer (V65 §11.1).
+fn status_for_move(status: Option<&handover::Status>) -> ConnectorStatus {
+    let row = |to: &str| {
+        ConnectorStatus::new(
+            Connector::Computers,
+            format!("this vault is moving to {to}"),
+        )
+        .busy()
+    };
+    match status {
+        Some(handover::Status::Moving { to, stage, detail }) => {
+            let title = stage.title(to);
+            row(to).detail(match detail {
+                Some(detail) => format!("{title}: {detail}"),
+                None => title,
+            })
+        }
+        _ => row("another computer"),
+    }
+}
+
+fn status_for_second_versions(count: usize, restored: Option<String>) -> ConnectorStatus {
+    let summary = match count {
+        1 => "a note has a second version".to_string(),
+        count => format!("{count} notes have a second version"),
+    };
+    let detail = restored.unwrap_or_else(|| {
+        "The same note was edited on two computers at once. Both texts are kept.".to_string()
+    });
+    ConnectorStatus::new(Connector::Computers, summary)
+        .detail(detail)
+        .attention(Attention::Warning)
+        .action(ActionKind::ShowSecondVersions, "Show")
+}
+
+/// How long changes can wait before the person hears of it (V65 §9.3).
+const WAITS_TOO_LONG: chrono::TimeDelta = chrono::TimeDelta::days(1);
+
+/// The row on a computer that edits a copy (V65 §9.3).
+pub fn status_for_copy(
+    copy: &CopyStatus,
+    new_second_versions: usize,
+    now: chrono::DateTime<chrono::Utc>,
+) -> ConnectorStatus {
+    let row = ConnectorStatus::new(Connector::Computers, copy_detail(copy, now));
+    let restored = copy
+        .restored
+        .as_ref()
+        .map(|restored| restored.on_a_copy(&copy.owner));
+    if copy.problem.is_some() {
+        return row
+            .attention(Attention::Error)
+            .action(ActionKind::JoinVault, "Connect again");
+    }
+    if let Some(refusal) = &copy.refusal {
+        return ConnectorStatus::new(Connector::Computers, format!("{} said no", copy.owner))
+            .detail(refusal.clone())
+            .attention(Attention::Error)
+            .action(ActionKind::JoinVault, "Connect again")
+            .action(ActionKind::AddOwnerAddress, "Add an address");
+    }
+    let listed = |files: &[(String, SharedString)]| {
+        let lines: Vec<String> = files
+            .iter()
+            .take(MAX_LISTED)
+            .map(|(path, sentence)| format!("{path}: {sentence}"))
+            .collect();
+        lines.join("\n")
+    };
+    if !copy.refused.is_empty() {
+        let summary = match copy.refused.len() {
+            1 => "1 file could not be sent".to_string(),
+            count => format!("{count} files could not be sent"),
+        };
+        return ConnectorStatus::new(Connector::Computers, summary)
+            .detail(listed(&copy.refused))
+            .attention(Attention::Warning);
+    }
+    if new_second_versions > 0 {
+        return status_for_second_versions(new_second_versions, restored);
+    }
+    if !copy.not_placed.is_empty() {
+        let summary = match copy.not_placed.len() {
+            1 => format!("1 file of {} can't be put here", copy.owner),
+            count => format!("{count} files of {} can't be put here", copy.owner),
+        };
+        return ConnectorStatus::new(Connector::Computers, summary)
+            .detail(listed(&copy.not_placed))
+            .attention(Attention::Warning);
+    }
+    let waits_too_long = copy
+        .oldest_waiting
+        .is_some_and(|oldest| now - oldest > WAITS_TOO_LONG);
+    let row = row.attention(if waits_too_long {
+        Attention::Warning
+    } else {
+        Attention::None
+    });
+    if !copy.is_connected && !copy.is_looking {
+        return row.action(ActionKind::AddOwnerAddress, "Add an address");
+    }
+    match restored {
+        Some(restored) => ConnectorStatus::new(Connector::Computers, "restored or rebuilt")
+            .detail(restored)
+            .attention(row.attention),
+        None if copy.is_connected && copy.waiting + copy.arriving > 0 => row.busy(),
+        None => row,
+    }
+}
+
+/// How many files a tooltip names.
+const MAX_LISTED: usize = 10;
+
+/// How a copy stands, in a few words.
+pub(crate) fn copy_detail(copy: &CopyStatus, now: chrono::DateTime<chrono::Utc>) -> String {
+    if let Some(sentence) = copy.problem.as_ref().or(copy.refusal.as_ref()) {
+        return sentence.to_string();
+    }
+    let changes = match copy.waiting {
+        1 => "1 change".to_string(),
+        count => format!("{count} changes"),
+    };
+    if copy.is_connected {
+        return match (copy.waiting, copy.arriving, copy.refused.len()) {
+            (0, 0, 0) => "up to date".to_string(),
+            (0, 0, 1) => "1 file could not be sent".to_string(),
+            (0, 0, count) => format!("{count} files could not be sent"),
+            (0, 1, _) => "getting 1 file".to_string(),
+            (0, count, _) => format!("getting {count} files"),
+            _ => format!("sending {changes}"),
+        };
+    }
+    let owner = &copy.owner;
+    let kept = match copy.waiting {
+        0 => "your changes are kept here".to_string(),
+        1 => "1 change is kept here".to_string(),
+        _ => format!("{changes} are kept here"),
+    };
+    if copy.is_looking {
+        return format!("looking for {owner}; {kept}");
+    }
+    let since = copy
+        .last_connected
+        .map(|last| format!(" since {}", day_or_time(last, now)))
+        .unwrap_or_default();
+    format!("{owner} not found{since}; {kept}")
+}
+
+/// `14:05` today, then `yesterday`, then `28 Dec`.
+fn day_or_time(time: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
+    let time = time.with_timezone(&chrono::Local);
+    let today = now.with_timezone(&chrono::Local).date_naive();
+    match (today - time.date_naive()).num_days() {
+        ..=0 => time.format("%H:%M").to_string(),
+        1 => "yesterday".to_string(),
+        _ => time.format("%-d %b").to_string(),
+    }
+}
+
+/// Whether a computer is connected, or when it last was.
+pub(crate) fn computer_detail(
+    computer: &ComputerView,
+    now: chrono::DateTime<chrono::Utc>,
+) -> String {
+    let called = chrono::DateTime::parse_from_rfc3339(&computer.last_called).ok();
+    let seen = match called.and_then(|called| now.signed_duration_since(called).to_std().ok()) {
+        _ if computer.is_open => "connected".to_string(),
+        Some(ago) => format!("last seen {}", format_ago(ago)),
+        None => "not seen yet".to_string(),
+    };
+    if computer.agent.is_allowed() {
+        format!("{seen}, may use the Thock Agent")
+    } else {
+        seen
+    }
 }
 
 /// The Reminders row (V45 §6.1): only while a write has failed.
@@ -589,6 +914,14 @@ pub fn status_for_reminder_day(hold: &DayHold) -> ConnectorStatus {
 /// The Reminders row: a failed write of the index or of a day section
 /// first, then today's hold.
 pub fn reminder_day_status(service: &ReminderService, cx: &App) -> Option<ConnectorStatus> {
+    match service.role(cx) {
+        Some(VaultRole::Editor { owner }) => {
+            return Some(ConnectorStatus::new(Connector::Reminders, runs_on(&owner)));
+        }
+        // The other Thock shows what is wrong with them.
+        Some(VaultRole::Viewer) => return None,
+        _ => {}
+    }
     status_for_reminders(service.status()).or_else(|| {
         let day_sync = service.day_sync()?.read(cx);
         match day_sync.failure() {
@@ -616,6 +949,9 @@ pub fn inbox_status(
     let gmail_offers_connect =
         gmail.is_some_and(|gmail| matches!(gmail.state(), SyncState::NeverConnected));
     let status = status_for_inbox(service.state(), service.queue_depth(), gmail_offers_connect)?;
+    if matches!(service.state(), SyncState::RunsElsewhere { .. }) {
+        return Some(status);
+    }
     let status = with_suggestion_report(
         status,
         service.month_cost(),
@@ -703,6 +1039,7 @@ pub fn phone_status(service: &VaultSyncService) -> Option<ConnectorStatus> {
             writes_pending: service.info().map_or(0, |info| info.writes.pending),
             skipped: service.skipped(),
             held_back: service.held_back(),
+            waiting_for: service.waiting_for(),
         },
     )
 }
@@ -977,8 +1314,19 @@ pub struct SyncStatusIndicator {
     readwise: Option<Entity<ReadwiseService>>,
     phone: Option<Entity<VaultSyncService>>,
     reminders: Option<Entity<ReminderService>>,
+    computers: Option<Entity<ComputerService>>,
+    second_versions: RefCell<FoundSecondVersions>,
     popover_handle: PopoverMenuHandle<SyncStatusPopover>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// The second versions found last. Looking for them walks every file of the
+/// vault, and the status bar renders with every frame.
+#[derive(Default)]
+struct FoundSecondVersions {
+    /// Which state of the folders they were found in.
+    seen: Option<Vec<(WorktreeId, usize, usize, usize)>>,
+    found: Rc<Vec<SecondVersion>>,
 }
 
 impl SyncStatusIndicator {
@@ -1006,6 +1354,8 @@ impl SyncStatusIndicator {
             readwise: None,
             phone: None,
             reminders: None,
+            computers: None,
+            second_versions: RefCell::default(),
             popover_handle: PopoverMenuHandle::default(),
             _subscriptions: vec![project_subscription],
         };
@@ -1051,6 +1401,12 @@ impl SyncStatusIndicator {
         Self::resolve(
             &mut self.reminders,
             reminder_service::service_for_project(&project, cx),
+            &mut self._subscriptions,
+            cx,
+        );
+        Self::resolve(
+            &mut self.computers,
+            computer_service::service_for_project(&project, cx),
             &mut self._subscriptions,
             cx,
         );
@@ -1101,7 +1457,174 @@ impl SyncStatusIndicator {
                 .as_ref()
                 .and_then(|service| reminder_day_status(service.read(cx), cx)),
         );
+        statuses.extend(self.computers_status(cx));
         statuses
+    }
+
+    fn second_versions(&self, cx: &App) -> Rc<Vec<SecondVersion>> {
+        let now = self
+            .project
+            .read(cx)
+            .visible_worktrees(cx)
+            .map(|worktree| {
+                let worktree = worktree.read(cx);
+                (
+                    worktree.id(),
+                    worktree.scan_id(),
+                    worktree.completed_scan_id(),
+                    worktree.file_count(),
+                )
+            })
+            .collect();
+        let mut last = self.second_versions.borrow_mut();
+        if last.seen.as_ref() != Some(&now) {
+            last.found = Rc::new(second_versions(&self.project, cx));
+            last.seen = Some(now);
+        }
+        last.found.clone()
+    }
+
+    fn computers_status(&self, cx: &App) -> Option<ConnectorStatus> {
+        if !computer_service::is_switched_on(cx) {
+            return None;
+        }
+        if vault_role::is_viewer(&self.project, cx) {
+            return Some(
+                ConnectorStatus::new(
+                    Connector::Computers,
+                    "another Thock on this computer does the syncing",
+                )
+                .detail("What you change here is saved in the vault as always."),
+            );
+        }
+        if vault_role::is_unreadable(&self.project, cx) {
+            return Some(
+                ConnectorStatus::new(
+                    Connector::Computers,
+                    "whose vault this is can't be read, so nothing is synced",
+                )
+                .detail(format!(
+                    "{} is damaged. Your notes are as they were.",
+                    vault_sync::STATE_FILE
+                ))
+                .attention(Attention::Error),
+            );
+        }
+        let service = self.computers.as_ref()?.read(cx);
+        if vault_role::not_here(&self.project, cx) == Some(NotHere::HandingOver) {
+            let handover = handover::for_project(&self.project, cx);
+            let status = handover
+                .as_ref()
+                .and_then(|handover| handover.read(cx).status());
+            return Some(status_for_move(status));
+        }
+        let is_owner = vault_role::runs_here(&self.project, cx);
+        if !is_owner {
+            return self.copy_status(cx);
+        }
+        let computers = service.computers();
+        let owner = owner_sync::for_project(&self.project, cx);
+        let now = std::time::SystemTime::now();
+        let new_second_versions = if computers.is_empty() {
+            0
+        } else {
+            self.second_versions(cx)
+                .iter()
+                .filter_map(|version| now.duration_since(version.changed_at?).ok())
+                .filter(|age| *age < SECOND_VERSION_IS_NEW)
+                .count()
+        };
+        status_for_computers(ComputersState {
+            computers: &computers,
+            unreachable: match service.listener_state() {
+                ListenerState::Failed(error) => Some(error),
+                _ => None,
+            },
+            failure: owner.as_ref().and_then(|owner| owner.read(cx).failure()),
+            agent_problem: service.agent_problem().map(Into::into),
+            waiting_for: owner
+                .as_ref()
+                .and_then(|owner| owner.read(cx).waiting_for()),
+            new_second_versions,
+            restored: owner
+                .as_ref()
+                .and_then(|owner| owner.read(cx).restored(chrono::Utc::now()))
+                .map(|restored| restored.on_the_owner()),
+            history_from: handover::histories_to_come(service).pop_first(),
+        })
+    }
+
+    fn copy_status(&self, cx: &App) -> Option<ConnectorStatus> {
+        let now = chrono::Utc::now();
+        // Joining again is refused until this is over.
+        if let Some(problem) = editor_sync::problem_of_taking(&self.project, cx) {
+            return Some(
+                ConnectorStatus::new(Connector::Computers, "this vault can't move here yet")
+                    .detail(problem)
+                    .attention(Attention::Error),
+            );
+        }
+        let Some(copy) = editor_sync::for_project(&self.project, cx) else {
+            let problem = editor_sync::problem_of_project(&self.project, cx)?;
+            return Some(
+                ConnectorStatus::new(Connector::Computers, problem)
+                    .attention(Attention::Error)
+                    .action(ActionKind::JoinVault, "Connect again"),
+            );
+        };
+        // By the time in the name: a file of the owner's is new here even when
+        // it is old.
+        let new_second_versions = self
+            .second_versions(cx)
+            .iter()
+            .filter_map(|version| (now - version.name.made_at.and_utc()).to_std().ok())
+            .filter(|age| *age < SECOND_VERSION_IS_NEW)
+            .count();
+        let status = copy.read(cx).status(now);
+        Some(status_for_copy(&status, new_second_versions, now))
+    }
+
+    /// The vault's computers, each with a few words about it: the owner first.
+    /// Empty while only this one edits the vault.
+    pub fn computers(&self, cx: &App) -> Vec<(String, String)> {
+        let Some(service) = &self.computers else {
+            return Vec::new();
+        };
+        if !computer_service::is_switched_on(cx) {
+            return Vec::new();
+        }
+        let service = service.read(cx);
+        let this_one = service.name().to_string();
+        match vault_role::not_here(&self.project, cx) {
+            Some(NotHere::NotKnownYet | NotHere::AnotherThock) => Vec::new(),
+            Some(NotHere::RunsOn(owner)) => {
+                let now = chrono::Utc::now();
+                let this_computer = match editor_sync::for_project(&self.project, cx) {
+                    Some(copy) => {
+                        let status = copy.read(cx).status(now);
+                        format!("this computer · {}", copy_detail(&status, now))
+                    }
+                    None => "this computer".to_string(),
+                };
+                vec![
+                    (owner.to_string(), "owner".to_string()),
+                    (this_one, this_computer),
+                ]
+            }
+            None | Some(NotHere::HandingOver) => {
+                let now = chrono::Utc::now();
+                let others = service.computers();
+                if others.is_empty() {
+                    return Vec::new();
+                }
+                std::iter::once((this_one, "owner · this computer".to_string()))
+                    .chain(others.into_iter().map(|computer| {
+                        let detail = computer_detail(&computer, now);
+                        (computer.name, detail)
+                    }))
+                    .collect()
+            }
+        }
     }
 
     pub fn glance(&self, cx: &App) -> Option<Glance> {
@@ -1349,6 +1872,7 @@ impl Focusable for SyncStatusPopover {
 impl Render for SyncStatusPopover {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let statuses = self.statuses(cx);
+        let computers = self.indicator.read(cx).computers(cx);
         let selected_index = self.selected_index(&statuses);
         let mut key_context = KeyContext::new_with_defaults();
         key_context.add("ThockSyncStatus");
@@ -1399,16 +1923,28 @@ impl Render for SyncStatusPopover {
                     cx,
                 )
             }))
+            .children(computers.into_iter().map(|(name, detail)| {
+                h_flex()
+                    .px_2()
+                    .gap_2()
+                    .child(Label::new(name).size(LabelSize::Small))
+                    .child(
+                        Label::new(detail)
+                            .size(LabelSize::Small)
+                            .color(Color::Muted),
+                    )
+            }))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::computer_service::AgentAccess;
     use fs::{FakeFs, Fs as _};
     use gpui::{KeyBinding, TestAppContext, VisualTestContext};
     use settings::SettingsStore;
-    use std::cell::{Cell, RefCell};
+    use std::cell::Cell;
     use std::path::Path;
     use std::time::Instant;
 
@@ -1867,6 +2403,7 @@ mod tests {
                 writes_pending: 0,
                 skipped: &skipped,
                 held_back: &held_back,
+                waiting_for: None,
             },
         )
         .unwrap();
@@ -1882,6 +2419,30 @@ mod tests {
                  daily/2026-10-02.md: held back, the vault is at its quota"
             )
         );
+    }
+
+    #[test]
+    fn a_change_held_by_unsaved_text_names_the_note() {
+        let extras = PhoneExtras {
+            writes_pending: 2,
+            waiting_for: Some("daily/2026-10-02.md"),
+            ..PhoneExtras::default()
+        };
+        let up_to_date = PhoneSyncState::UpToDate { at: Instant::now() };
+        let waiting = status_for_phone(&up_to_date, extras).unwrap();
+        assert_eq!(
+            waiting.summary.as_ref(),
+            "waiting for 2026-10-02 · 2 waiting from your phone"
+        );
+        assert_eq!(
+            waiting.detail.as_deref(),
+            Some("daily/2026-10-02.md: a change from your phone goes in once this note is saved")
+        );
+        assert_eq!(waiting.attention, Attention::None);
+
+        let working = status_for_phone(&PhoneSyncState::Working, extras).unwrap();
+        assert_eq!(working.summary.as_ref(), "waiting for 2026-10-02");
+        assert!(working.busy);
     }
 
     #[test]
@@ -2214,5 +2775,281 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         harness.read_with(cx, |harness, _| assert!(harness.dismissed.get()));
+    }
+
+    fn a_computer(name: &str, last_called: &str, is_open: bool) -> ComputerView {
+        ComputerView {
+            name: name.to_string(),
+            connected_at: String::new(),
+            last_called: last_called.to_string(),
+            is_open,
+            agent: Default::default(),
+        }
+    }
+
+    #[test]
+    fn the_computers_row_says_what_matters_most() {
+        let computers = [
+            a_computer("work-laptop", "2026-12-30T10:00:00Z", true),
+            a_computer("old-laptop", "", false),
+        ];
+        let status = |unreachable, new_second_versions, waiting_for| {
+            status_for_computers(ComputersState {
+                computers: &computers,
+                unreachable,
+                failure: None,
+                agent_problem: None,
+                waiting_for,
+                new_second_versions,
+                restored: None,
+                history_from: None,
+            })
+            .unwrap()
+        };
+        let calm = status(None, 0, None);
+        assert_eq!(calm.summary.as_ref(), "1 connected");
+        assert_eq!(calm.attention, Attention::None);
+        let waiting = status(None, 0, Some("daily/2026-12-30.md"));
+        assert!(waiting.detail.unwrap().contains("daily/2026-12-30.md"));
+        let second = status(None, 2, Some("a.md"));
+        assert_eq!(second.summary.as_ref(), "2 notes have a second version");
+        assert_eq!(second.attention, Attention::Warning);
+        assert_eq!(
+            status(Some("port 1 is in use"), 2, None).attention,
+            Attention::Error
+        );
+        assert!(
+            status_for_computers(ComputersState {
+                computers: &[],
+                unreachable: None,
+                failure: None,
+                agent_problem: None,
+                waiting_for: None,
+                new_second_versions: 0,
+                restored: None,
+                history_from: None,
+            })
+            .is_none()
+        );
+        // The last computer is gone, and its use of the Thock Agent isn't.
+        let ending = status_for_computers(ComputersState {
+            computers: &[],
+            unreachable: None,
+            failure: None,
+            agent_problem: Some("still being turned off".to_string()),
+            waiting_for: None,
+            new_second_versions: 0,
+            restored: None,
+            history_from: None,
+        })
+        .unwrap();
+        assert_eq!(ending.attention, Attention::Warning);
+        assert_eq!(ending.detail.as_deref(), Some("still being turned off"));
+        let failed = status_for_computers(ComputersState {
+            computers: &computers,
+            failure: Some("a.md: no space left".to_string()),
+            new_second_versions: 1,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(failed.attention, Attention::Error);
+        assert_eq!(failed.detail.as_deref(), Some("a.md: no space left"));
+        let history = status_for_computers(ComputersState {
+            computers: &computers,
+            history_from: Some("home-server".to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(history.detail.unwrap().contains("home-server"));
+        let moving = status_for_move(Some(&handover::Status::Moving {
+            to: "work-laptop".into(),
+            stage: handover::Stage::Accept,
+            detail: None,
+        }));
+        assert_eq!(moving.summary, "this vault is moving to work-laptop");
+
+        let now = "2026-12-30T12:00:00Z".parse().unwrap();
+        assert_eq!(computer_detail(&computers[0], now), "connected");
+        assert_eq!(computer_detail(&computers[1], now), "not seen yet");
+        let seen = a_computer("work-laptop", "2026-12-30T10:00:00Z", false);
+        assert!(computer_detail(&seen, now).starts_with("last seen "));
+        let allowed = ComputerView {
+            agent: AgentAccess::Yes,
+            ..seen
+        };
+        assert!(computer_detail(&allowed, now).ends_with(", may use the Thock Agent"));
+    }
+
+    #[test]
+    fn a_copys_row_says_how_it_stands() {
+        let noon = "2026-12-30T12:00:00Z".parse().unwrap();
+        let hours_ago = |hours| Some(noon - chrono::TimeDelta::hours(hours));
+        let row = |copy: &CopyStatus| status_for_copy(copy, 0, noon);
+        let calm = CopyStatus {
+            owner: "home-server".into(),
+            is_connected: true,
+            is_looking: true,
+            last_connected: hours_ago(1),
+            ..CopyStatus::default()
+        };
+        assert_eq!(row(&calm).summary.as_ref(), "up to date");
+        assert!(!row(&calm).needs_user());
+        let sending = CopyStatus {
+            waiting: 3,
+            oldest_waiting: hours_ago(0),
+            ..calm.clone()
+        };
+        assert_eq!(row(&sending).summary.as_ref(), "sending 3 changes");
+        assert!(!row(&sending).needs_user());
+
+        let away = CopyStatus {
+            is_connected: false,
+            is_looking: false,
+            last_connected: hours_ago(24),
+            ..sending
+        };
+        assert_eq!(
+            row(&away).summary.as_ref(),
+            "home-server not found since yesterday; 3 changes are kept here"
+        );
+        assert!(!row(&away).needs_user());
+        assert_eq!(
+            row(&away).primary_action().map(|action| action.kind),
+            Some(ActionKind::AddOwnerAddress)
+        );
+        let never = CopyStatus {
+            last_connected: None,
+            waiting: 0,
+            ..away.clone()
+        };
+        assert_eq!(
+            row(&never).summary.as_ref(),
+            "home-server not found; your changes are kept here"
+        );
+
+        // What the person has to know of.
+        let old = CopyStatus {
+            oldest_waiting: hours_ago(25),
+            ..away
+        };
+        assert!(row(&old).needs_user());
+        let refused = CopyStatus {
+            refused: vec![("a.md".to_string(), "There is a link in its place.".into())],
+            ..calm.clone()
+        };
+        assert_eq!(row(&refused).summary.as_ref(), "1 file could not be sent");
+        let detail = row(&refused).detail.unwrap();
+        assert_eq!(detail.as_ref(), "a.md: There is a link in its place.");
+        assert!(row(&refused).needs_user());
+        let second = status_for_copy(&calm, 1, noon);
+        assert!(second.needs_user());
+        assert_eq!(second.summary.as_ref(), "a note has a second version");
+        let turned_away = CopyStatus {
+            is_connected: false,
+            is_looking: false,
+            refusal: Some("This computer was disconnected.".into()),
+            ..calm.clone()
+        };
+        assert_eq!(
+            row(&turned_away).primary_action().map(|action| action.kind),
+            Some(ActionKind::JoinVault)
+        );
+
+        let restored = CopyStatus {
+            restored: Some(crate::owner_sync::Restored {
+                at: noon,
+                second_versions: 0,
+            }),
+            ..calm
+        };
+        assert!(row(&restored).detail.unwrap().contains("home-server"));
+        assert!(!row(&restored).needs_user());
+    }
+
+    /// The status bar renders with every frame, so it may not walk the vault
+    /// each time, and with one computer never (V65 G9).
+    #[gpui::test]
+    async fn the_vault_is_only_walked_when_it_changed(cx: &mut TestAppContext) {
+        use crate::vault_role::tests::vault_as;
+        let first = "a (second version, work-laptop, 2026-12-30 14.05).md";
+        let another = "b (second version, work-laptop, 2026-12-30 14.06).md";
+        for role in [VaultRole::Solo, VaultRole::Owner] {
+            let files = [(".thock/config.toml", "schema = 1\n"), (first, "a\n")];
+            let vault = vault_as(&role, &files, cx).await;
+            let project = vault.project.clone();
+            let service = cx
+                .update(|cx| computer_service::service_for_project(&project, cx))
+                .unwrap();
+            crate::computer_link::tests::wait_until(cx, "the list is read", || {
+                role != VaultRole::Owner
+                    || service.read_with(cx, |service, _| !service.computers().is_empty())
+            })
+            .await;
+            cx.run_until_parked();
+            let indicator = cx.new(|cx| SyncStatusIndicator::for_project(project, cx));
+            indicator.read_with(cx, |indicator, cx| {
+                let row = indicator.computers_status(cx);
+                assert_eq!(row.is_none(), role == VaultRole::Solo);
+                let has_looked = indicator.second_versions.borrow().seen.is_some();
+                assert_eq!(has_looked, role == VaultRole::Owner);
+            });
+            let count = |cx: &TestAppContext| {
+                indicator.read_with(cx, |indicator, cx| indicator.second_versions(cx).len())
+            };
+            assert_eq!(count(cx), 1);
+            // What isn't in the folder shows that nothing looked again.
+            indicator.read_with(cx, |indicator, _| {
+                let mut found = indicator.second_versions.borrow_mut();
+                let version = found.found[0].clone();
+                found.found = Rc::new(vec![version; 5]);
+            });
+            assert_eq!(count(cx), 5);
+            let path = vault.root.join(another);
+            vault.fs.write(&path, b"b\n").await.unwrap();
+            cx.run_until_parked();
+            assert_eq!(count(cx), 2);
+        }
+    }
+
+    #[gpui::test]
+    async fn the_popover_names_the_owner_among_the_computers(cx: &mut TestAppContext) {
+        use crate::vault_role::VaultRole;
+        use crate::vault_role::tests::{all_roles, vault_as};
+        for role in all_roles().into_iter().chain([VaultRole::Viewer]) {
+            let vault = vault_as(&role, &[(".thock/config.toml", "schema = 1\n")], cx).await;
+            let project = vault.project.clone();
+            let service = cx
+                .update(|cx| computer_service::service_for_project(&project, cx))
+                .unwrap();
+            crate::computer_link::tests::wait_until(cx, "the list is read", || {
+                role != crate::vault_role::VaultRole::Owner
+                    || service.read_with(cx, |service, _| !service.computers().is_empty())
+            })
+            .await;
+            cx.run_until_parked();
+            let indicator = cx.new(|cx| SyncStatusIndicator::for_project(project, cx));
+            let computers = indicator.read_with(cx, |indicator, cx| indicator.computers(cx));
+            let computers: Vec<(&str, &str)> = computers
+                .iter()
+                .map(|(name, detail)| (name.as_str(), detail.as_str()))
+                .collect();
+            let row = indicator.read_with(cx, |indicator, cx| indicator.computers_status(cx));
+            assert_eq!(
+                row.is_some_and(|row| row.summary.contains("another Thock on this computer")),
+                role == VaultRole::Viewer
+            );
+            let expected: &[(&str, &str)] = match role {
+                VaultRole::Viewer => &[],
+                crate::vault_role::VaultRole::Solo => &[],
+                crate::vault_role::VaultRole::Owner => &[
+                    ("home-server", "owner · this computer"),
+                    ("work-laptop", "not seen yet"),
+                ],
+                crate::vault_role::VaultRole::Editor { .. } => {
+                    &[("home-server", "owner"), ("home-server", "this computer")]
+                }
+            };
+            assert_eq!(computers, expected);
+        }
     }
 }

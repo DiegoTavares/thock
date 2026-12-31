@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod agent_credential;
 pub mod agent_details;
 pub mod agent_panel;
 pub mod backlog;
@@ -8,12 +9,19 @@ pub mod calendar;
 pub mod calendar_google;
 pub mod calendar_service;
 pub mod chat_panel;
+pub mod command_line;
+pub mod computer_link;
+pub mod computer_pickers;
+pub mod computer_service;
 pub mod connect_agent;
+pub mod connect_computer;
 pub mod connect_phone;
+pub mod copy_modals;
 pub mod day_plan;
 pub mod day_planner_panel;
 pub mod desk_layout;
 pub mod desk_panel;
+pub mod editor_sync;
 pub mod email_note_view;
 pub mod email_reader;
 pub mod getting_started;
@@ -21,6 +29,9 @@ pub mod gmail;
 pub mod gmail_google;
 pub mod gmail_service;
 pub mod google_auth;
+pub mod handover;
+pub mod handover_modals;
+pub mod headless;
 pub mod health_check_in;
 pub mod health_prompt;
 pub mod health_timeline;
@@ -39,6 +50,9 @@ pub mod masthead;
 pub mod memory;
 pub mod notes;
 pub mod nudges;
+#[cfg(unix)]
+pub mod owner_commands;
+pub mod owner_sync;
 pub mod plus;
 pub mod readwise;
 pub mod readwise_service;
@@ -53,13 +67,20 @@ pub mod reminders_panel;
 pub mod routine_collections;
 pub mod routines;
 pub mod routines_panel;
+pub mod secrets_file;
+pub mod service_install;
 pub mod sync_status;
+pub mod sync_write;
 pub mod tag_service;
 pub mod tasks_google;
 pub mod thock_theme;
 pub mod today_note;
 pub mod ui;
 pub mod vault;
+mod vault_folder;
+pub mod vault_lock;
+pub mod vault_role;
+mod vault_secrets;
 pub mod vault_sync;
 pub mod web_pane;
 pub mod wikilink_completion;
@@ -94,6 +115,9 @@ pub struct ThockSettings {
     /// How the side panels tuck away while you type, or `None` when they
     /// stay (V54 §6).
     pub tides: Option<TidesSettings>,
+    /// Whether other computers may edit a copy of a vault (V65). While it is
+    /// off nothing of it shows and nothing listens.
+    pub computers: bool,
 }
 
 /// The page's measure, in characters of the body font.
@@ -138,6 +162,10 @@ impl settings::Settings for ThockSettings {
                     Some(TidesSettings::from_content(tides))
                 }
             },
+            computers: thock
+                .vault_sync
+                .and_then(|vault_sync| vault_sync.computers)
+                .unwrap_or(true),
         }
     }
 }
@@ -196,6 +224,8 @@ pub use sync_status::SyncStatusIndicator;
 pub use vault::{Vault, VaultStatus, default_vault_path, scaffold_vault};
 
 pub fn init(cx: &mut App) {
+    // Before every service that asks which computer it runs on.
+    vault_role::init(cx);
     routines_panel::init(cx);
     desk_panel::init(cx);
     agent_panel::init(cx);
@@ -219,6 +249,7 @@ pub fn init(cx: &mut App) {
     sync_status::init(cx);
     vault_sync::init(cx);
     bridge_service::init(cx);
+    computer_service::init(cx);
     // After vault sync, so a vault's sync service exists before the
     // today-note service asks whether its first pass has settled.
     today_note::init(cx);

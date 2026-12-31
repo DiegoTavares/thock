@@ -1,10 +1,12 @@
 //! The part of vault sync (spec `thock/specs/v34-vault-sync-api.md`) that must
 //! behave identically on the desk and on the phone: how a write document is
 //! read, how it finds its target in a note, how it is applied, how lines and
-//! sections are hashed, and how blobs are sealed. No I/O, no async, no UI, so
-//! the same code compiles for iOS.
+//! sections are hashed, and how blobs are sealed; and the rules two computers
+//! follow when both edit one vault (spec `v65-vault-owner.md`). No I/O, no
+//! async, no UI, so the same code compiles for iOS.
 
 mod apply;
+mod computers;
 mod dates;
 mod envelope;
 mod health;
@@ -15,6 +17,14 @@ mod tags;
 mod write;
 
 pub use apply::{Applied, Outcome, apply, effect_present};
+pub use computers::{
+    AppliedLog, AppliedRecord, ChangeOutcome, ChangeResult, ComputerChangeRecord, DeleteChange,
+    DeleteDecision, EarlierAnswer, EditingComputer, EditorAction, EditorNotice, LocalFile,
+    PathState, Position, PutChange, PutDecision, RefusedChange, Replayed, Row, SecondVersionName,
+    SentChange, SmallWriteRecord, Stamp, already_here, check_value, continues, decide_delete,
+    decide_put, is_second_version_path, reduce_device_name, replay, second_version_name,
+    second_version_names, small_write_between,
+};
 pub use dates::{format_date, parse_date};
 pub use envelope::{Context, SealError, content_hash, key_check, open, seal, seal_with_nonce};
 pub use health::{
@@ -55,8 +65,14 @@ pub const SYNCABLE_EXTENSIONS: [&str; 5] = ["md", "txt", "toml", "json", "csv"];
 /// images folder only (V39 §6.1).
 pub const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 /// Folders whose contents never sync, whatever their extension.
-pub const EXCLUDED_PREFIXES: [&str; 4] =
-    [".thock/history/", ".thock/cache/", ".thock/sync/", ".git/"];
+pub const EXCLUDED_PREFIXES: [&str; 6] = [
+    ".thock/history/",
+    ".thock/history-incoming/",
+    ".thock/history-since-joining/",
+    ".thock/cache/",
+    ".thock/sync/",
+    ".git/",
+];
 /// Longest path the server accepts, in bytes of UTF-8.
 pub const MAX_PATH_BYTES: usize = 1024;
 
@@ -69,6 +85,82 @@ pub fn is_syncable_path(path: &str) -> bool {
             .iter()
             .any(|allowed| extension.eq_ignore_ascii_case(allowed))
     })
+}
+
+/// Whether the file at `path`, relative to the vault, goes to the person's
+/// other computers (V65 §7.5): any file, whatever its extension, but for the
+/// app's own records and the files sync itself leaves for a moment. Also
+/// `false` for a path that is no plain relative one, so a path that travels
+/// can be joined to the vault's folder; symbolic links are the caller's to
+/// look for.
+pub fn travels(path: &str) -> bool {
+    if path.is_empty() || path.len() > MAX_PATH_BYTES {
+        return false;
+    }
+    if path.contains('\\') || path.chars().any(char::is_control) {
+        return false;
+    }
+    if path
+        .split('/')
+        .any(|segment| matches!(segment, "" | "." | "..") || segment.len() > 255)
+    {
+        return false;
+    }
+    // A repository anywhere in the vault: its hooks and settings run commands
+    // on the computer that has it.
+    if path.split('/').any(|segment| folded(segment) == ".git") {
+        return false;
+    }
+    // On some disks `.Thock/Sync` is the same folder, and so is one with the
+    // long s of `.thock/\u{17f}ync`. None of the app's folders has such a
+    // letter, so all of them are refused there.
+    let mut segments = path.split('/');
+    let first = segments.next().unwrap_or_default();
+    if folded(first) == ".thock" && !(first.is_ascii() && segments.next().is_none_or(str::is_ascii))
+    {
+        return false;
+    }
+    let lower = format!("{}/", path.to_lowercase());
+    if EXCLUDED_PREFIXES
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return false;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let is_staged = name.strip_prefix(".tmp").is_some_and(|random| {
+        random.len() == 16 && random.bytes().all(|byte| byte.is_ascii_hexdigit())
+    });
+    !is_staged
+}
+
+/// Whether only the vault's owner writes the file at `path`, which travels to
+/// the other computers and never from them (V65 §9.7): the state of the agents
+/// server. A client written into its list would keep its access after the
+/// computer that wrote it is disconnected.
+pub fn only_the_owner_writes(path: &str) -> bool {
+    let lower = format!("{}/", path.to_lowercase());
+    if lower.starts_with(".thock/state/bridge/") {
+        return true;
+    }
+    // To some disk a name with other letters may be `bridge` too.
+    let name = lower.strip_prefix(".thock/state/");
+    name.is_some_and(|rest| !rest.split('/').next().is_none_or(str::is_ascii))
+}
+
+/// A name as the most lenient disk compares it: without case, and without the
+/// characters that can't be seen.
+fn folded(name: &str) -> String {
+    name.chars()
+        .filter(|character| {
+            !matches!(character,
+                '\u{200c}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{206a}'..='\u{206f}'
+                | '\u{feff}')
+        })
+        .flat_map(char::to_lowercase)
+        .collect()
 }
 
 /// Whether `path` is a picture that syncs as bytes (V39 §6.1): the same
@@ -152,6 +244,85 @@ mod tests {
         assert!(is_syncable_image_path("pictures/a.png", "pictures"));
         assert!(!is_syncable_image_path("images/a.png", "pictures"));
         assert!(!is_syncable_image_path("images/a.png", ""));
+    }
+
+    #[test]
+    fn every_file_travels_but_the_apps_own() {
+        for path in [
+            "daily/2026-10-02.md",
+            "scan.pdf",
+            "video/holiday.mov",
+            "no-extension",
+            ".thock/config.toml",
+            ".thock/synced.md",
+            ".gitignore",
+            "notes/cafe\u{301}.md",
+            ".tmpfiles",
+            "notes/git/x.md",
+            "a.git.md",
+            "projects/site.git/x.md",
+            "projects/site/.gitignore",
+            ".thock/routines/caf\u{e9}/skills/\u{17f}.md",
+            "\u{17f}ync/x.md",
+        ] {
+            assert!(travels(path), "{path}");
+        }
+        let long_name = "a".repeat(256);
+        for path in [
+            "",
+            "/etc/passwd",
+            "notes/",
+            "a//b.md",
+            "../b.md",
+            "notes/../../b.md",
+            "a\\b.md",
+            "a\n.md",
+            ".thock/sync",
+            ".thock/sync/state.json",
+            ".Thock/Sync/state.json",
+            ".thock/history/HEAD",
+            ".thock/cache/x",
+            ".git/config",
+            ".git",
+            ".GIT/config",
+            "projects/site/.git/hooks/x",
+            "projects/site/.Git/config",
+            "projects/site/.git",
+            "notes/.tmp0123456789abcdef",
+            ".thock/\u{17f}ync/x",
+            ".thock/hi\u{17f}tory/x",
+            ".thock/hi\u{fb06}ory/x",
+            ".Thock/\u{17f}ync",
+            ".thoc\u{212a}/sync/x",
+            ".thock/sy\u{200c}nc/x",
+            ".th\u{200c}ock/sync/x",
+            ".th\u{200c}ock/config.toml",
+            "projects/.g\u{200c}it/hooks/x",
+            long_name.as_str(),
+        ] {
+            assert!(!travels(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_agents_servers_state_is_written_by_the_owner_only() {
+        for path in [
+            ".thock/state/bridge/clients.toml",
+            ".Thock/State/bridge/pending.toml",
+            ".thock/state/Bridge",
+            ".thock/state/brid\u{200c}ge/clients.toml",
+        ] {
+            assert!(only_the_owner_writes(path), "{path}");
+        }
+        for path in [
+            ".thock/state/bridges.toml",
+            ".thock/state/health.toml",
+            ".thock/routines/agents/bridge.toml",
+            "state/bridge/clients.toml",
+            "daily/2026-10-02.md",
+        ] {
+            assert!(!only_the_owner_writes(path), "{path}");
+        }
     }
 
     #[test]

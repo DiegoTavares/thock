@@ -419,6 +419,11 @@ impl From<String> for HostError {
 /// What a tool needs from whoever holds the vault: the desk over its file
 /// system, or the client over its cache and outbox when the desk is away.
 pub trait ToolHost {
+    /// Whether the reads are for an agent behind the health wall (V59 §10):
+    /// all of them, but those on the desk's own computer.
+    fn is_walled(&self) -> bool {
+        true
+    }
     fn context(&mut self) -> impl Future<Output = Result<String, HostError>>;
     fn memory_index(&mut self) -> impl Future<Output = Result<String, HostError>>;
     fn search(
@@ -442,7 +447,7 @@ pub trait ToolHost {
         meta: &CallMeta,
     ) -> impl Future<Output = Result<WriteOutcome, HostError>>;
     /// The lines tagged `query.tag` or below it, newest first. `dispatch` has
-    /// already refused the health tag.
+    /// already refused the health tag behind the wall.
     fn tagged(
         &mut self,
         query: &TagQuery,
@@ -686,7 +691,7 @@ async fn call_tool<H: ToolHost>(
         }
         "tagged" => {
             let query = parse_tag_query(&arguments)?;
-            match crate::rules::check_tag_query(&query.tag) {
+            match crate::rules::check_tag_query(&query.tag, host.is_walled()) {
                 Ok(tag) => {
                     let query = TagQuery { tag, ..query };
                     host.tagged(&query)
@@ -744,8 +749,12 @@ pub fn accepted_call_date(date: Option<NaiveDate>, today: NaiveDate) -> Option<N
 
 /// Checks a write's arguments the way the desk will, minus the person's
 /// do-not-keep list, so a line that can never land is refused before it is
-/// queued (M3).
-pub fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), HostError> {
+/// queued (M3). `is_walled` as in [`ToolHost::is_walled`].
+pub fn validate_tool_arguments(
+    name: &str,
+    arguments: &Value,
+    is_walled: bool,
+) -> Result<(), HostError> {
     match name {
         "remember" => {
             let fact = arguments
@@ -767,7 +776,7 @@ pub fn validate_tool_arguments(name: &str, arguments: &Value) -> Result<(), Host
         }
         "tagged" => {
             let query = parse_tag_query(arguments)?;
-            crate::rules::check_tag_query(&query.tag)?;
+            crate::rules::check_tag_query(&query.tag, is_walled)?;
         }
         _ => {}
     }
@@ -1283,13 +1292,17 @@ mod tests {
 
     #[test]
     fn write_arguments_are_checked_before_they_queue() {
-        assert!(validate_tool_arguments("remember", &json!({"fact": "Likes tea"})).is_ok());
-        assert!(validate_tool_arguments("remember", &json!({"fact": ""})).is_err());
-        assert!(validate_tool_arguments("remember", &json!({})).is_err());
-        assert!(validate_tool_arguments("note_today", &json!({"lines": ["a", "- b"]})).is_err());
-        assert!(validate_tool_arguments("note_today", &json!({"line": "Shipped it."})).is_ok());
-        assert!(validate_tool_arguments("search", &json!({"query": "  "})).is_err());
-        assert!(validate_tool_arguments("context", &json!({})).is_ok());
+        assert!(validate_tool_arguments("remember", &json!({"fact": "Likes tea"}), true).is_ok());
+        assert!(validate_tool_arguments("remember", &json!({"fact": ""}), true).is_err());
+        assert!(validate_tool_arguments("remember", &json!({}), true).is_err());
+        assert!(
+            validate_tool_arguments("note_today", &json!({"lines": ["a", "- b"]}), true).is_err()
+        );
+        assert!(
+            validate_tool_arguments("note_today", &json!({"line": "Shipped it."}), true).is_ok()
+        );
+        assert!(validate_tool_arguments("search", &json!({"query": "  "}), true).is_err());
+        assert!(validate_tool_arguments("context", &json!({}), true).is_ok());
     }
 
     #[test]
@@ -1335,8 +1348,12 @@ mod tests {
                 result.first_text()
             );
             assert!(
-                validate_tool_arguments("tagged", &json!({"tag": tag})).is_err(),
+                validate_tool_arguments("tagged", &json!({"tag": tag}), true).is_err(),
                 "{tag}: refused before it could queue"
+            );
+            assert!(
+                validate_tool_arguments("tagged", &json!({"tag": tag}), false).is_ok(),
+                "{tag}: the desk's own agents may ask"
             );
         }
         assert_eq!(

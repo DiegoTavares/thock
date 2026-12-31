@@ -11,6 +11,7 @@ use base64::Engine as _;
 use futures::AsyncReadExt as _;
 use gpui::AsyncApp;
 use http_client::{AsyncBody, HttpClient, Request, http};
+use oauth_callback_server::{OAuthCallbackServerConfig, start_oauth_callback_server_with_config};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 use std::path::Path;
@@ -20,6 +21,8 @@ use std::time::{Duration, Instant};
 use crate::calendar::GoogleClientOverride;
 use crate::calendar_google::{CalendarListEntry, list_calendars};
 use crate::vault::VAULT_MARKER_DIR;
+use crate::vault_secrets::KeptSecret;
+use crate::{headless, vault_role};
 
 /// `.thock/google.toml` (V13 §7.4): what belongs to the *connection* rather
 /// than to any feature — the account, and the optional `[google]` client
@@ -47,6 +50,9 @@ pub const SCOPES: [&str; 3] = [
 /// Asked for only by the Gmail archive opt-in (V53 §7.5), never by the
 /// plain connect, so a vault that never opts in stays read-only.
 pub const GMAIL_MODIFY_SCOPE: &str = "https://www.googleapis.com/auth/gmail.modify";
+
+/// What Google calls back with when the person says no.
+const ACCESS_DENIED: &str = "access_denied";
 
 const AUTH_ENDPOINT: &str = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_ENDPOINT: &str = "https://oauth2.googleapis.com/token";
@@ -330,6 +336,7 @@ fn opt_in_grant_is_complete(granted: Option<&str>) -> Result<bool> {
 /// Revokes the whole stored grant at Google and forgets it locally, for
 /// the "Reconnect read-only" path (V53 §5.3). Google has no per-scope revoke.
 pub async fn revoke_grant(http: Arc<dyn HttpClient>, cx: &mut AsyncApp) -> Result<()> {
+    vault_role::ensure_none_is_moving(cx)?;
     if let Some((_, token)) = read_refresh_token(cx).await? {
         let body = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("token", &token)
@@ -378,13 +385,33 @@ async fn authorize(
         .encode(Sha256::digest(verifier.as_bytes()));
     let state = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(rand::random::<[u8; 16]>());
 
-    let (redirect_uri, callback) = oauth_callback_server::start_oauth_callback_server()?;
+    let sign_in_time = cx.update(|cx| headless::sign_in_time(cx));
+    let mut server = OAuthCallbackServerConfig::default();
+    if let Some(sign_in_time) = sign_in_time {
+        server.timeout = sign_in_time;
+    }
+    let (redirect_uri, callback) = start_oauth_callback_server_with_config(server)?;
     let auth_url = build_auth_url(&client.client_id, &redirect_uri, &challenge, &state, scopes);
-    cx.update(|cx| cx.open_url(&auth_url));
+    cx.update(|cx| {
+        if headless::is_headless(cx) {
+            // There is no screen here to open a browser on.
+            headless::show_sign_in(headless::sign_in_elsewhere(&auth_url, &redirect_uri), cx);
+        } else {
+            cx.open_url(&auth_url);
+        }
+    });
 
-    let params = callback
-        .await
-        .context("the sign-in window was closed before authorization completed")??;
+    let params = match callback.await {
+        Err(_) if sign_in_time.is_some() => {
+            bail!("nobody finished the sign-in in time. Start it again to get a new address")
+        }
+        Ok(Err(error)) if sign_in_time.is_some() && error.to_string().contains(ACCESS_DENIED) => {
+            bail!("the sign-in was refused on Google's page")
+        }
+        answered => {
+            answered.context("the sign-in window was closed before authorization completed")??
+        }
+    };
     if params.state != state {
         bail!("OAuth state mismatch — rejecting the callback");
     }
@@ -563,6 +590,16 @@ pub(crate) fn token_lifetime(expires_in: Option<u64>) -> Duration {
     Duration::from_secs(expires_in.unwrap_or(3600).saturating_sub(60).max(60))
 }
 
+pub(crate) fn kept_secrets() -> [KeptSecret; 2] {
+    [
+        KeptSecret::new("the Google sign-in", KEYCHAIN_URL),
+        KeptSecret::new(
+            "the older sign-in for Google Calendar alone",
+            LEGACY_CALENDAR_KEYCHAIN_URL,
+        ),
+    ]
+}
+
 /// `(email, refresh token)` from the unified keychain slot, or `None` when
 /// nothing is stored. Gmail uses this: a legacy calendar-only token lacks the
 /// Gmail scope, so falling back would only trade a clear "connect" affordance
@@ -590,23 +627,27 @@ async fn read_from(keychain_url: &str, cx: &AsyncApp) -> Result<Option<(String, 
 }
 
 /// Stores the unified refresh token and retires the legacy calendar-only
-/// entry, whose failure to delete (it may simply not exist) is only logged.
+/// entry, whose failure to delete (it may simply not exist) is only logged. It
+/// stays while a vault is being handed over, which it may go with.
 pub async fn write_refresh_token(email: &str, token: &str, cx: &AsyncApp) -> Result<()> {
     let provider = cx.update(|cx| zed_credentials_provider::global(cx));
     provider
         .write_credentials(KEYCHAIN_URL, email, token.as_bytes(), cx)
         .await?;
-    if let Err(error) = provider
-        .delete_credentials(LEGACY_CALENDAR_KEYCHAIN_URL, cx)
-        .await
+    if !cx.update(|cx| vault_role::is_any_moving(cx))
+        && let Err(error) = provider
+            .delete_credentials(LEGACY_CALENDAR_KEYCHAIN_URL, cx)
+            .await
     {
         log::debug!("Thock: no legacy Google credential to retire: {error:#}");
     }
     Ok(())
 }
 
-/// Deletes both the unified and the legacy keychain entries.
+/// Deletes both the unified and the legacy keychain entries. Refuses while a
+/// vault is being handed over, which they go with.
 pub async fn delete_refresh_token(cx: &AsyncApp) -> Result<()> {
+    vault_role::ensure_none_is_moving(cx)?;
     let provider = cx.update(|cx| zed_credentials_provider::global(cx));
     let unified = provider.delete_credentials(KEYCHAIN_URL, cx).await;
     let legacy = provider
