@@ -517,7 +517,7 @@ fn find_group(
     Some(document.section(&found))
 }
 
-fn mark(line: &str) -> String {
+pub(crate) fn mark(line: &str) -> String {
     format!("{} {CONFLICT_MARKER}", line.trim_end())
 }
 
