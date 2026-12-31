@@ -25,6 +25,7 @@ const (
 	authVault
 	authAdmin
 	authBlobToken
+	authAgent
 )
 
 // Every route registered in routes(), with the credential it demands.
@@ -34,6 +35,11 @@ var routeTable = map[string]routeAuth{
 	"POST /v1/connect":                          authPublic,
 	"GET /v1/entitlement":                       authUser,
 	"POST /v1/disconnect":                       authUser,
+	"POST /v1/credential/rotate":                authUser,
+	"POST /v1/agent-credentials":                authUser,
+	"GET /v1/agent-credentials":                 authUser,
+	"DELETE /v1/agent-credentials/{id}":         authUser,
+	"DELETE /v1/agent-credentials/me":           authAgent,
 	"POST /v1/vault":                            authVault,
 	"GET /v1/vault":                             authVault,
 	"DELETE /v1/vault":                          authVault,

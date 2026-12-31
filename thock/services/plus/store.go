@@ -82,6 +82,7 @@ type ledgerEntry struct {
 var (
 	errNotFound        = errors.New("not found")
 	errInviteExhausted = errors.New("invite exhausted")
+	errCredentialInUse = errors.New("credential in use")
 )
 
 type store struct {
@@ -291,6 +292,34 @@ func (s *store) userByCredential(ctx context.Context, hash string) (user, error)
 	return scanUser(s.pool.QueryRow(ctx, "select "+userColumns+" from users where credential_hash = $1", hash))
 }
 
+// rotateCredential swaps the account's credential hash, only if it is still
+// oldHash and the account is active: errNotFound otherwise. A hash another
+// credential of any kind already has is refused, so a phone's or an agent's
+// credential can't become an account's.
+func (s *store) rotateCredential(ctx context.Context, id, oldHash, newHash string) error {
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var taken bool
+		err := tx.QueryRow(ctx, `select exists (select from users where credential_hash = $1 and id <> $2)
+			or exists (select from devices where credential_hash = $1)
+			or exists (select from agent_credentials where credential_hash = $1)`, newHash, id).Scan(&taken)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return errCredentialInUse
+		}
+		tag, err := tx.Exec(ctx, "update users set credential_hash = $3 where id = $1 and credential_hash = $2 and status = $4",
+			id, oldHash, newHash, string(userActive))
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return errNotFound
+		}
+		return nil
+	})
+}
+
 func (s *store) userByID(ctx context.Context, id string) (user, error) {
 	return scanUser(s.pool.QueryRow(ctx, "select "+userColumns+" from users where id = $1", id))
 }
@@ -314,7 +343,7 @@ func (s *store) listUsers(ctx context.Context) ([]user, error) {
 
 // saveAllowance persists the outcome of one pass of the allowance loop (cycle,
 // usage, gateway cap and state) together with the ledger lines explaining it.
-func (s *store) saveAllowance(ctx context.Context, u user, entries []ledgerEntry) error {
+func (s *store) saveAllowance(ctx context.Context, u user, agents []agentCredential, entries []ledgerEntry) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update users set
 			cycle_started_at = $2, usage_baseline_usd = $3, used_units = $4, adjust_units = $5,
@@ -329,6 +358,13 @@ func (s *store) saveAllowance(ctx context.Context, u user, entries []ledgerEntry
 		}
 		if tag.RowsAffected() == 0 {
 			return errNotFound
+		}
+		for _, agent := range agents {
+			_, err := tx.Exec(ctx, "update agent_credentials set gateway_limit_usd = $2, usage_baseline_usd = $3 where id = $1",
+				agent.ID, agent.Gateway.LimitUSD, agent.UsageBaselineUSD)
+			if err != nil {
+				return err
+			}
 		}
 		for _, entry := range entries {
 			if err := insertLedger(ctx, tx, entry); err != nil {
@@ -403,9 +439,11 @@ type allowanceChange struct {
 	Reset            bool
 	BaselineUSD      float64
 	PhoneBaselineUSD float64
-	AdjustUnits      int64
-	Note             string
-	At               time.Time
+	// The agent credentials with their new baselines.
+	Agents      []agentCredential
+	AdjustUnits int64
+	Note        string
+	At          time.Time
 }
 
 // applyAllowance records an admin change and clears the sync clock so the
@@ -422,6 +460,11 @@ func (s *store) applyAllowance(ctx context.Context, id string, change allowanceC
 				id, change.At, change.BaselineUSD, change.PhoneBaselineUSD)
 			if err != nil {
 				return err
+			}
+			for _, agent := range change.Agents {
+				if _, err := tx.Exec(ctx, "update agent_credentials set usage_baseline_usd = $2 where id = $1", agent.ID, agent.UsageBaselineUSD); err != nil {
+					return err
+				}
 			}
 			if err := insertLedger(ctx, tx, ledgerEntry{At: change.At, UserID: id, Source: "reset", Note: change.Note}); err != nil {
 				return err

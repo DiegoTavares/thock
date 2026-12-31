@@ -13,6 +13,7 @@ queues the phone's writes until the desk applies them.
 - `migrations/`: numbered SQL files, embedded in the binary and applied once each at startup.
 - `plans.go`: the plan shape and its validation.
 - `gateway.go`: the OpenRouter provisioning-key driver and the fake used without a key.
+- `agent_credentials.go`: credentials that open the Thock Agent only: routes, keys and storage.
 - `vault.go`: the sync routes, the device-or-user auth, path validation, the sweeper.
 - `vault_store.go`: vaults, devices, files, writes and pairings; versions and seqs under a row lock.
 - `blobs.go`: the blob store interface and the local store that serves signed URLs itself.
@@ -33,7 +34,7 @@ creates it, or Supabase's REST API serves it to anyone with the anon key
 
 The pool runs pgx in exec mode, which needs no server-side prepared statements, so a
 transaction-mode pooler (Supabase's port 6543) works as the URL. The gateway key secrets live
-in the `users` table: extractable by design (spec decision 12), bounded by their spend caps.
+in the `users` and `agent_credentials` tables: extractable by design (spec decision 12), bounded by their spend caps.
 
 ## How the allowance works
 
@@ -60,6 +61,16 @@ the worst case is twice the allowance. The phone key is revoked whenever the pho
 user is revoked; the next grant mints a fresh one. A user whose phone never asked has no phone
 key and costs no extra gateway calls.
 
+An agent credential (`tpa_…`, `thock/specs/v65-vault-owner.md` §7.8) lets another computer of the
+account use the Thock Agent. Each has a key of its own in `agent_credentials`, minted on its first
+`GET /v1/entitlement`, and that key joins the pool like the phone's: its spend counts, and it goes
+off and on with the others. An account holds at most 16, so the worst case above grows by one
+allowance per credential in use. Ending one deletes its key and keeps what it spent in the pool;
+when the gateway fails, the credential is dead anyway and the row stays listed for a retry. An agent
+key that is missing at the gateway is logged and counts as unspent this cycle; the account's other keys carry on.
+Revoking the user deletes every key. These credentials are looked up only by `resolveAgent`, never
+by the lookups the other routes share.
+
 ## API
 
 Errors are `{"error": "<a sentence the app shows as is>", "code": "<what the app branches on>"}`.
@@ -69,8 +80,13 @@ the status (`unauthorized`, `revoked`, `not_found`, …).
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | POST | `/v1/connect` | none | `{"invite_code", "device"}` → `{"credential", "entitlement"}` |
-| GET | `/v1/entitlement` | `Bearer <credential>` | plan, balance, model tiers, gateway key |
-| POST | `/v1/disconnect` | `Bearer <credential>` | revoke the keys (desk and phone) and the credential |
+| GET | `/v1/entitlement` | `Bearer <credential>` or `Bearer <agent credential>` | plan, balance, model tiers, the caller's own gateway key |
+| POST | `/v1/disconnect` | `Bearer <credential>` | revoke every key (desk, phone, agent credentials) and the credential |
+| POST | `/v1/credential/rotate` | `Bearer <credential>` | `{"new_credential_hash"}` → 204; the old credential is dead, everything else stays |
+| POST | `/v1/agent-credentials` | `Bearer <credential>` | `{"name"}` → `{"id", "name", "created_at", "last_used_at", "credential"}`, the credential this once |
+| GET | `/v1/agent-credentials` | `Bearer <credential>` | list them (no secrets) |
+| DELETE | `/v1/agent-credentials/{id}` | `Bearer <credential>` | end one and its key |
+| DELETE | `/v1/agent-credentials/me` | `Bearer <agent credential>` | end itself and its key |
 | GET | `/v1/vault/agent` | `Bearer <phone credential>` | the phone's grant: balance, model tiers, gateway base URL and the phone's own key |
 | POST | `/v1/vault/feedback` | `Bearer <phone credential>` | a problem report (`description`, `details`, up to three PNG/JPEG `screenshots` as base64) → an issue on the feedback repository, `{"number"}` back; 5 per phone per hour |
 | GET | `/admin/plans` | `Bearer <ADMIN_TOKEN>` | `units_per_dollar` and every plan |
@@ -80,7 +96,7 @@ the status (`unauthorized`, `revoked`, `not_found`, …).
 | GET | `/admin/invites` | admin | list invites |
 | GET | `/admin/users` | admin | list users (no secrets) |
 | POST | `/admin/users/{id}/allowance` | admin | `{"reset": true}`, `{"adjust_units": N}`, `{"plan": "id"}` |
-| POST | `/admin/users/{id}/revoke` | admin | kill both keys, lock the credential (also lapses the user's vault) |
+| POST | `/admin/users/{id}/revoke` | admin | kill every key, lock the credential (also lapses the user's vault) |
 | GET | `/admin/users/{id}/ledger` | admin | the user's ledger entries |
 | POST | `/admin/users/{id}/vault/lapse` | admin | `{"lapsed": true|false}`: what a billing driver does on cancel and renew |
 | GET | `/health` | none | `ok` when the database answers |

@@ -192,8 +192,13 @@ func newServer(store *store, gw gateway, adminToken string) *server {
 func (s *server) routes() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /v1/connect", s.handleConnect)
-	mux.HandleFunc("GET /v1/entitlement", s.withUser(s.handleEntitlement))
+	mux.HandleFunc("GET /v1/entitlement", s.withUserOrAgent(s.handleEntitlement, s.handleAgentEntitlement))
 	mux.HandleFunc("POST /v1/disconnect", s.withUser(s.handleDisconnect))
+	mux.HandleFunc("POST /v1/credential/rotate", s.withUser(s.handleCredentialRotate))
+	mux.HandleFunc("POST /v1/agent-credentials", s.withUser(s.handleAgentCreate))
+	mux.HandleFunc("GET /v1/agent-credentials", s.withUser(s.handleAgentList))
+	mux.HandleFunc("DELETE /v1/agent-credentials/{id}", s.withUser(s.handleAgentDelete))
+	mux.HandleFunc("DELETE /v1/agent-credentials/me", s.withAgent(s.handleAgentDeleteSelf))
 
 	mux.HandleFunc("POST /v1/vault", s.withVault(vaultCreateRoute, s.handleVaultCreate))
 	mux.HandleFunc("GET /v1/vault", s.withVault(vaultStatusRoute, s.handleVaultGet))
@@ -373,15 +378,19 @@ func (s *server) handleConnect(w http.ResponseWriter, r *http.Request) {
 func (s *server) handleEntitlement(w http.ResponseWriter, r *http.Request, u user) {
 	entitlement, err := s.entitlementFor(r.Context(), u.ID)
 	if err != nil {
-		if errors.Is(err, errPlanMissing) {
-			writeError(w, http.StatusServiceUnavailable, "Your plan isn't configured right now. Try again later.")
-			return
-		}
-		logf("error: entitlement for %s: %v", u.ID, err)
-		writeError(w, http.StatusBadGateway, "Couldn't read your balance right now. Try again in a minute.")
+		writeEntitlementError(w, u.ID, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, entitlement)
+}
+
+func writeEntitlementError(w http.ResponseWriter, userID string, err error) {
+	if errors.Is(err, errPlanMissing) {
+		writeError(w, http.StatusServiceUnavailable, "Your plan isn't configured right now. Try again later.")
+		return
+	}
+	logf("error: entitlement for %s: %v", userID, err)
+	writeError(w, http.StatusBadGateway, "Couldn't read your balance right now. Try again in a minute.")
 }
 
 func (s *server) handleDisconnect(w http.ResponseWriter, r *http.Request, u user) {
@@ -391,6 +400,38 @@ func (s *server) handleDisconnect(w http.ResponseWriter, r *http.Request, u user
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleCredentialRotate replaces the account's credential with one the caller
+// made, of which it sends only the hash (thock/specs/v65-vault-owner.md §7.7).
+// Every route reads the credential from the database on each request and nothing
+// else is keyed by it, so the old one is dead once this answers and the vault,
+// the phone, the gateway keys and the agent credentials stay as they were.
+func (s *server) handleCredentialRotate(w http.ResponseWriter, r *http.Request, u user) {
+	var request struct {
+		NewCredentialHash string `json:"new_credential_hash"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&request); err != nil {
+		writeError(w, http.StatusBadRequest, "The request wasn't readable.")
+		return
+	}
+	if !hex64.MatchString(request.NewCredentialHash) {
+		writeError(w, http.StatusBadRequest, "new_credential_hash must be 64 lower-case hex characters.")
+		return
+	}
+	err := s.store.rotateCredential(r.Context(), u.ID, u.CredentialHash, request.NewCredentialHash)
+	switch {
+	case errors.Is(err, errNotFound):
+		// Another rotation, or a revocation, got there first.
+		writeUnknownCredential(w)
+	case errors.Is(err, errCredentialInUse):
+		writeErrorCode(w, http.StatusConflict, "credential_in_use", "That credential can't be used. Try again with a new one.")
+	case err != nil:
+		logf("error: rotating the credential of %s: %v", u.ID, err)
+		writeError(w, http.StatusInternalServerError, "Couldn't replace your connection right now. Try again.")
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 var errPlanMissing = errors.New("plan missing")
@@ -408,29 +449,50 @@ func (s *server) entitlementFor(ctx context.Context, userID string) (entitlement
 	return s.allowanceLoop(ctx, u)
 }
 
-// keyUsage reads cumulative spend for the desk key and, when there is one,
-// the phone key.
-func (s *server) keyUsage(ctx context.Context, u user) (desk, phone float64, err error) {
-	desk, err = s.gateway.usage(ctx, u.Gateway.Hash)
-	if err != nil {
-		return 0, 0, err
+// keySpend is the cumulative spend of every key an account has; agents
+// follows the order of the credentials it was read for.
+type keySpend struct {
+	desk, phone float64
+	agents      []float64
+}
+
+// keyUsage reads cumulative spend for the desk key and, when there are any,
+// the phone key and the agent credentials' keys. An agent key that is gone at
+// the gateway counts as unspent this cycle instead of failing the account.
+func (s *server) keyUsage(ctx context.Context, u user, agents []agentCredential) (keySpend, error) {
+	spend := keySpend{agents: make([]float64, len(agents))}
+	var err error
+	if spend.desk, err = s.gateway.usage(ctx, u.Gateway.Hash); err != nil {
+		return keySpend{}, err
 	}
 	if u.PhoneGateway.Hash != "" {
-		phone, err = s.gateway.usage(ctx, u.PhoneGateway.Hash)
-		if err != nil {
-			return 0, 0, err
+		if spend.phone, err = s.gateway.usage(ctx, u.PhoneGateway.Hash); err != nil {
+			return keySpend{}, err
 		}
 	}
-	return desk, phone, nil
+	for i, agent := range agents {
+		if agent.Gateway.Hash == "" {
+			continue
+		}
+		spend.agents[i], err = s.gateway.usage(ctx, agent.Gateway.Hash)
+		if errors.Is(err, errGatewayKeyGone) {
+			logf("warning: the key of agent credential %s is gone at the gateway; its spend is not counted this cycle", agent.ID)
+			spend.agents[i] = agent.UsageBaselineUSD
+		} else if err != nil {
+			return keySpend{}, err
+		}
+	}
+	return spend, nil
 }
 
 // allowanceLoop rolls the cycle over when it has ended, pulls spend from the
 // gateway when the last sync is stale, computes the balance, and enforces it
 // at the gateway (disable at zero, re-enable once a top-up or a new cycle
-// restores a balance). The allowance is one pool: spend on the desk key and
-// on the phone key, each above its own cycle baseline, counts against it, and
-// both keys are disabled and re-enabled together. Everything the panel footer
-// and the phone's grant show comes from here. Callers hold syncMu.
+// restores a balance). The allowance is one pool: spend on the desk key, on
+// the phone key and on each agent credential's key, each above its own cycle
+// baseline, counts against it, and all of them are disabled and re-enabled
+// together. Everything the panel footer and the phone's grant show comes from
+// here. Callers hold syncMu.
 func (s *server) allowanceLoop(ctx context.Context, u user) (entitlementResponse, error) {
 	plan, config, err := s.store.plan(ctx, u.Plan)
 	if errors.Is(err, errNotFound) {
@@ -452,12 +514,16 @@ func (s *server) allowanceLoop(ctx context.Context, u user) (entitlementResponse
 		}, nil
 	}
 
+	agents, err := s.store.listAgents(ctx, u.ID)
+	if err != nil {
+		return entitlementResponse{}, err
+	}
 	before := u
 	changed := false
 	cycleEnds := u.CycleStartedAt.Add(plan.cycleLength())
 	rolledOver := false
 	if !now.Before(cycleEnds) {
-		usage, phoneUsage, err := s.keyUsage(ctx, u)
+		spend, err := s.keyUsage(ctx, u, agents)
 		if err != nil {
 			return entitlementResponse{}, err
 		}
@@ -465,8 +531,11 @@ func (s *server) allowanceLoop(ctx context.Context, u user) (entitlementResponse
 		for !now.Before(u.CycleStartedAt.Add(plan.cycleLength())) {
 			u.CycleStartedAt = u.CycleStartedAt.Add(plan.cycleLength())
 		}
-		u.UsageBaselineUSD = usage
-		u.PhoneUsageBaselineUSD = phoneUsage
+		u.UsageBaselineUSD = spend.desk
+		u.PhoneUsageBaselineUSD = spend.phone
+		for i := range agents {
+			agents[i].UsageBaselineUSD = spend.agents[i]
+		}
 		u.UsedUnits = 0
 		u.AdjustUnits = 0
 		u.LastSyncAt = now
@@ -474,11 +543,14 @@ func (s *server) allowanceLoop(ctx context.Context, u user) (entitlementResponse
 		changed = true
 		cycleEnds = u.CycleStartedAt.Add(plan.cycleLength())
 	} else if now.Sub(u.LastSyncAt) >= s.syncEvery {
-		usage, phoneUsage, err := s.keyUsage(ctx, u)
+		spend, err := s.keyUsage(ctx, u, agents)
 		if err != nil {
 			return entitlementResponse{}, err
 		}
-		spent := math.Max(0, usage-u.UsageBaselineUSD) + math.Max(0, phoneUsage-u.PhoneUsageBaselineUSD)
+		spent := math.Max(0, spend.desk-u.UsageBaselineUSD) + math.Max(0, spend.phone-u.PhoneUsageBaselineUSD)
+		for i, agent := range agents {
+			spent += math.Max(0, spend.agents[i]-agent.UsageBaselineUSD)
+		}
 		used := int64(math.Round(spent * config.UnitsPerDollar))
 		if used != u.UsedUnits {
 			u.UsedUnits = used
@@ -495,9 +567,9 @@ func (s *server) allowanceLoop(ctx context.Context, u user) (entitlementResponse
 	shouldBeExhausted := remaining <= 0
 	// The gateway's own cap is the hard stop even if this service is down:
 	// keep each key's equal to the spend that would end this cycle's
-	// allowance on that key alone. Unreachable and with both keys abused,
-	// that is twice the allowance at worst (V35 §5.1).
-	// A baseline lowered by a departed phone key's spend can put the desk
+	// allowance on that key alone. Unreachable and with every key abused,
+	// that is one allowance per key at worst (V35 §5.1).
+	// A baseline lowered by a departed key's spend can put the desk
 	// key's cap below zero, which no gateway should be asked to store.
 	wantLimit := math.Max(0, u.UsageBaselineUSD+float64(allowance)/config.UnitsPerDollar)
 	wantPhoneLimit := u.PhoneUsageBaselineUSD + float64(allowance)/config.UnitsPerDollar
@@ -512,13 +584,30 @@ func (s *server) allowanceLoop(ctx context.Context, u user) (entitlementResponse
 	}
 	if configurePhone {
 		// A failure here leaves the desk key already switched and nothing
-		// saved, so the next pass still sees the flip and configures both.
+		// saved, so the next pass still sees the flip and configures every key.
 		if err := s.gateway.configure(ctx, u.PhoneGateway.Hash, wantPhoneLimit, shouldBeExhausted); err != nil {
 			return entitlementResponse{}, err
 		}
 		u.PhoneGateway.LimitUSD = wantPhoneLimit
 	}
-	if configureDesk || configurePhone {
+	configureAgents := false
+	for i := range agents {
+		key := &agents[i].Gateway
+		wantAgentLimit := agents[i].UsageBaselineUSD + float64(allowance)/config.UnitsPerDollar
+		if key.Hash == "" || (!flipped && math.Abs(wantAgentLimit-key.LimitUSD) <= 1e-9) {
+			continue
+		}
+		err := s.gateway.configure(ctx, key.Hash, wantAgentLimit, shouldBeExhausted)
+		if errors.Is(err, errGatewayKeyGone) {
+			// The limit is still recorded below, or every read would try again.
+			logf("warning: the key of agent credential %s is gone at the gateway; nothing to configure", agents[i].ID)
+		} else if err != nil {
+			return entitlementResponse{}, err
+		}
+		key.LimitUSD = wantAgentLimit
+		configureAgents = true
+	}
+	if configureDesk || configurePhone || configureAgents {
 		u.Exhausted = shouldBeExhausted
 		changed = true
 	}
@@ -530,7 +619,7 @@ func (s *server) allowanceLoop(ctx context.Context, u user) (entitlementResponse
 		} else if u.UsedUnits != before.UsedUnits {
 			entries = append(entries, ledgerEntry{At: now, UserID: u.ID, Units: u.UsedUnits - before.UsedUnits, Source: "sync"})
 		}
-		if err := s.store.saveAllowance(ctx, u, entries); err != nil {
+		if err := s.store.saveAllowance(ctx, u, agents, entries); err != nil {
 			return entitlementResponse{}, err
 		}
 	} else if u.LastSyncAt.After(before.LastSyncAt) {
@@ -565,40 +654,51 @@ func (s *server) allowanceLoop(ctx context.Context, u user) (entitlementResponse
 	}, nil
 }
 
-// mintPhoneKey gives the user a phone key capped where a desk key minted now
-// would be: this cycle's allowance, from zero spend. Callers hold syncMu, so
-// two first grants can't both mint.
-func (s *server) mintPhoneKey(ctx context.Context, u user) (user, error) {
+// mintExtraKey mints a key beside the user's desk key, capped where a desk key
+// minted now would be: this cycle's allowance, from zero spend. The caller
+// stores it, or revokes it with revokeOrphanKey.
+func (s *server) mintExtraKey(ctx context.Context, u user, label string) (gatewayKey, error) {
 	plan, config, err := s.store.plan(ctx, u.Plan)
 	if errors.Is(err, errNotFound) {
-		return user{}, errPlanMissing
+		return gatewayKey{}, errPlanMissing
 	}
 	if err != nil {
-		return user{}, err
+		return gatewayKey{}, err
 	}
 	allowance := max(plan.AllowanceUnits+u.AdjustUnits, 0)
 	limit := float64(allowance) / config.UnitsPerDollar
-	key, err := s.gateway.mint(ctx, "thock-plus-"+u.ID+"-phone", limit)
+	key, err := s.gateway.mint(ctx, "thock-plus-"+u.ID+"-"+label, limit)
 	if err != nil {
-		return user{}, err
-	}
-	revokeOrphan := func() {
-		if err := s.gateway.revoke(context.Background(), key.Hash); err != nil {
-			logf("warning: couldn't revoke phone key %s, minted for %s but never stored: %v", key.Hash, u.ID, err)
-		}
+		return gatewayKey{}, err
 	}
 	if u.Exhausted {
 		// Keys are minted enabled, and the loop only reconfigures on a
 		// change, so a key born into a spent allowance is switched off here.
 		if err := s.gateway.configure(ctx, key.Hash, limit, true); err != nil {
-			revokeOrphan()
-			return user{}, err
+			s.revokeOrphanKey(u.ID, key)
+			return gatewayKey{}, err
 		}
+	}
+	return key, nil
+}
+
+func (s *server) revokeOrphanKey(userID string, key gatewayKey) {
+	if err := s.gateway.revoke(context.Background(), key.Hash); err != nil {
+		logf("warning: couldn't revoke key %s, minted for %s but never stored: %v", key.Hash, userID, err)
+	}
+}
+
+// mintPhoneKey gives the user a phone key. Callers hold syncMu, so two first
+// grants can't both mint.
+func (s *server) mintPhoneKey(ctx context.Context, u user) (user, error) {
+	key, err := s.mintExtraKey(ctx, u, "phone")
+	if err != nil {
+		return user{}, err
 	}
 	err = s.store.setPhoneKey(ctx, u.ID, key)
 	if errors.Is(err, errNotFound) {
 		// Another instance stored a key first; hand out that one.
-		revokeOrphan()
+		s.revokeOrphanKey(u.ID, key)
 		current, err := s.store.userByID(ctx, u.ID)
 		if err != nil {
 			return user{}, err
@@ -609,7 +709,7 @@ func (s *server) mintPhoneKey(ctx context.Context, u user) (user, error) {
 		return current, nil
 	}
 	if err != nil {
-		revokeOrphan()
+		s.revokeOrphanKey(u.ID, key)
 		return user{}, err
 	}
 	u.PhoneGateway = key
@@ -692,6 +792,9 @@ func (s *server) revokeUser(ctx context.Context, userID, note string) error {
 	// The phone key goes first and is forgotten at once, so a retry after a
 	// failure further down doesn't ask the gateway to delete it twice.
 	if err := s.revokePhoneKeyLocked(ctx, u, true); err != nil {
+		return err
+	}
+	if err := s.revokeAgentKeysLocked(ctx, u.ID); err != nil {
 		return err
 	}
 	if err := s.gateway.revoke(ctx, u.Gateway.Hash); err != nil {
@@ -908,12 +1011,20 @@ func (s *server) changeAllowance(ctx context.Context, userID string, request all
 	}
 	change := allowanceChange{Plan: request.Plan, Reset: request.Reset, AdjustUnits: request.AdjustUnits, Note: request.Note, At: s.now()}
 	if request.Reset {
-		usage, phoneUsage, err := s.keyUsage(ctx, u)
+		agents, err := s.store.listAgents(ctx, u.ID)
+		if err != nil {
+			return refuse(http.StatusInternalServerError, "internal", "Couldn't read the user's agent credentials: "+err.Error())
+		}
+		spend, err := s.keyUsage(ctx, u, agents)
 		if err != nil {
 			return refuse(http.StatusBadGateway, "upstream", "Couldn't read the gateway usage to reset from: "+err.Error())
 		}
-		change.BaselineUSD = usage
-		change.PhoneBaselineUSD = phoneUsage
+		change.BaselineUSD = spend.desk
+		change.PhoneBaselineUSD = spend.phone
+		for i := range agents {
+			agents[i].UsageBaselineUSD = spend.agents[i]
+		}
+		change.Agents = agents
 	}
 	return s.store.applyAllowance(ctx, userID, change)
 }
@@ -941,6 +1052,12 @@ func (s *server) handleAdminLedger(w http.ResponseWriter, r *http.Request) {
 
 // --- plumbing ---
 
+const revokedMessage = "Your Thock Plus access was turned off. Your own agent still works from the Agent panel."
+
+func writeUnknownCredential(w http.ResponseWriter) {
+	writeError(w, http.StatusUnauthorized, "That Thock Plus connection is no longer valid. Connect again with an invite code.")
+}
+
 func (s *server) withUser(next func(http.ResponseWriter, *http.Request, user)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		credential, ok := bearer(r)
@@ -950,7 +1067,7 @@ func (s *server) withUser(next func(http.ResponseWriter, *http.Request, user)) h
 		}
 		u, err := s.store.userByCredential(r.Context(), hashCredential(credential))
 		if errors.Is(err, errNotFound) {
-			writeError(w, http.StatusUnauthorized, "That Thock Plus connection is no longer valid. Connect again with an invite code.")
+			writeUnknownCredential(w)
 			return
 		}
 		if err != nil {
@@ -959,7 +1076,7 @@ func (s *server) withUser(next func(http.ResponseWriter, *http.Request, user)) h
 			return
 		}
 		if u.Status == userRevoked {
-			writeError(w, http.StatusForbidden, "Your Thock Plus access was turned off. Your own agent still works from the Agent panel.")
+			writeError(w, http.StatusForbidden, revokedMessage)
 			return
 		}
 		next(w, r, u)
