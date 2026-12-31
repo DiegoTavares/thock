@@ -666,6 +666,9 @@ async fn stopped_at(point: Point, home: &mut TestAppContext, laptop: &mut TestAp
         assert!(home.does_the_jobs() && laptop.is_copy_of(HOME));
         home.move_to(LAPTOP);
     }
+    if point == Point::OfferSent {
+        taken_or_moved_again(&mut home, &laptop).await;
+    }
     moved(&home, &laptop).await;
 
     let files = laptop.files();
@@ -682,6 +685,24 @@ async fn stopped_at(point: Point, home: &mut TestAppContext, laptop: &mut TestAp
             .all(|computer| computer.text(NOTE).unwrap().contains("- after"))
     })
     .await;
+}
+
+/// After a stop, the offer that was sent is made again, and what was saved since
+/// then goes to the other computer too. If that is there first, the offer is
+/// about older files and is declined, and the person moves the vault again.
+async fn taken_or_moved_again(home: &mut Computer<'_>, laptop: &Computer<'_>) {
+    eventually("the offer is answered", &[home, laptop], |both| {
+        both[0].failure().is_some() || both[0].is_copy_of(LAPTOP)
+    })
+    .await;
+    if let Some(failure) = home.failure() {
+        assert_eq!(
+            failure,
+            "work-laptop didn't have every file yet. Move the vault again."
+        );
+        assert!(home.does_the_jobs() && laptop.is_copy_of(HOME));
+        home.move_to(LAPTOP);
+    }
 }
 
 async fn assert_has_no_owners_part(computer: &Computer<'_>) {
@@ -2906,6 +2927,9 @@ async fn stopped_while_called(
     let stopped = if is_on_laptop { &mut laptop } else { &mut home };
     stopped.quit().await;
     stopped.start().await;
+    if point == Point::OfferSent {
+        taken_or_moved_again(&mut home, &laptop).await;
+    }
     moved(&home, &laptop).await;
     let files = laptop.files();
     assert!(files[NOTE].contains("saved during the move"));
