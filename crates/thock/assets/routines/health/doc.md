@@ -106,8 +106,12 @@ wrong.
 
 ## The dashboard
 
-**Dashboard** in this Routine's links draws your record as charts: sleep per night, resting
-heart rate, HRV, steps and workouts, your energy readings, and a grid of symptoms against what you had and the
+**Dashboard** in this Routine's links draws your record as charts. It opens with your activity:
+how many days in a row you have been active, how many days since the last time, and how many days
+a week you manage, over a chart of your workouts. An active day is a day with a workout in Apple
+Health. Today never breaks a streak while it is still open, and a day your phone hasn't reported
+yet is unknown, not a day off. Below are sleep per night, your energy readings, resting
+heart rate, HRV and steps, and a grid of symptoms against what you had and the
 medication you missed, one column per day, over the last 30 days, 90 days or everything. A day
 nobody answered is hatched, never drawn as a good day. Thock keeps the numbers in
 `health/site/data.js` current as you check in and as the phone imports, so the open dashboard

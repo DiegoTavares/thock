@@ -653,6 +653,11 @@ _Source pointers:_ `zed-industries/zed` `crates/extension_api/src/extension_api.
   nothing, and a day with no reading is unknown, never average. Spec
   `specs/v63-energy-check-in.md`. _(shipped 2026-12-24: merged as #233, TestFlight build 31, by-hand checks passed)_
 
+- [x] **Activity on the health dashboard:** the page opens with days active in a row, days since
+  the last activity and active days a week, over one chart of workouts with its streaks and weekly
+  counts. Read from the workouts the phone already imports; a day the phone hasn't reported is
+  unknown, never a day off. Spec `specs/v64-activity.md`. _(shipped 2026-12-31: merged as #237, by-hand checks passed)_
+
 - [ ] **One owner, and other computers that edit a copy:** a vault can be edited on several of your
   computers. One of them owns it: it keeps the record and runs the syncing, the phone, the
   connectors and the agents. The others hold a whole copy, work offline, and send their changes to

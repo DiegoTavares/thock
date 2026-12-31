@@ -120,8 +120,30 @@
   .legend i.hatched { background: repeating-linear-gradient(45deg, var(--hatch) 0 2px, transparent 2px 5px); border: 1px solid var(--hatch); }
   .chart { width: 100%; }
   .chart svg { display: block; overflow: visible; }
-  .readout { min-height: 1.6em; font-size: 13px; font-family: var(--mono); color: var(--muted); margin-top: 6px; }
-  .readout b { color: var(--text); font-weight: 600; }
+  /* The selected day and the range's totals: a name in the charts' label
+     column, then labelled values from where the plot starts. */
+  .strip { display: grid; grid-template-columns: 116px 1fr; gap: 16px; border-top: 1px solid var(--border); margin-top: 14px; padding-top: 12px; min-height: 58px; }
+  .strip .facts { display: flex; flex-wrap: wrap; gap: 10px 28px; min-width: 0; }
+  .strip .name { font-size: 12px; line-height: 1.5; color: var(--muted); }
+  .strip .value { font-size: 16px; font-weight: 600; line-height: 1.5; font-variant-numeric: tabular-nums; }
+  .strip .value small { font-size: 13px; font-weight: 400; color: var(--muted); margin-left: 4px; }
+  .strip .none { margin-top: 18px; font-size: 14px; line-height: 24px; color: var(--muted); }
+  .strip .fact { min-width: 72px; }
+  .strip .mark { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 6px; vertical-align: 1px; }
+  .strip .item { margin-right: 14px; white-space: nowrap; }
+  .strip .mark.morning { border-radius: 50%; }
+  .strip .mark.afternoon { transform: rotate(45deg); border-radius: 1px; }
+  /* Equal columns on every row, so the bars compare. */
+  .strip .kinds { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); }
+  .strip .bar { height: 4px; border-radius: 2px; margin-top: 4px; background: var(--green); }
+  .strip .bar.others { background: var(--muted); }
+  .now { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 28px; margin: 8px 0 18px; }
+  .now .name { font-size: 13px; color: var(--muted); }
+  .now .value { font-size: 34px; font-weight: 650; line-height: 1.2; letter-spacing: -.6px; }
+  .now .value small { font-size: 15px; font-weight: 500; letter-spacing: 0; color: var(--muted); margin-left: 6px; }
+  .now .going .value { color: var(--green); }
+  .now .overdue .value { color: var(--amber); }
+  .now .note { font-size: 13px; color: var(--muted); }
   .empty { color: var(--muted); font-style: italic; font-size: 14px; }
 
   svg text { fill: var(--muted); font: 11px var(--mono); }
@@ -137,6 +159,9 @@
   svg .trend { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
   svg .point { fill: var(--accent); }
   svg .workout { fill: var(--green); }
+  svg .run { fill: color-mix(in srgb, var(--green) 30%, var(--panel)); }
+  svg .week { fill: var(--green); }
+  svg .count { fill: var(--text); font-weight: 600; }
   svg .morning { fill: var(--morning); stroke: var(--panel); stroke-width: 2; }
   svg .afternoon { fill: var(--afternoon); stroke: var(--panel); stroke-width: 2; }
   svg .energy-mean { fill: none; stroke: var(--muted); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
@@ -177,6 +202,14 @@
 
   <div id="notices"></div>
 
+  <section class="panel" id="activityPanel">
+    <h2>Activity</h2>
+    <div class="now" id="activityNow"></div>
+    <div class="chart" id="activityChart"></div>
+    <div class="strip" id="activityReadout"></div>
+    <div class="strip" id="activityMix"></div>
+  </section>
+
   <section class="panel" id="sleepPanel">
     <h2>Sleep</h2>
     <div class="legend">
@@ -187,7 +220,7 @@
       <span><i style="background:var(--amber);height:2px;vertical-align:3px"></i>median</span>
     </div>
     <div class="chart" id="sleepChart"></div>
-    <div class="readout" id="sleepReadout"></div>
+    <div class="strip" id="sleepReadout"></div>
   </section>
 
   <section class="panel" id="energyPanel">
@@ -198,17 +231,13 @@
       <span><i class="mean"></i>daily mean</span>
     </div>
     <div class="chart" id="energyChart"></div>
-    <div class="readout" id="energyReadout"></div>
+    <div class="strip" id="energyReadout"></div>
   </section>
 
   <section class="panel" id="vitalsPanel">
-    <h2>Vitals and activity</h2>
-    <div class="legend">
-      <span><i style="background:var(--accent)"></i>daily value</span>
-      <span><i style="background:var(--green);border-radius:50%"></i>workout</span>
-    </div>
+    <h2>Vitals and steps</h2>
     <div class="chart" id="vitalsChart"></div>
-    <div class="readout" id="vitalsReadout"></div>
+    <div class="strip" id="vitalsReadout"></div>
   </section>
 
   <section class="panel" id="gridPanel">
@@ -220,7 +249,7 @@
       <span><i class="hatched"></i>unknown: nobody answered, or not asked</span>
     </div>
     <div class="chart" id="gridChart"></div>
-    <div class="readout" id="gridReadout"></div>
+    <div class="strip" id="gridReadout"></div>
   </section>
 
   <footer>From your notes, written by Thock into data.js. Unknown days are never counted as fine.</footer>
@@ -232,10 +261,93 @@
   "use strict";
   const $ = (id) => document.getElementById(id);
   const SVG_NS = $("defs").namespaceURI;
-  const DAY_MS = 86400000;
   const LABEL_WIDTH = 132;
   const RIGHT = 8;
   const H = window.HEALTH;
+
+  // activity:start (Thock's tests run this block alone: nothing here touches the page)
+  const DAY_MS = 86400000;
+  function parseDay(text) {
+    const [year, month, day] = text.split("-").map(Number);
+    return Date.UTC(year, month - 1, day);
+  }
+  function median(values) {
+    if (!values.length) return null;
+    const sorted = values.slice().sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+  }
+
+  // How often you move. An active day is a day with a workout. A day the phone
+  // has not reported yet is unknown, not a rest day, and today stays open
+  // until it has a workout.
+  function activityRecord(days, today) {
+    const active = new Map();
+    let first = null, covered = null;
+    for (const day of days) {
+      const ms = parseDay(day.date);
+      const workouts = day.workouts || [];
+      const hasVitals = Object.keys(day.vitals || {}).length > 0;
+      if (ms > today || !(workouts.length || hasVitals || (day.sleep || []).length)) continue;
+      if (first === null) first = ms;
+      // The phone writes a day's vitals once the day is over. A night or a
+      // workout only shows that it reported on the days before.
+      covered = Math.max(covered ?? -Infinity, hasVitals ? ms : ms - DAY_MS);
+      if (workouts.length) active.set(ms, workouts);
+    }
+    const status = (ms) => {
+      if (active.has(ms)) return "active";
+      if (ms === today) return "open";
+      return first === null || ms < first || ms > covered ? "unknown" : "rest";
+    };
+
+    const runs = [];
+    if (first !== null) {
+      for (let ms = first; ms <= today; ms += DAY_MS) {
+        const kind = status(ms);
+        const previous = runs[runs.length - 1];
+        if (previous && previous.kind === kind) previous.length += 1;
+        else runs.push({ kind, start: ms, length: 1 });
+      }
+    }
+    const streaks = runs.filter((run) => run.kind === "active");
+    const yesterday = today - DAY_MS;
+    const latest = status(today) === "active" ? today : yesterday;
+    const current = streaks.find((run) => run.start + (run.length - 1) * DAY_MS === latest);
+    const activeDays = [...active.keys()];
+    const last = activeDays.length ? activeDays[activeDays.length - 1] : null;
+    const breaks = runs.filter((run) => run.kind === "rest" && run.start > activeDays[0] && run.start < last)
+      .map((run) => run.length);
+
+    // Active days a week over the 28 days ending on `end`, from the known
+    // days only; null when under half of them are known.
+    const perWeek = (end) => {
+      let known = 0, moved = 0;
+      for (let index = 0; index < 28; index++) {
+        const kind = status(end - index * DAY_MS);
+        if (kind === "active") moved += 1;
+        if (kind === "active" || kind === "rest") known += 1;
+      }
+      return known < 14 ? null : moved / known * 7;
+    };
+
+    return {
+      active,
+      status,
+      runs,
+      last,
+      daysSince: last === null ? null : (today - last) / DAY_MS,
+      streak: current ? current.length : status(latest) === "unknown" ? null : 0,
+      best: Math.max(0, ...streaks.map((run) => run.length)),
+      // Rest days between one streak and the next.
+      usualBreak: breaks.length >= 4 ? median(breaks) : null,
+      perWeek: perWeek(latest),
+      perWeekBefore: perWeek(latest - 28 * DAY_MS),
+      // The last day the phone reported in full, when it is behind.
+      staleAt: covered !== null && covered < yesterday && status(yesterday) === "unknown" ? covered : null,
+    };
+  }
+  // activity:end
 
   // Text from data.js only ever reaches the page through textContent.
   function el(tag, className, text, parent) {
@@ -254,16 +366,9 @@
   }
   function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); }
 
-  function parseDay(text) {
-    const [year, month, day] = text.split("-").map(Number);
-    return Date.UTC(year, month - 1, day);
-  }
   function formatDay(ms) { return new Date(ms).toISOString().slice(0, 10); }
   function shortDay(ms) {
     return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
-  }
-  function longDay(ms) {
-    return new Date(ms).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
   }
   function duration(minutes) {
     return Math.floor(minutes / 60) + "h" + String(minutes % 60).padStart(2, "0");
@@ -272,12 +377,6 @@
   function checkInDay() {
     const now = new Date(Date.now() - 4 * 3600 * 1000);
     return Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-  }
-  function median(values) {
-    if (!values.length) return null;
-    const sorted = values.slice().sort((a, b) => a - b);
-    const middle = Math.floor(sorted.length / 2);
-    return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
   }
 
   // The pane reloads the page whenever data.js changes; the address keeps
@@ -289,13 +388,14 @@
   const highlights = [];
 
   if (!H || !Array.isArray(H.days)) {
-    for (const id of ["sleepPanel", "energyPanel", "vitalsPanel", "gridPanel"]) $(id).hidden = true;
+    for (const id of ["activityPanel", "sleepPanel", "energyPanel", "vitalsPanel", "gridPanel"]) $(id).hidden = true;
     document.querySelector(".ranges").hidden = true;
     el("div", "notice", "No data yet. Thock writes data.js beside this page while the Health Routine is enabled; open the dashboard from Thock.", $("notices"));
     return;
   }
 
   const byDate = new Map(H.days.map((day) => [day.date, day]));
+  const activity = activityRecord(H.days, checkInDay());
   const names = (list) => new Map((list || []).map((item) => [item.key, item.name]));
   const symptomNames = names(H.symptoms);
   const exposureNames = names(H.exposures);
@@ -376,6 +476,150 @@
       event.preventDefault();
       select(Math.min(view.dates.length - 1, Math.max(0, index)));
     });
+  }
+
+  const plural = (count, word) => count + " " + word + (count === 1 ? "" : "s");
+  const SHORT_ACTIVITY = {
+    "traditional-strength-training": "Strength",
+    "functional-strength-training": "Functional strength",
+    "high-intensity-interval-training": "HIIT",
+  };
+  function activityName(workout) {
+    const name = workout.activity.replaceAll("-", " ");
+    return SHORT_ACTIVITY[workout.activity] || name.charAt(0).toUpperCase() + name.slice(1);
+  }
+  const minutesOf = (ms) => (activity.active.get(ms) || []).reduce((sum, workout) => sum + workout.minutes, 0);
+
+  function drawActivityNow() {
+    const box = $("activityNow");
+    clear(box);
+    if (activity.last === null) return;
+    const tile = (name, value, unit, notes, className) => {
+      const node = el("div", className, null, box);
+      el("div", "name", name, node);
+      const line = el("div", "value", value, node);
+      if (unit) el("small", null, unit, line);
+      el("div", "note", notes.filter(Boolean).join(" · "), node);
+    };
+    const { streak, daysSince, usualBreak, perWeek, perWeekBefore, staleAt } = activity;
+    const stale = staleAt === null ? null : "phone data ends " + shortDay(staleAt);
+    const inARow = streak !== null && streak > 0;
+
+    tile("Active in a row", streak === null ? "?" : String(streak), streak === null ? null : streak === 1 ? "day" : "days", [
+      stale,
+      inARow && daysSince === 1 && "today still open",
+      "best " + activity.best,
+    ], inARow ? "going" : null);
+    tile("Since last activity", daysSince === 0 ? "Today" : String(daysSince), daysSince === 0 ? null : daysSince === 1 ? "day" : "days", [
+      [...new Set(activity.active.get(activity.last).map(activityName))].join(", ") + ", " + minutesOf(activity.last) + " min",
+      stale ? "maybe fewer" : usualBreak !== null && "usual break " + plural(usualBreak, "day"),
+    ], !stale && usualBreak !== null && daysSince - 1 > usualBreak ? "overdue" : null);
+    tile("How often", perWeek === null ? "?" : perWeek.toFixed(1), perWeek === null ? null : "days a week", perWeek === null
+      ? ["needs two weeks of phone data"]
+      : ["last 4 weeks", perWeekBefore !== null && perWeekBefore.toFixed(1) + " in the 4 before"]);
+  }
+
+  function drawActivity() {
+    drawActivityNow();
+    const box = $("activityChart");
+    const mix = $("activityMix");
+    clear(box);
+    clear(mix);
+    mix.hidden = activity.last === null;
+    if (activity.last === null) {
+      el("div", "empty", "No workouts yet. They come from Apple Health through the phone's import.", box);
+      return;
+    }
+    const plotTop = 8, plot = 84, bandTop = plotTop + plot + 8, band = 18, weekTop = bandTop + band + 6, week = 18, axis = 24;
+    const bottom = weekTop + week;
+    const svg = svgEl("svg", { width: view.width, height: bottom + 6 + axis }, box);
+    highlight(svg, 0, bottom);
+
+    const longest = Math.max(30, Math.ceil(Math.max(...view.dates.map(minutesOf)) / 30) * 30);
+    const y = (minutes) => plotTop + plot * (1 - minutes / longest);
+    for (const minutes of [0, longest / 2, longest]) {
+      svgEl("line", { class: "grid-line", x1: LABEL_WIDTH, x2: view.width - RIGHT, y1: y(minutes), y2: y(minutes) }, svg);
+      svgEl("text", { x: LABEL_WIDTH - 8, y: y(minutes) + 4, "text-anchor": "end" }, svg, minutes + (minutes ? " min" : ""));
+    }
+    view.dates.forEach((ms, index) => {
+      if (!activity.active.has(ms)) return;
+      const height = Math.max(3, y(0) - y(minutesOf(ms)));
+      svgEl("rect", { class: "workout", x: view.x(index) + (view.columnWidth - markWidth()) / 2, width: markWidth(), y: y(0) - height, height, rx: Math.min(2, markWidth() / 2) }, svg);
+    });
+
+    // A block over [start, start + length) days, cut to the range on screen.
+    const block = (start, length, attributes, label) => {
+      const from = Math.max(0, Math.round((start - view.dates[0]) / DAY_MS));
+      const to = Math.min(view.dates.length, Math.round((start - view.dates[0]) / DAY_MS) + length);
+      if (to <= from) return;
+      const width = Math.max(1, (to - from) * view.columnWidth - (view.columnWidth > 4 ? 2 : 0));
+      svgEl("rect", { x: view.x(from) + ((to - from) * view.columnWidth - width) / 2, width, ...attributes }, svg);
+      if (label && width >= label.length * 7 + 4) {
+        svgEl("text", { class: "count", x: view.x(from) + (to - from) * view.columnWidth / 2, y: attributes.y + 13, "text-anchor": "middle" }, svg, label);
+      }
+    };
+
+    svgEl("text", { class: "label", x: 0, y: bandTop + 13 }, svg, "Days in a row");
+    const firstKnown = activity.runs[0].start;
+    if (firstKnown > view.dates[0]) block(view.dates[0], (firstKnown - view.dates[0]) / DAY_MS, { class: "unknown", y: bandTop, height: band });
+    for (const run of activity.runs) {
+      if (run.kind === "active") block(run.start, run.length, { class: "run", y: bandTop, height: band, rx: Math.min(5, view.columnWidth / 2) }, String(run.length));
+      if (run.kind === "unknown") block(run.start, run.length, { class: "unknown", y: bandTop, height: band });
+    }
+
+    svgEl("text", { class: "label", x: 0, y: weekTop + 13 }, svg, "Days each week");
+    const sinceMonday = (new Date(view.dates[0]).getUTCDay() + 6) % 7;
+    for (let monday = view.dates[0] - sinceMonday * DAY_MS; monday <= view.dates[view.dates.length - 1]; monday += 7 * DAY_MS) {
+      const kinds = Array.from({ length: 7 }, (_, index) => monday + index * DAY_MS)
+        .filter((ms) => ms <= view.today).map(activity.status);
+      const moved = kinds.filter((kind) => kind === "active").length;
+      const unknown = kinds.includes("unknown");
+      if (!moved && unknown) {
+        block(monday, 7, { class: "unknown", y: weekTop, height: week });
+        continue;
+      }
+      block(monday, 7, { class: "week", "fill-opacity": 0.06 + moved / 7 * 0.5, y: weekTop, height: week, rx: 3 }, moved + (unknown ? "+" : ""));
+    }
+    dateAxis(svg, bottom + 4);
+    interactive(svg, "Active minutes per day, days in a row, and active days each week");
+
+    const sessions = new Map();
+    let activeDays = 0, total = 0;
+    for (const ms of view.dates) {
+      if (!activity.active.has(ms)) continue;
+      activeDays += 1;
+      total += minutesOf(ms);
+      for (const workout of activity.active.get(ms)) sessions.set(activityName(workout), (sessions.get(activityName(workout)) || 0) + 1);
+    }
+    const kinds = [...sessions].sort((a, b) => b[1] - a[1]);
+    const shown = kinds.length > 5 ? kinds.slice(0, 4) : kinds;
+    const others = kinds.slice(shown.length).reduce((sum, [, count]) => sum + count, 0);
+    if (others) shown.push(["Others", others]);
+    const most = Math.max(...shown.map(([, count]) => count));
+    const totals = el("div", null, null, mix);
+    el("div", "name", plural(activeDays, "active day"), totals);
+    el("div", "value", duration(total), totals);
+    const facts = el("div", "facts kinds", null, mix);
+    if (!activeDays) el("div", "none", "No workouts in this range", facts);
+    for (const [name, count] of shown) {
+      const kind = fact(facts, { name, value: "×" + count });
+      el("div", name === "Others" ? "bar others" : "bar", null, kind).style.width = count / most * 100 + "%";
+    }
+  }
+
+  function activityReadout(ms) {
+    const kind = activity.status(ms);
+    if (kind === "unknown") return "Unknown: no phone data";
+    if (kind === "open") return "Nothing yet";
+    if (kind === "rest") return "No workout";
+    const facts = activity.active.get(ms).map((workout) => ({
+      name: activityName(workout) + " at " + workout.start,
+      value: workout.minutes + " min",
+      unit: workout.energy != null ? workout.energy + " kcal" : null,
+    }));
+    const run = activity.runs.find((candidate) => candidate.kind === "active" && ms < candidate.start + candidate.length * DAY_MS);
+    if (run.length > 1) facts.push({ name: "In a row", value: "Day " + ((ms - run.start) / DAY_MS + 1), unit: "of " + run.length });
+    return facts;
   }
 
   function nightTotal(day) {
@@ -495,15 +739,15 @@
   function drawVitals() {
     const box = $("vitalsChart");
     clear(box);
-    const anything = view.days.some((day) => day && ((day.vitals && Object.keys(day.vitals).length) || (day.workouts && day.workouts.length)));
+    const anything = view.days.some((day) => day && day.vitals && Object.keys(day.vitals).length);
     if (!anything) {
-      el("div", "empty", "No vitals or workouts recorded in this range.", box);
+      el("div", "empty", "No vitals recorded in this range.", box);
       return;
     }
-    const rowHeight = 64, gap = 10, workoutRow = 18, axis = 24;
-    const height = VITALS.length * (rowHeight + gap) + workoutRow + axis;
-    const svg = svgEl("svg", { width: view.width, height }, box);
-    highlight(svg, 0, VITALS.length * (rowHeight + gap) + workoutRow);
+    const rowHeight = 64, gap = 10, axis = 24;
+    const plot = VITALS.length * (rowHeight + gap);
+    const svg = svgEl("svg", { width: view.width, height: plot + axis }, box);
+    highlight(svg, 0, plot);
     VITALS.forEach((vital, row) => {
       const top = row * (rowHeight + gap);
       const values = view.days.map((day) => day && day.vitals ? day.vitals[vital.key] : undefined);
@@ -531,14 +775,8 @@
       });
       svgEl("path", { class: "trend", d: path }, svg);
     });
-    const workoutTop = VITALS.length * (rowHeight + gap);
-    svgEl("text", { class: "label", x: 0, y: workoutTop + 13 }, svg, "Workouts");
-    view.days.forEach((day, index) => {
-      if (!day || !day.workouts || !day.workouts.length) return;
-      svgEl("circle", { class: "workout", cx: view.x(index) + view.columnWidth / 2, cy: workoutTop + 9, r: Math.min(5, Math.max(2.5, view.columnWidth / 3)) }, svg);
-    });
-    dateAxis(svg, workoutTop + workoutRow);
-    interactive(svg, "Resting heart rate, heart rate variability, steps and workouts per day");
+    dateAxis(svg, plot);
+    interactive(svg, "Resting heart rate, heart rate variability and steps per day");
   }
 
   function gridRows() {
@@ -611,11 +849,33 @@
     return day.missed.includes(line.key) ? "missed" : "cell-empty";
   }
 
-  function readout(id, ms, parts) {
+  // One labelled value. `items` are values with a colour of their own.
+  function fact(parent, { name, value, unit, mark, shape, items }) {
+    const node = el("div", "fact", null, parent);
+    el("div", "name", name, node);
+    const line = el("div", "value", null, node);
+    const addMark = (color, box) => { el("i", shape ? "mark " + shape : "mark", null, box).style.background = color; };
+    if (mark) addMark(mark, line);
+    if (value != null) line.appendChild(document.createTextNode(value));
+    if (unit) el("small", null, unit, line);
+    for (const item of items || []) {
+      const box = el("span", "item", null, line);
+      addMark(item.color, box);
+      box.appendChild(document.createTextNode(item.name));
+    }
+    return node;
+  }
+
+  // The selected day under a chart: its facts, or one sentence when it has none.
+  function readout(id, ms, facts) {
     const box = $(id);
     clear(box);
-    el("b", null, longDay(ms), box);
-    box.appendChild(document.createTextNode(" · " + parts.join(" · ")));
+    const date = el("div", null, null, box);
+    el("div", "name", new Date(ms).toLocaleDateString(undefined, { weekday: "long", timeZone: "UTC" }), date);
+    el("div", "value", shortDay(ms), date);
+    const list = el("div", "facts", null, box);
+    if (typeof facts === "string") el("div", "none", facts, list);
+    else for (const item of facts) fact(list, item);
   }
 
   function select(index) {
@@ -624,42 +884,54 @@
     const day = view.days[index];
     const ms = view.dates[index];
 
+    readout("activityReadout", ms, activityReadout(ms));
+
     const nights = (day && day.sleep) || [];
-    readout("sleepReadout", ms, nights.length ? nights.map((night) => {
-      const parts = [night.start + "–" + night.end, "asleep " + duration(night.asleep)];
-      if (night.deep != null) parts.push("deep " + duration(night.deep));
-      if (night.rem != null) parts.push("REM " + duration(night.rem));
-      if (night.core != null) parts.push("core " + duration(night.core));
-      if (night.awake != null) parts.push("awake " + duration(night.awake));
-      return parts.join(", ");
-    }) : ["no sleep record"]);
+    // A value the day lacks keeps its place, so the others don't move.
+    const known = (value, format) => (value == null ? "–" : format(value));
+    readout("sleepReadout", ms, nights.length ? nights.flatMap((night) => [
+      { name: "Asleep", value: duration(night.asleep) },
+      { name: "Bed to wake", value: night.start + "–" + night.end },
+      { name: "Deep", value: known(night.deep, duration), mark: "var(--deep)" },
+      { name: "REM", value: known(night.rem, duration), mark: "var(--rem)" },
+      { name: "Core", value: known(night.core, duration), mark: "var(--core)" },
+      { name: "Awake", value: known(night.awake, duration) },
+    ]) : "No sleep record");
 
     const readings = readingsOf(day).slice().sort((a, b) => (a.time < b.time ? -1 : 1));
     readout("energyReadout", ms, readings.length
-      ? readings.map((reading) => reading.level + " at " + reading.time)
-      : [ms < view.today ? "no reading: unknown" : "no reading yet"]);
+      ? readings.map((reading) => ({
+        name: reading.time,
+        value: String(reading.level),
+        unit: "of 5",
+        mark: isMorning(reading) ? "var(--morning)" : "var(--afternoon)",
+        shape: isMorning(reading) ? "morning" : "afternoon",
+      }))
+      : ms < view.today ? "Unknown: no reading" : "No reading yet");
 
     const vitals = (day && day.vitals) || {};
-    const vitalParts = [];
-    if (vitals.rhr != null) vitalParts.push("resting HR " + vitals.rhr + " bpm");
-    if (vitals.hrv != null) vitalParts.push("HRV " + vitals.hrv + " ms");
-    if (vitals.steps != null) vitalParts.push(vitals.steps.toLocaleString() + " steps");
-    if (vitals.active != null) vitalParts.push(vitals.active + " kcal active");
-    for (const workout of (day && day.workouts) || []) vitalParts.push(workout.activity + " " + workout.start + ", " + workout.minutes + " min");
-    readout("vitalsReadout", ms, vitalParts.length ? vitalParts : ["no vitals or workouts"]);
+    const number = (value) => value.toLocaleString();
+    readout("vitalsReadout", ms, Object.keys(vitals).length ? [
+      { name: "Resting HR", value: known(vitals.rhr, number), unit: vitals.rhr != null && "bpm" },
+      { name: "HRV", value: known(vitals.hrv, number), unit: vitals.hrv != null && "ms" },
+      { name: "Steps", value: known(vitals.steps, number) },
+      { name: "Active energy", value: known(vitals.active, number), unit: vitals.active != null && "kcal" },
+    ] : ms < view.today ? "No vitals" : "Today's vitals arrive tomorrow");
 
-    const gridParts = [];
-    if (!day || !day.checkIn) {
-      gridParts.push(ms < view.today ? "nobody answered: unknown" : "not answered yet");
-    } else if (day.checkIn === "none") {
-      gridParts.push("nobody answered: unknown");
-    } else {
-      gridParts.push(day.checkIn === "fine" ? "nothing unusual" : day.symptoms.map((key) => nameOf(symptomNames, key)).join(", "));
-      gridParts.push(day.had == null ? "exposures not asked" : "had " + (day.had.length ? day.had.map((key) => nameOf(exposureNames, key)).join(", ") : "nothing"));
-      if (day.missed == null) gridParts.push("medication unknown");
-      else if (day.missed.length) gridParts.push("missed " + day.missed.map((key) => nameOf(medicationNames, key)).join(", "));
-    }
-    readout("gridReadout", ms, gridParts);
+    readout("gridReadout", ms, gridReadout(day, ms));
+  }
+
+  function gridReadout(day, ms) {
+    if (!day || !day.checkIn) return ms < view.today ? "Unknown: nobody answered" : "Not answered yet";
+    if (day.checkIn === "none") return "Unknown: nobody answered";
+    const listed = (name, keys, map, color, nothing) => (keys && keys.length
+      ? { name, items: keys.map((key) => ({ name: nameOf(map, key), color })) }
+      : { name, value: keys ? nothing : "Unknown" });
+    return [
+      listed("Symptoms", day.symptoms || [], symptomNames, "var(--purple)", "Nothing unusual"),
+      listed("Had", day.had, exposureNames, "var(--cyan)", "Nothing"),
+      listed("Missed medication", day.missed, medicationNames, "var(--amber)", "None"),
+    ];
   }
 
   function render() {
@@ -667,6 +939,7 @@
     highlights.length = 0;
     const through = H.days.filter((day) => parseDay(day.date) <= view.today).pop();
     $("through").textContent = through ? "through " + through.date : "";
+    drawActivity();
     drawSleep();
     drawEnergy();
     drawVitals();
