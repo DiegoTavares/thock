@@ -3,7 +3,7 @@
 //! socket that these tests can cut.
 
 use super::*;
-use crate::computer_link::tests::wait_until;
+use crate::computer_link::tests::{FAST, pass, wait_at, wait_until};
 use crate::computer_service::tests::TestKeychain;
 use crate::computer_service::{ListenerState, service_for_project};
 use crate::owner_sync::tests::{Home, hash, write as write_home};
@@ -325,10 +325,10 @@ impl Copy {
 
     /// Waits until both have the same files and nothing is on its way.
     pub async fn in_step(&self, cx: &TestAppContext, home: &Home) {
-        wait_until(cx, "both computers are in step", || {
+        // The next call can be half a minute away.
+        wait_at(FAST, cx, "both computers are in step", || {
             self.is_in_step(cx, home)
-        })
-        .await;
+        });
     }
 
     fn is_in_step(&self, cx: &TestAppContext, home: &Home) -> bool {
@@ -380,18 +380,6 @@ fn second_versions(files: &BTreeMap<String, String>) -> Vec<(&str, &str)> {
         .filter(|(path, _)| is_second_version_path(path))
         .map(|(path, text)| (path.as_str(), text.as_str()))
         .collect()
-}
-
-/// Lets time go by, with everything that is due in it. By itself the clock of
-/// these tests goes no faster than the real one.
-async fn pass(cx: &TestAppContext, time: Duration) {
-    let step = (time / 40).max(Duration::from_millis(50));
-    let until = cx.executor().now() + time;
-    while cx.executor().now() < until {
-        cx.executor().advance_clock(step);
-        // What comes over the socket takes real time.
-        cx.executor().timer(Duration::from_millis(1)).await;
-    }
 }
 
 // --- what goes across ---
@@ -895,15 +883,22 @@ async fn put_with_a_cut(
         cable.cut_after(way, bytes);
     }
     copy.write(NOTE, text).await;
-    wait_until(cx, "the owner has it", || {
-        home.notes().get(NOTE).map(String::as_str) == Some(text)
-    })
-    .await;
-    copy.in_step(cx, &home).await;
-    let after = cable.carried();
+    let mut speed = 1;
     if let Some((way, bytes)) = cut {
-        assert!(cable.was_cut(way), "not cut after {bytes}");
+        wait_until(cx, &format!("it is cut after {bytes}"), || {
+            cable.was_cut(way)
+        })
+        .await;
+        // From here on it mostly waits for the next call.
+        speed = FAST;
     }
+    wait_at(speed, cx, "the owner has it", || {
+        home.notes().get(NOTE).map(String::as_str) == Some(text)
+    });
+    wait_at(speed, cx, "both computers are in step", || {
+        copy.is_in_step(cx, &home)
+    });
+    let after = cable.carried();
     let files = copy.files();
     assert_eq!(files, home_files(&home));
     copy.quit(cx).await;
@@ -913,18 +908,25 @@ async fn put_with_a_cut(
 
 #[gpui::test]
 async fn a_connection_cut_at_any_point_of_a_put_changes_nothing(cx: &mut TestAppContext) {
-    // One that fits in a message, and one that goes in pieces.
-    for text in ["short\n".to_string(), "a longer text\n".repeat(50_000)] {
-        let (undisturbed, carried) = put_with_a_cut(cx, &text, None).await;
-        assert_eq!(undisturbed.len(), 1);
-        for (way, total) in carried.into_iter().enumerate() {
-            const CUTS: u64 = 7;
-            for cut in 0..CUTS {
-                let bytes = (total * cut / CUTS).max(1);
-                let (files, _) = put_with_a_cut(cx, &text, Some((way, bytes))).await;
-                assert_eq!(files.len(), 1, "cut after {bytes} of {total} bytes");
-                assert!(files == undisturbed);
-            }
+    cut_everywhere(cx, "short\n").await;
+}
+
+/// One that doesn't fit in a message.
+#[gpui::test]
+async fn a_connection_cut_at_any_point_of_a_put_in_pieces_changes_nothing(cx: &mut TestAppContext) {
+    cut_everywhere(cx, &"a longer text\n".repeat(50_000)).await;
+}
+
+async fn cut_everywhere(cx: &mut TestAppContext, text: &str) {
+    let (undisturbed, carried) = put_with_a_cut(cx, text, None).await;
+    assert_eq!(undisturbed.len(), 1);
+    for (way, total) in carried.into_iter().enumerate() {
+        const CUTS: u64 = 7;
+        for cut in 0..CUTS {
+            let bytes = (total * cut / CUTS).max(1);
+            let (files, _) = put_with_a_cut(cx, text, Some((way, bytes))).await;
+            assert_eq!(files.len(), 1, "cut after {bytes} of {total} bytes");
+            assert!(files == undisturbed);
         }
     }
 }

@@ -4,6 +4,7 @@
 use super::*;
 use crate::agent_credential::tests::plus_credential;
 use crate::bridge_service::{BridgeService, BridgeState, CLIENTS_PATH};
+use crate::computer_link::tests::{FAST, real_moment};
 use crate::computer_service::tests::TestKeychain;
 use crate::computer_service::{COMPUTERS_FILE, ListenerState};
 use crate::editor_sync::EditorSync;
@@ -15,6 +16,7 @@ use gpui::TestAppContext;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use thock_sync_core::travels;
 
 const HOME: &str = "home-server";
@@ -44,9 +46,17 @@ struct RunningApp {
 
 type Server = Arc<Mutex<StubServer>>;
 
+/// A port that stays free while its computer is off. The system gives those from
+/// 32768 on to any socket that asks for none, and tests that run at the same
+/// time in other processes take theirs from other numbers.
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    static TAKEN: AtomicU32 = AtomicU32::new(0);
+    const PORTS_EACH: u32 = 8;
+    std::iter::repeat_with(|| std::process::id() * PORTS_EACH + TAKEN.fetch_add(1, SeqCst))
+        .map(|number| 10_000 + (number % 22_768) as u16)
+        .take(100)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .expect("a port is free")
 }
 
 impl<'a> Computer<'a> {
@@ -380,6 +390,8 @@ async fn eventually(
     let executor = computers[0].cx.executor();
     let began = executor.now();
     let mut rounds = 0;
+    let round = Duration::from_millis(40);
+    let mut due = Duration::ZERO;
     while !done(computers) {
         let owners = computers.iter().filter(|computer| computer.does_the_jobs());
         assert!(owners.count() <= 1, "two computers do the owner's jobs");
@@ -410,10 +422,12 @@ async fn eventually(
             }
             panic!("waited too long: {what}");
         }
-        // What comes over the sockets takes real time, and the executor would
-        // wait for longer than that.
-        std::thread::sleep(Duration::from_millis(2));
-        executor.advance_clock(Duration::from_millis(40));
+        // What comes over the sockets takes real time.
+        while due < round {
+            due += real_moment(FAST);
+        }
+        due -= round;
+        executor.advance_clock(round);
     }
 }
 

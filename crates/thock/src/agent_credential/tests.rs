@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::chat_panel::tests::Chat;
-use crate::computer_link::tests::wait_until;
+use crate::computer_link::tests::{pass, wait_until};
 use crate::computer_service::tests::TestKeychain;
 use crate::computer_service::{
     AgentAccess, COMPUTERS_FILE, ComputerService, ComputersConfig, service_for_project,
@@ -373,14 +373,6 @@ fn assert_no_credential_in_a_file(setup: &Setup) {
                 assert!(!text.contains(prefix), "{prefix} in {}", path.display());
             }
         }
-    }
-}
-
-/// Lets time go by, with what the other computer needs real time for.
-async fn pass(cx: &TestAppContext, time: Duration) {
-    for _ in 0..40 {
-        cx.executor().advance_clock(time / 40);
-        cx.executor().timer(Duration::from_millis(1)).await;
     }
 }
 

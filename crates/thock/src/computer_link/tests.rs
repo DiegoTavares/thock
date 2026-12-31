@@ -1659,15 +1659,57 @@ async fn a_path_is_handed_on_as_it_came(cx: &mut TestAppContext) {
     assert_eq!(files_in(&fs, "/").await, [PathBuf::from("/copy/a.md")]);
 }
 
+/// How much faster than the real one the clock goes where a test only waits for
+/// time to go by. What a call over a socket takes fits well into its deadline.
+pub(crate) const FAST: u32 = 20;
+
+/// Gives the sockets a moment of real time, and returns how far the clock is to
+/// go for it. A timer of the executor would take up to 100 ms, and a sleep can
+/// take many times what was asked for, on macOS above all.
+pub(crate) fn real_moment(speed: u32) -> Duration {
+    let started = Instant::now();
+    std::thread::sleep(Duration::from_millis(2));
+    started.elapsed().min(Duration::from_millis(10)) * speed
+}
+
 /// Lets sockets and tasks work until `done`.
-pub(crate) async fn wait_until(cx: &TestAppContext, what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) async fn wait_until(cx: &TestAppContext, what: &str, done: impl FnMut() -> bool) {
+    wait_at(1, cx, what, done);
+}
+
+/// [`wait_until`], with the clock going `speed` times as fast as the real one.
+pub(crate) fn wait_at(speed: u32, cx: &TestAppContext, what: &str, mut done: impl FnMut() -> bool) {
     let started = Instant::now();
     while !done() {
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "waited too long: {what}"
         );
-        cx.executor().timer(Duration::from_millis(2)).await;
+        cx.executor().advance_clock(real_moment(speed));
+    }
+}
+
+/// Lets time go by, with everything that is due in it. A long time takes about
+/// a second and a half.
+pub(crate) async fn pass(cx: &TestAppContext, time: Duration) {
+    let speed = FAST.max((time.as_secs_f32() / 1.5) as u32);
+    let until = cx.executor().now() + time;
+    while cx.executor().now() < until {
+        cx.executor().advance_clock(real_moment(speed));
+    }
+}
+
+/// Lets at least `time` go by on connections that nothing is sent over. In one
+/// step, their pings would get no real time to arrive in and they would end.
+pub(crate) async fn stay_idle(cx: &TestAppContext, links: &[Link], time: Duration) {
+    let until = cx.executor().now() + time;
+    while cx.executor().now() < until {
+        let before = cx.executor().now();
+        cx.executor().advance_clock(PING_EVERY);
+        wait_until(cx, "both sides hear a ping or its answer", || {
+            links.iter().all(|link| *lock(&link.0.last_heard) > before)
+        })
+        .await;
     }
 }
 
@@ -1676,14 +1718,7 @@ async fn pings_keep_an_idle_connection(cx: &mut TestAppContext) {
     let fs = allow_sockets(cx);
     let pair = connect(cx, &fs, &[]).await;
     let links = [pair.owner.clone(), pair.editor.clone()];
-    for _ in 0..10 {
-        let before = cx.executor().now();
-        cx.executor().advance_clock(PING_EVERY);
-        wait_until(cx, "both sides hear a ping or its answer", || {
-            links.iter().all(|link| *lock(&link.0.last_heard) > before)
-        })
-        .await;
-    }
+    stay_idle(cx, &links, PING_EVERY * 10).await;
     assert!(links.iter().all(Link::is_open));
 }
 
@@ -2119,12 +2154,9 @@ async fn nobody_answering_is_tried_again_after_a_growing_pause(cx: &mut TestAppC
     let fs = allow_sockets(cx);
     let dyn_fs: Arc<dyn Fs> = fs.clone();
     let identity = Identity::generate().unwrap();
-    // A port that is taken, and where nothing listens.
-    let taken = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
-    taken
-        .bind(&SocketAddr::from(([127, 0, 0, 1], 0)).into())
-        .unwrap();
-    let port = taken.local_addr().unwrap().as_socket().unwrap().port();
+    // Nothing listens there, and no other test is given it. One that is taken
+    // without listening refuses a call on Linux, but lets it hang on macOS.
+    let port = 1;
     let (handler, _arrived) = StandIn::new(&dyn_fs, "/copy", &[]);
     let (side, mut told) = FollowingStandIn::new(standing("the-vault"), handler);
     let follow = follow_owner(

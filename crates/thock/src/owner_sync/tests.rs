@@ -2,7 +2,7 @@
 //! over a real loopback socket, with both computers' files on `FakeFs`.
 
 use super::*;
-use crate::computer_link::tests::{FollowingStandIn, Told, next_link, wait_until};
+use crate::computer_link::tests::{FollowingStandIn, Told, next_link, stay_idle, wait_until};
 use crate::computer_link::{
     Follow, LinkEvent, PARTIAL_FOLDER, Paired, PartialStore, Secret, Welcome, follow_owner,
     pair_with_owner,
@@ -1252,7 +1252,9 @@ async fn a_computer_that_was_quiet_starts_a_restore_point(cx: &mut TestAppContex
     assert_eq!(taken(cx), 1);
     laptop.put(cx, "3", "a.md", Some("two\n"), "three\n").await;
     assert_eq!(taken(cx), 1);
-    cx.executor().advance_clock(QUIET);
+    let service = cx.read(|cx| computer_service::service_for_project(&home.project, cx).unwrap());
+    let owners_end = service.read_with(cx, |service, _| service.link_to(LAPTOP).unwrap());
+    stay_idle(cx, &[owners_end, laptop.link.clone()], QUIET).await;
     laptop.put(cx, "4", "a.md", Some("three\n"), "four\n").await;
     assert_eq!(taken(cx), 2);
 }
