@@ -1,6 +1,6 @@
 # Thock V64 - Activity: am I keeping it up?
 
-**Status:** Implemented (2026-12-27), not merged
+**Status:** Shipped (2026-12-31): merged as #237, by-hand checks passed
 **Owner:** Diego · **Date:** 2026-12-27
 **Companion docs:** `v62-health-dashboard.md` §4.2 (`data.js`) and §4.3 (the page's rules),
 `v59-health-routine.md` §11.3 (the Apple Health import)
