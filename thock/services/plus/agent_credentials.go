@@ -178,20 +178,21 @@ type createdAgentCredentialResponse struct {
 
 // validateAgentName keeps out what could break or disguise the line the name
 // is later shown on: control characters, line separators and direction overrides.
-func validateAgentName(raw string) (string, error) {
-	name := strings.TrimSpace(raw)
+// A name that is refused comes back empty, with the sentence to answer.
+func validateAgentName(raw string) (name, refusal string) {
+	name = strings.TrimSpace(raw)
 	if name == "" {
-		return "", errors.New("Give this computer a name.")
+		return "", "Give this computer a name."
 	}
 	if utf8.RuneCountInString(name) > maxAgentNameRunes {
-		return "", errors.New("That computer name is too long. Keep it under 100 characters.")
+		return "", "That computer name is too long. Keep it under 100 characters."
 	}
 	for _, r := range name {
 		if unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control) {
-			return "", errors.New("That computer name has characters that can't be shown. Use another one.")
+			return "", "That computer name has characters that can't be shown. Use another one."
 		}
 	}
-	return name, nil
+	return name, ""
 }
 
 func (s *server) handleAgentCreate(w http.ResponseWriter, r *http.Request, u user) {
@@ -202,9 +203,9 @@ func (s *server) handleAgentCreate(w http.ResponseWriter, r *http.Request, u use
 		writeError(w, http.StatusBadRequest, "The request wasn't readable.")
 		return
 	}
-	name, err := validateAgentName(request.Name)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
+	name, refusal := validateAgentName(request.Name)
+	if refusal != "" {
+		writeError(w, http.StatusBadRequest, refusal)
 		return
 	}
 	id, idErr := randomToken(8)
@@ -216,7 +217,7 @@ func (s *server) handleAgentCreate(w http.ResponseWriter, r *http.Request, u use
 	}
 	credential := agentCredentialPrefix + secret
 	agent := agentCredential{ID: id, UserID: u.ID, Name: name, CreatedAt: s.now().UTC()}
-	err = s.store.createAgent(r.Context(), u.CredentialHash, agent, hashCredential(credential))
+	err := s.store.createAgent(r.Context(), u.CredentialHash, agent, hashCredential(credential))
 	switch {
 	case errors.Is(err, errNotFound):
 		writeUnknownCredential(w)
