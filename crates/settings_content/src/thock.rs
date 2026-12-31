@@ -27,6 +27,19 @@ pub struct ThockSettingsContent {
     /// Whether the side panels tuck away while you type, and how they come
     /// back; `false` keeps them where they are.
     pub tides: Option<TidesContent>,
+    /// How a vault is kept in step with your other devices.
+    pub vault_sync: Option<VaultSyncSettingsContent>,
+}
+
+/// How a vault is kept in step with other devices (V65).
+#[with_fallible_options]
+#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
+pub struct VaultSyncSettingsContent {
+    /// Whether your other computers can edit a copy of a vault that this one
+    /// owns. Nothing changes until you connect one.
+    ///
+    /// Default: true
+    pub computers: Option<bool>,
 }
 
 /// The page's width in characters of the body font (V54 §6).

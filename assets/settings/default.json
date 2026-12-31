@@ -562,6 +562,11 @@
       // for never.
       "flow_back_after": 8,
     },
+    "vault_sync": {
+      // Whether your other computers can edit a copy of a vault that this one
+      // owns. Nothing changes until you connect one.
+      "computers": true,
+    },
   },
   // Titlebar related settings
   "title_bar": {

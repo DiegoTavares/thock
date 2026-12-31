@@ -1656,6 +1656,12 @@ impl Buffer {
         self.reload_impl(None, cx)
     }
 
+    /// Drops a reload that has not finished. For a caller that is about to give
+    /// the buffer newer contents of the file itself.
+    pub fn cancel_reload(&mut self) {
+        self.reload_task = None;
+    }
+
     /// Reloads the contents of the buffer from disk using the specified encoding.
     ///
     /// This bypasses automatic encoding detection heuristics (like BOM checks) for non-Unicode encodings,
