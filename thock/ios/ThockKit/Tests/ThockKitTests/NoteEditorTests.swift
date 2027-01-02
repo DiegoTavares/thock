@@ -414,6 +414,24 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertEqual(NoteInput.newJournalEntry(in: withHint, heading: hintHeading), .init(after: hint, insertion: "\n\n"), "a blank line keeps the entry out of the hint's paragraph")
     }
 
+    func testADeskTemplateThatOpensOnItsJournalShowsTheJournal() throws {
+        // The owner's template: no date line, the Journal first, its entries
+        // under the rule.
+        let text = "# Journal\n\n___\n**18:30** · Walked home the long way.\n\n# Day planner\n\n- [ ] Gym\n\n# Daily Closure\n\nA quiet day.\n"
+        let reading = NoteSyntax.read(text, config: config)
+        XCTAssertEqual(reading.bodyStart, 0, "a section's heading is not a title to hide")
+        XCTAssertEqual(reading.lines[0].kind, .heading(level: 1))
+        XCTAssertEqual(reading.lines[0].role, .journal)
+        XCTAssertEqual(reading.lines[3].role, .journal)
+        XCTAssertEqual(reading.lines.first { $0.text == "A quiet day." }?.role, .agent, "the agent's section is still the agent's without a title")
+        XCTAssertEqual(NoteInput.newJournalEntry(in: reading.lines, heading: 0), .init(after: 3, insertion: "\n\n"), "the new entry goes next to the last one")
+
+        let empty = NoteSyntax.read("# Journal\n\n___\n\n# Day planner\n", config: config)
+        XCTAssertEqual(empty.bodyStart, 0)
+        XCTAssertEqual(NoteInput.newJournalEntry(in: empty.lines, heading: 0), .init(after: 0, insertion: "\n"))
+        XCTAssertEqual(NoteSyntax.read(Self.note, config: config).bodyStart, 1, "a date line is still the title")
+    }
+
     func testANewJournalEntryLineTakesAStamp() throws {
         let hinted = "# Thursday, December 24, 2026\n\n## Journal\n\n_What happened, what you noticed, how it went._\n\n___\n\n## Day planner\n"
         var fileLines = hinted.components(separatedBy: "\n")

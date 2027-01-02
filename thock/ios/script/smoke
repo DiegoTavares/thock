@@ -475,5 +475,19 @@ wait_for "the empty task's words at the practice desk" desk_lines "- [ ] 09:00 -
 type_into_today -thock-tap-end "- [ ] 09:00 - 11:40" -thock-type "Deep work $token"
 wait_for "the bare time's words at the practice desk" desk_lines "- [ ] 09:00 - 11:40 Deep work $token" "- [ ] Call the bank $token"
 
+step "note editor: New entry on a desk template that opens on its Journal"
+type_into_today -thock-tap-new-entry -thock-type "$token first"
+type_into_today -thock-tap-new-entry -thock-type "$token second"
+wait_for "both entries from New entry" file_has "daily/$today.md" "** · $token second"
+sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" |
+    python3 -c '
+import sys
+lines = sys.stdin.read().split("\n")
+first = next(i for i, line in enumerate(lines) if line.endswith(" · " + sys.argv[1] + " first"))
+second = next(i for i, line in enumerate(lines) if line.endswith(" · " + sys.argv[1] + " second"))
+ok = lines[0] == "# Journal" and first == 1 and lines[first + 1] == "" and second == first + 2 and lines[second + 1:second + 4] == ["", "___", ""]
+sys.exit(0 if ok else 1)
+' "$token" || fail "New entry on the desk template did not write its entries under the Journal heading, above the rule"
+
 xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
 step "passed"

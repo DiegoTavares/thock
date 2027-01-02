@@ -234,7 +234,12 @@ public enum NoteSyntax {
         let checklistNames = kind == .weekly ? config.goalsHeadings : config.plannerHeadings
         let planner = file.resolve(names: checklistNames)
         let journal = kind == .weekly ? nil : file.resolve(names: config.journalHeadings)
-        let title = headings.first.flatMap { $0.level == 1 ? $0 : nil }
+        // A desk template can open on its sections (`# Journal`, then
+        // `# Day planner`) with no date line: a first heading that names a
+        // section is that section, shown and written like any other, not a
+        // title to hide.
+        let sections = Set([planner?.index, journal?.index].compactMap { $0 })
+        let title = headings.first.flatMap { $0.level == 1 && !sections.contains($0.index) ? $0 : nil }
 
         var bodyStart = 0
         if let title, (0..<title.index).allSatisfy({ !mask[$0] || file.lines[$0].isBlank }) {
@@ -257,7 +262,7 @@ public enum NoteSyntax {
                 stack.append(heading)
             }
             var role = LineRole.plain
-            if let agent = stack.first(where: { $0.level == 1 && $0.index != title?.index }), title != nil, config.isAgentHeading(agent.text) {
+            if let agent = stack.first(where: { $0.level == 1 && $0.index != title?.index }), config.isAgentHeading(agent.text) {
                 role = .agent
             } else if let planner, stack.contains(where: { $0.index == planner.index }) {
                 role = kind == .weekly ? .goals : .planner

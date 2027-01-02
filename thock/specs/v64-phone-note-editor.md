@@ -104,6 +104,10 @@ queued, so the desk ends with exactly the text the phone shows.
   takes the stamp (§6 rule 4); in an empty Journal that is right under the label. A second tap
   while that line is still empty adds no other. Past days and the week don't show it, since their
   Journal takes no stamps. VoiceOver reads it as a button, *New journal entry*, after the label.
+- A note that opens on a section heading (the owner's desk template starts `# Journal`, then
+  `# Day planner`, with no date line) has no title: that first heading is the section, shown and
+  written like any other, so its label and *New entry* appear. Only a first level-1 heading that
+  names no planner or journal section is the title the header stands for.
 
 ## 4. Rendering (`NoteSyntax`, pure, in ThockKit)
 
