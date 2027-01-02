@@ -15,9 +15,9 @@
 #   4. text typed into the capture editor is saved as the expected Markdown;
 #   5. text typed into today's note (a heading and a task, a loose time
 #      under the planner, a line between two planner lines, a journal entry
-#      from the dock, words in an empty task and after a bare time on a desk
-#      template) lands in the note's file as Markdown on the phone and at the
-#      practice desk;
+#      from the dock and from the Journal label's New entry, words in an
+#      empty task and after a bare time on a desk template) lands in the
+#      note's file as Markdown on the phone and at the practice desk;
 #   6. the watch's requests (captures to today, the inbox and a reminder, and
 #      a tick), fed through the link's decoder and each sent twice, land once
 #      on the phone and at the practice desk;
@@ -450,6 +450,19 @@ step "note editor: a journal entry from the dock"
 type_into_today -thock-open journal -thock-type "$token resumed"
 wait_for "the stamped entry in today's note" file_has "daily/$today.md" "** · $token resumed"
 wait_for "the entry at the practice desk" desk_has "$token resumed"
+
+step "note editor: New entry on the Journal's label"
+type_into_today -thock-tap-new-entry -thock-type "$token fresh"
+wait_for "the stamped entry from New entry" file_has "daily/$today.md" "** · $token fresh"
+sqlite3 -readonly "$(shared_container)/vault.sqlite" "SELECT content FROM files WHERE path = 'daily/$today.md'" |
+    python3 -c '
+import sys
+lines = sys.stdin.read().split("\n")
+index = next(i for i, line in enumerate(lines) if line.endswith(" · " + sys.argv[1] + " fresh"))
+after = next(line for line in lines[index + 1:] if line.strip())
+sys.exit(0 if lines[index].startswith("**") and lines[index - 1] == "" and after == "___" else 1)
+' "$token" || fail "New entry did not open a stamped paragraph above the Journal's closing rule"
+wait_for "the New entry line at the practice desk" desk_has "$token fresh"
 
 step "note editor: typing into an empty task and a bare time on a desk template"
 # The desk's own template (council round 11): an empty task, a task that is

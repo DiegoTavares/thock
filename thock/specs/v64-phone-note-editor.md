@@ -98,6 +98,12 @@ queued, so the desk ends with exactly the text the phone shows.
   the muted tone of the hint lines, so the sentence that explains them reads (council round 8).
 - A tap in the blank area under the note's last line, above the dock, puts the caret on a new line
   at the end of the last section (checked in council round 8).
+- On today's note the Journal's label carries *+ New entry* at its right end, where the planner
+  shows its count, in amber because it is an action. A tap (a 44 pt target) puts the caret on a
+  new paragraph after the last entry, above the section's closing `___`, so the first letter typed
+  takes the stamp (§6 rule 4); in an empty Journal that is right under the label. A second tap
+  while that line is still empty adds no other. Past days and the week don't show it, since their
+  Journal takes no stamps. VoiceOver reads it as a button, *New journal entry*, after the label.
 
 ## 4. Rendering (`NoteSyntax`, pure, in ThockKit)
 
@@ -223,7 +229,7 @@ rewrites the line being left.
 4. **Journal stamps.** On today's note, the first character typed on a new paragraph of the
    Journal (an empty line after a blank line, the heading or the hint) is preceded by
    `**HH:MM** · `, **when it is a new moment**: the minute differs from the last entry's stamp
-   above, or the caret just came into the Journal from elsewhere (the dock's *journal*, a tap from
+   above, or the caret just came into the Journal from elsewhere (the dock's *journal*, the label's *New entry*, a tap from
    another section, starting to edit there). Two thoughts typed in one minute stay one entry. It is ordinary text: backspace right after it removes it. Past days get no
    stamp; continuation lines and edits get none.
 5. **Blank lines keep the file reading as the screen does.** When a changed line is left right

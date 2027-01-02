@@ -1088,7 +1088,8 @@ final class AppModel {
     /// `-thock-type "<keys>"` without `-thock-open` (or with `journal`)
     /// types into today's note; `-thock-at "<line prefix>"` puts the cursor
     /// at the end of that line first, and `-thock-tap-end "<line prefix>"`
-    /// taps to the right of it as a finger would.
+    /// taps to the right of it as a finger would; `-thock-tap-new-entry`
+    /// taps the Journal label's *New entry*.
     private func typeLaunchScript() {
         let arguments = ProcessInfo.processInfo.arguments
         guard !typedLaunchScript, let index = arguments.firstIndex(of: "-thock-type"), index + 1 < arguments.count else { return }
@@ -1105,6 +1106,8 @@ final class AppModel {
                 editor.tap(rightOfLineStartingWith: line)
             } else if let line = value("-thock-tap-chip") {
                 editor.tapChip(ofLineStartingWith: line)
+            } else if arguments.contains("-thock-tap-new-entry") {
+                editor.tapNewJournalEntry()
             } else {
                 editor.focus(atLineStartingWith: value("-thock-at"))
             }

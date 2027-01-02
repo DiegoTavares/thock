@@ -22,6 +22,8 @@ extension NSAttributedString.Key {
     /// The aside counts things still waiting, so it takes amber; a complete
     /// count and the agent's label take the section label's grey.
     static let noteAsideWaiting = NSAttributedString.Key("thock.note.asideWaiting")
+    /// The aside is a control (the Journal's *New entry*): amber, as actions are.
+    static let noteAsideAction = NSAttributedString.Key("thock.note.asideAction")
     /// A reminder's chip, drawn after the paragraph's last word (`NoteChipBox`).
     static let noteChip = NSAttributedString.Key("thock.note.chip")
     /// A tap target on a line that is not being edited: a time or a link.
@@ -55,6 +57,8 @@ enum NoteHit: Equatable {
     case link(LinkTarget)
     /// The agent's section, which takes no cursor.
     case agent
+    /// The Journal label's *New entry*.
+    case newJournalEntry
 }
 
 final class NoteGutterBox: NSObject {
@@ -489,6 +493,8 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
     /// Where each paragraph's chip was last drawn, by the paragraph's first
     /// character, in container coordinates: what a tap on it hits.
     var chipRects: [Int: CGRect] = [:]
+    static let asideFont = UIFont.systemFont(ofSize: 13, weight: .medium)
+    static let newJournalEntry = "+ New entry"
 
     override init() {
         super.init()
@@ -588,8 +594,8 @@ final class NoteLayoutManager: NSLayoutManager, NSLayoutManagerDelegate {
                 UIBezierPath(rect: CGRect(x: origin.x, y: origin.y + used.minY - NoteStyle.ruleAbove, width: container.size.width, height: 1)).fill()
             }
             if let aside = attributes[.noteAside] as? String {
-                let font = UIFont.systemFont(ofSize: 13, weight: .medium)
-                let color = attributes[.noteAsideWaiting] != nil ? Theme.amberUI : Theme.mutedUI
+                let font = Self.asideFont
+                let color = attributes[.noteAsideWaiting] != nil || attributes[.noteAsideAction] != nil ? Theme.amberUI : Theme.mutedUI
                 let text = NSAttributedString(string: aside, attributes: [.font: font, .foregroundColor: color])
                 let size = text.size()
                 // The agent's label ends on the column's edge, as the planner's
@@ -1058,6 +1064,10 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
                 base[.noteAside] = count
                 if !reading.plannerComplete { base[.noteAsideWaiting] = true }
             }
+            if index == journalEntryLabel {
+                base[.noteAside] = NoteLayoutManager.newJournalEntry
+                base[.noteAsideAction] = true
+            }
             // A table or code block keeps its padding clear of the lines around it.
             if line.kind == .table || line.kind == .code, let style = base[.paragraphStyle] as? NSParagraphStyle,
                let padded = style.mutableCopy() as? NSMutableParagraphStyle
@@ -1246,6 +1256,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             attributes = NoteStyle.attributes(for: body[index], active: true) { PlannerPalette.uiColor(for: $0) }.base
             attributes.removeValue(forKey: .noteAside)
             attributes.removeValue(forKey: .noteAsideWaiting)
+            attributes.removeValue(forKey: .noteAsideAction)
             attributes.removeValue(forKey: .noteRule)
         }
         // An empty last line has no character to carry the quote's spacing
@@ -1262,6 +1273,35 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     private var bodyLines: [SyntaxLine] {
         Array(reading.lines.dropFirst(reading.bodyStart))
+    }
+
+    /// The Journal heading's file line: the first line the Journal holds.
+    private var journalHeading: Int? {
+        reading.lines.indices.first { index in
+            guard reading.lines[index].role == .journal, case .heading = reading.lines[index].kind else { return false }
+            return true
+        }
+    }
+
+    /// The body line whose label carries *New entry*: today's Journal
+    /// heading, while the note can be written. Stamps are for today only,
+    /// so a past day keeps its label plain.
+    var journalEntryLabel: Int? {
+        guard isToday, model?.isReadOnly == false, let heading = journalHeading, heading >= reading.bodyStart else { return nil }
+        return heading - reading.bodyStart
+    }
+
+    /// Where *New entry* is drawn, in the text view's coordinates, grown to
+    /// a finger's 44 points.
+    func journalEntryRect() -> CGRect? {
+        let ranges = textView.lineRanges
+        guard let label = journalEntryLabel, ranges.indices.contains(label), ranges[label].length > 0 else { return nil }
+        let layout = textView.layout
+        let used = layout.lineFragmentUsedRect(forGlyphAt: layout.glyphIndexForCharacter(at: NSMaxRange(ranges[label]) - 1), effectiveRange: nil)
+        let size = NSAttributedString(string: NoteLayoutManager.newJournalEntry, attributes: [.font: NoteLayoutManager.asideFont]).size()
+        let width = textView.textContainer.size.width
+        let rect = CGRect(x: width - size.width + textView.textContainerInset.left, y: used.midY - size.height / 2 + textView.textContainerInset.top, width: size.width, height: size.height)
+        return rect.insetBy(dx: -12, dy: -(44 - size.height) / 2)
     }
 
     private func syntax(_ index: Int) -> SyntaxLine? {
@@ -1768,6 +1808,7 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     func hit(at point: CGPoint) -> NoteHit? {
         let inContainer = CGPoint(x: point.x - textView.textContainerInset.left, y: point.y - textView.textContainerInset.top)
+        if let entry = journalEntryRect(), entry.contains(point) { return .newJournalEntry }
         if model?.isReadOnly == false, let start = textView.layout.chipRects.first(where: { $0.value.contains(inContainer) })?.key {
             let index = textView.line(at: start, in: textView.lineRanges)
             if index != activeLine || !textView.isFirstResponder { return .chip(line: index) }
@@ -1807,6 +1848,8 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
             model?.follow(target)
         case .agent:
             break
+        case .newJournalEntry:
+            startJournalEntry()
         }
     }
 
@@ -2051,21 +2094,28 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     // MARK: Entry points
 
-    /// The dock's *journal*: the cursor on a new paragraph at the end of
-    /// today's Journal, where the first letter typed takes the stamp.
+    /// *New entry* on the Journal's label, and the dock's *journal*: the
+    /// cursor on a new paragraph after today's last entry, above the
+    /// section's closing rule, where the first letter typed takes the stamp.
+    /// A second tap while that empty line is still waiting adds no other.
     func startJournalEntry() {
-        guard let heading = TextFile(text).resolve(names: config.journalHeadings) else {
+        guard let heading = journalHeading, heading >= reading.bodyStart else {
             textView.becomeFirstResponder()
             return
         }
-        let file = TextFile(text)
-        let section = file.section(of: heading)
-        let last = max(section.ownEnd - 1, heading.index) - reading.bodyStart
         let ranges = textView.lineRanges
+        if textView.isFirstResponder, let line = currentSyntax, line.role == .journal, line.kind == .blank,
+           NoteInput.startsJournalEntry(previous: syntax(currentLine - 1)), currentLine > heading - reading.bodyStart
+        {
+            arrivedInJournal = true
+            return
+        }
+        let spot = NoteInput.newJournalEntry(in: reading.lines, heading: heading)
+        let last = spot.after - reading.bodyStart
         guard ranges.indices.contains(last) else { return }
         textView.becomeFirstResponder()
         let end = ranges[last].location + ranges[last].length
-        replace(NSRange(location: end, length: 0), with: "\n\n", cursor: end + 2)
+        replace(NSRange(location: end, length: 0), with: spot.insertion, cursor: end + spot.insertion.utf16.count)
         arrivedInJournal = true
         textView.scrollRangeToVisible(textView.selectedRange)
     }
@@ -2111,6 +2161,16 @@ final class NoteEditorController: NSObject, UITextViewDelegate {
 
     /// A tap on a line's reminder chip, through the same hit test a finger
     /// goes through.
+    /// A tap on the Journal label's *New entry*, through the same hit test
+    /// a finger's goes through.
+    func tapNewJournalEntry() {
+        textView.layoutIfNeeded()
+        guard let rect = journalEntryRect() else { return }
+        let point = CGPoint(x: rect.midX, y: rect.midY)
+        textView.lastTouch = (point, Date())
+        if hit(at: point) == .newJournalEntry { startJournalEntry() }
+    }
+
     func tapChip(ofLineStartingWith prefix: String) {
         textView.layoutIfNeeded()
         let ranges = textView.lineRanges
@@ -2515,6 +2575,18 @@ extension NoteEditorController {
                 }
             }
             elements.append(element)
+            if index == journalEntryLabel, let rect = journalEntryRect() {
+                let entry = NoteLineElement(accessibilityContainer: textView)
+                entry.accessibilityFrameInContainerSpace = rect
+                entry.accessibilityLabel = "New journal entry"
+                entry.accessibilityHint = "Starts a new entry with the time"
+                entry.accessibilityTraits = .button
+                entry.activate = { [weak self] in
+                    self?.startJournalEntry()
+                    return true
+                }
+                elements.append(entry)
+            }
         }
         return elements
     }

@@ -304,6 +304,33 @@ public enum NoteInput {
         return arrived || lastStamp != now
     }
 
+    /// Where the Journal's *New entry* writes: at the end of `after`, the
+    /// section's last written line, `insertion` opens a fresh paragraph.
+    public struct JournalEntrySpot: Equatable, Sendable {
+        public var after: Int
+        public var insertion: String
+    }
+
+    /// The spot for a new journal entry under the heading at `heading` (a
+    /// line of `lines`): after the last line that is not blank or a rule, so
+    /// a desk template's closing `___` stays below the entry instead of
+    /// turning into a hairline above it. Right under the heading a plain
+    /// newline is enough; after a paragraph or the hint, a blank line keeps
+    /// the entry from joining it (rule 5).
+    public static func newJournalEntry(in lines: [SyntaxLine], heading: Int) -> JournalEntrySpot {
+        var last = heading
+        var index = heading + 1
+        while index < lines.count, lines[index].role == .journal {
+            switch lines[index].kind {
+            case .blank, .rule: break
+            default: last = index
+            }
+            index += 1
+        }
+        let underHeading = lines.indices.contains(last) && { if case .heading = lines[last].kind { return true } else { return false } }()
+        return JournalEntrySpot(after: last, insertion: underHeading ? "\n" : "\n\n")
+    }
+
     /// A paste's text with the blank lines at its edges trimmed, so the
     /// boundary holds at most one blank line, as typing would leave it.
     public static func pasted(_ text: String, before: String, after: String) -> String {

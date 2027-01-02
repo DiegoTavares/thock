@@ -394,6 +394,42 @@ final class NoteEditorTests: XCTestCase {
         XCTAssertFalse(NoteInput.stampsNewEntry(previous: line("Slept"), lastStamp: nil, now: "13:49", arrived: true), "a continuation line is never stamped")
     }
 
+    func testANewJournalEntryGoesAfterTheLastEntryAboveTheRule() throws {
+        let all = lines()
+        let heading = try XCTUnwrap(all.firstIndex { $0.text == "## Journal" })
+        let entry = try XCTUnwrap(all.firstIndex { $0.text.hasPrefix("**13:02**") })
+        XCTAssertEqual(NoteInput.newJournalEntry(in: all, heading: heading), .init(after: entry, insertion: "\n\n"))
+    }
+
+    func testANewJournalEntryInAnEmptyJournal() throws {
+        let empty = "# Thursday, December 24, 2026\n\n## Journal\n\n___\n\n## Day planner\n\n- [ ] Gym\n"
+        let bare = lines(empty)
+        let heading = try XCTUnwrap(bare.firstIndex { $0.text == "## Journal" })
+        XCTAssertEqual(NoteInput.newJournalEntry(in: bare, heading: heading), .init(after: heading, insertion: "\n"), "right under the heading, above the template's closing rule")
+
+        let hinted = "# Thursday, December 24, 2026\n\n## Journal\n\n_What happened, what you noticed, how it went._\n\n___\n\n## Day planner\n"
+        let withHint = lines(hinted)
+        let hintHeading = try XCTUnwrap(withHint.firstIndex { $0.text == "## Journal" })
+        let hint = try XCTUnwrap(withHint.firstIndex { $0.kind == .hint })
+        XCTAssertEqual(NoteInput.newJournalEntry(in: withHint, heading: hintHeading), .init(after: hint, insertion: "\n\n"), "a blank line keeps the entry out of the hint's paragraph")
+    }
+
+    func testANewJournalEntryLineTakesAStamp() throws {
+        let hinted = "# Thursday, December 24, 2026\n\n## Journal\n\n_What happened, what you noticed, how it went._\n\n___\n\n## Day planner\n"
+        var fileLines = hinted.components(separatedBy: "\n")
+        let all = lines(hinted)
+        let heading = try XCTUnwrap(all.firstIndex { $0.text == "## Journal" })
+        let spot = NoteInput.newJournalEntry(in: all, heading: heading)
+        let added = spot.insertion.components(separatedBy: "\n").dropFirst()
+        fileLines.insert(contentsOf: added, at: spot.after + 1)
+        let after = lines(fileLines.joined(separator: "\n"))
+        let newLine = spot.after + added.count
+        XCTAssertEqual(after[newLine].role, .journal)
+        XCTAssertEqual(after[newLine].kind, .blank)
+        XCTAssertTrue(NoteInput.stampsNewEntry(previous: after[newLine - 1], lastStamp: nil, now: "21:40", arrived: true))
+        XCTAssertEqual(after[newLine + 2].kind, .rule, "the closing rule stays below the entry")
+    }
+
     func testAPasteLeavesOneBlankLineAtEachEdge() {
         XCTAssertEqual(NoteInput.pasted("\n\n## Errands\n- milk", before: "> quote\n\n", after: ""), "## Errands\n- milk")
         XCTAssertEqual(NoteInput.pasted("\n## Errands", before: "> quote\n", after: ""), "\n## Errands")
