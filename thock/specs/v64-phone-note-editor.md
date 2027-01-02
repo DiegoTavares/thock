@@ -1,6 +1,6 @@
 # Thock V64 - The day is one document on the phone
 
-**Status:** Implemented on `ios-improve` (2026-12-24): pull request #235, TestFlight build 35, by-hand checks pending.
+**Status:** Implemented on `ios-improve` (2026-12-24): pull request #235, TestFlight build 36, by-hand checks pending.
 **Owner:** Diego · **Date:** 2026-12-24
 **Companion docs:** `v33-iphone-companion.md` §5, §8, §9, §14 (the canvas, the editor, the journal,
 the write contract), `v34-vault-sync-api.md` §7, §8 (write kinds and how they apply),
